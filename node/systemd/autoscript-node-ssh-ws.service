@@ -1,0 +1,23 @@
+[Unit]
+Description=GRVPN node SSH-over-WebSocket bridge
+After=network-online.target ssh.service sshd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/autoscript-node/venv/bin/python -m agent.ssh_ws
+WorkingDirectory=/opt/autoscript-node
+Restart=on-failure
+RestartSec=2
+User=root
+# The bridge IS the customer data plane: give it priority over the telemetry
+# agent so heartbeat polling can never throttle SSH-over-WebSocket throughput.
+Nice=-5
+CPUWeight=800
+IOSchedulingClass=best-effort
+IOSchedulingPriority=0
+LimitNOFILE=1048576
+LimitNPROC=65535
+
+[Install]
+WantedBy=multi-user.target

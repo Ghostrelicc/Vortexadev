@@ -1,0 +1,681 @@
+"""Xray control surface on the node side."""
+from __future__ import annotations
+import os
+import re
+import pathlib
+import shutil
+import subprocess
+import time
+
+
+# Xray must be able to set SO_MARK on the sockets it opens for speed-capped
+# accounts (services/xray_config.py stamps `sockopt.mark`). SO_MARK needs
+# CAP_NET_ADMIN, but the upstream xray unit runs as `nobody` with only
+# CAP_NET_BIND_SERVICE, so the mark was silently dropped: tc never matched the
+# account's traffic and a "2 Mbps" cap did nothing at all. This drop-in is
+# written by node/install.sh, and re-applied here so nodes installed before the
+# fix are healed by an agent update alone.
+_XRAY_OVERRIDE_DIR = pathlib.Path("/etc/systemd/system/xray.service.d")
+_XRAY_OVERRIDE = _XRAY_OVERRIDE_DIR / "99-autoscript-tuning.conf"
+_XRAY_OVERRIDE_BODY = """[Service]
+LimitNOFILE=1048576
+LimitNPROC=65535
+Restart=always
+RestartSec=2
+User=root
+Group=root
+UMask=0022
+LogsDirectory=xray
+LogsDirectoryMode=0755
+ExecStartPre=+/usr/bin/install -d -m 0755 /var/log/xray
+ExecStartPre=+/usr/bin/touch /var/log/xray/access.log /var/log/xray/error.log
+ExecStartPre=+/usr/bin/chmod 0666 /var/log/xray/access.log /var/log/xray/error.log
+ReadWritePaths=/var/log/xray
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+NoNewPrivileges=false
+"""
+
+# A drop-in is worthless without a base unit. Nodes where xray was installed by
+# hand, where the official installer only dropped the binary, or where the unit
+# file was removed by an uninstall/upgrade end up with a working `xray` binary
+# and `Unit xray.service could not be found` — nothing ever starts it again and
+# the panel raises "Service down: xray". The agent owns the base unit too.
+_XRAY_UNIT = pathlib.Path("/etc/systemd/system/xray.service")
+_XRAY_UNIT_ALT = (
+    pathlib.Path("/lib/systemd/system/xray.service"),
+    pathlib.Path("/usr/lib/systemd/system/xray.service"),
+)
+_XRAY_UNIT_BODY = """[Unit]
+Description=Xray Service
+Documentation=https://github.com/xtls
+After=network.target nss-lookup.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/xray run -config /usr/local/etc/xray/config.json
+Restart=always
+RestartSec=2
+RestartPreventExitStatus=23
+LimitNPROC=65535
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def ensure_unit() -> bool:
+    """Recreate xray.service when systemd has no unit for it. True when written."""
+    if not shutil.which("xray"):
+        return False
+    subprocess.run(["systemctl", "unmask", "xray"], capture_output=True, check=False)
+    if _XRAY_UNIT.exists() or any(p.exists() for p in _XRAY_UNIT_ALT):
+        return False
+    try:
+        _XRAY_UNIT.write_text(_XRAY_UNIT_BODY)
+        os.chmod(_XRAY_UNIT, 0o644)
+    except Exception as e:
+        print("[warn] xray: could not create systemd unit: %s" % e, flush=True)
+        return False
+    subprocess.run(["systemctl", "daemon-reload"], check=False)
+    subprocess.run(["systemctl", "enable", "xray"], capture_output=True, check=False)
+    print("[info] xray: systemd unit was missing — recreated", flush=True)
+    return True
+
+
+def ensure_privileges() -> bool:
+    """Make sure xray runs with CAP_NET_ADMIN. True when the unit changed."""
+    ensure_log_paths()
+    if os.geteuid() != 0 or not shutil.which("systemctl"):
+        return False
+    changed = ensure_unit()
+    try:
+        current = _XRAY_OVERRIDE.read_text() if _XRAY_OVERRIDE.exists() else ""
+        if current != _XRAY_OVERRIDE_BODY:
+            _XRAY_OVERRIDE_DIR.mkdir(parents=True, exist_ok=True)
+            _XRAY_OVERRIDE.write_text(_XRAY_OVERRIDE_BODY)
+            changed = True
+    except Exception as e:
+        print("[warn] xray: could not apply CAP_NET_ADMIN override: %s" % e, flush=True)
+        return False
+    # Always reload. A previous agent can be killed after writing the drop-in
+    # but before daemon-reload; treating an identical file as proof that PID 1
+    # has loaded it leaves Xray running as upstream `nobody` indefinitely.
+    subprocess.run(["systemctl", "daemon-reload"], check=False)
+    return changed
+
+
+
+LOG_DIR = pathlib.Path("/var/log/xray")
+LOG_FILES = ("access.log", "error.log")
+
+
+def ensure_log_paths() -> None:
+    """Guarantee Xray can open its log files.
+
+    Xray refuses to start with "failed to initialize access logger > open
+    /var/log/xray/access.log: permission denied" whenever the directory or the
+    log files are missing, or owned root-only while xray still runs as
+    `nobody` (nodes installed before the CAP_NET_ADMIN override). The janitor
+    in services/logclean.py truncates these files. Keep the two non-sensitive
+    service logs writable even during the short legacy-user repair window;
+    VPN accounts have no shell access to the host.
+    """
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        os.chmod(LOG_DIR, 0o755)
+    except Exception:
+        return
+    for name in LOG_FILES:
+        p = LOG_DIR / name
+        try:
+            if not p.exists():
+                p.touch()
+            os.chmod(p, 0o666)
+        except Exception:
+            continue
+
+
+def is_up() -> bool:
+    r = subprocess.run(["systemctl", "is-active", "xray"], capture_output=True, text=True)
+    return r.stdout.strip() == "active"
+
+
+def wait_until_up(timeout: float = 12.0, interval: float = 0.5) -> bool:
+    """Allow systemd's Restart=always policy to complete after a restart.
+
+    Xray may briefly pass through activating/auto-restart while binding all
+    listeners. A one-shot is-active check during that window falsely reports a
+    failed update even though Xray becomes active and serves users moments later.
+    """
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        if is_up():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(max(0.05, interval))
+
+
+def restart() -> None:
+    from . import svcoff
+    if svcoff.is_off("xray"):
+        return  # the admin turned Xray off on this node
+    ensure_privileges()
+    ensure_log_paths()
+    # `restart` alone leaves a disabled unit stopped across reboots, which is
+    # how a node comes back from a reboot with xray permanently down.
+    subprocess.run(["systemctl", "enable", "xray"], capture_output=True, check=False)
+    # A bad config can exhaust systemd's start burst while the panel is still
+    # applying a policy. Clear that latch before restarting a config we have
+    # already validated, so a later valid push can recover Xray immediately.
+    subprocess.run(["systemctl", "reset-failed", "xray"], capture_output=True, check=False)
+    subprocess.run(["systemctl", "restart", "xray"], check=False)
+
+
+def repair_startup() -> None:
+    """Repair legacy units/logs during every agent boot and revive Xray if needed."""
+    changed = ensure_privileges()
+    ensure_log_paths()
+    # Configs written by older installs (or by hand) can be missing the stats
+    # plumbing entirely. Without it Xray answers the stats API but reports no
+    # `user>>>` counters, so every account's usage stays 0 forever while the
+    # node looks perfectly healthy.
+    changed = ensure_stats_config() or changed
+    from . import svcoff
+    if svcoff.is_off("xray"):
+        return
+    if changed or not is_up():
+        subprocess.run(["systemctl", "enable", "xray"], capture_output=True, check=False)
+        subprocess.run(["systemctl", "restart", "xray"], check=False)
+
+
+CFG_PATH = pathlib.Path("/usr/local/etc/xray/config.json")
+
+
+def ensure_stats_config(restart_if_changed: bool = False) -> bool:
+    """Guarantee per-user accounting exists in the ON-DISK Xray config.
+
+    Requires four things, all of which older configs may lack:
+      * top-level `"stats": {}`
+      * `"api"` with StatsService (+ the loopback `api-in` inbound and the
+        routing rule that feeds it)
+      * `policy.levels."0"/"1".statsUserUplink/statsUserDownlink`
+
+    Returns True when the file was modified. Idempotent and never raises.
+    """
+    import json
+
+    try:
+        if not CFG_PATH.exists():
+            return False
+        cfg = json.loads(CFG_PATH.read_text() or "{}")
+        if not isinstance(cfg, dict):
+            return False
+    except Exception:
+        return False
+
+    dirty = False
+
+    if not isinstance(cfg.get("stats"), dict):
+        cfg["stats"] = {}
+        dirty = True
+
+    api = cfg.get("api")
+    services = list((api or {}).get("services") or []) if isinstance(api, dict) else []
+    if not isinstance(api, dict) or "StatsService" not in services:
+        merged = sorted(set(services) | {"HandlerService", "StatsService"})
+        cfg["api"] = {"tag": "api", "services": merged}
+        dirty = True
+
+    policy = cfg.get("policy")
+    if not isinstance(policy, dict):
+        policy = {}
+        cfg["policy"] = policy
+        dirty = True
+    levels = policy.get("levels")
+    if not isinstance(levels, dict):
+        levels = {}
+        policy["levels"] = levels
+        dirty = True
+    for lvl in ("0", "1"):
+        level = levels.get(lvl)
+        if not isinstance(level, dict):
+            level = {}
+            levels[lvl] = level
+        for flag in ("statsUserUplink", "statsUserDownlink"):
+            if level.get(flag) is not True:
+                level[flag] = True
+                dirty = True
+        if not level.get("bufferSize"):
+            level["bufferSize"] = 4096
+            dirty = True
+
+    inbounds = cfg.get("inbounds")
+    if isinstance(inbounds, list) and not any(
+        isinstance(i, dict) and i.get("tag") == "api-in" for i in inbounds
+    ):
+        inbounds.insert(0, {
+            "tag": "api-in",
+            "listen": "127.0.0.1",
+            "port": 10085,
+            "protocol": "dokodemo-door",
+            "settings": {"address": "127.0.0.1", "port": 10085, "network": "tcp"},
+        })
+        dirty = True
+
+    routing = cfg.get("routing")
+    if not isinstance(routing, dict):
+        routing = {}
+        cfg["routing"] = routing
+        dirty = True
+    rules = routing.get("rules")
+    if not isinstance(rules, list):
+        rules = []
+        routing["rules"] = rules
+        dirty = True
+    if not any(
+        isinstance(r, dict) and r.get("outboundTag") == "api" and "api-in" in (r.get("inboundTag") or [])
+        for r in rules
+    ):
+        rules.insert(0, {"type": "field", "inboundTag": ["api-in"], "outboundTag": "api"})
+        dirty = True
+
+    if not dirty:
+        return False
+
+    try:
+        tmp = CFG_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cfg, indent=2) + "\n")
+        tmp.replace(CFG_PATH)
+    except Exception:
+        return False
+    print("[info] xray config repaired: per-user stats accounting enabled", flush=True)
+    if restart_if_changed:
+        restart()
+    return True
+
+
+def stop() -> None:
+    subprocess.run(["systemctl", "stop", "xray"], check=False)
+
+
+
+STATS_API = "127.0.0.1:10085"
+
+
+# Emails removed from the LIVE instance by drop_users(). The generated config
+# on disk may still list them (it is rewritten from the servable set only when
+# the panel pushes), so a user that comes back — quota topped up, renewed,
+# ban lifted — could stay invisible to xray-core forever because
+# `xray_config.write` reported "nothing changed" and no restart happened.
+# Tracking the live removals lets apply_users() force one restart to heal that.
+_live_dropped: set[str] = set()
+
+
+def _emails_for(names, users: list[dict] | None = None) -> set[str]:
+    """Resolve pushed account labels to the identity Xray meters (accountId).
+
+    Blocked accounts arrive keyed by USERNAME, while the generated config keys
+    every client by `accountId`. Removing by username matched nothing, so an
+    expired / over-quota account kept passing traffic on the live instance
+    until the next config rewrite.
+    """
+    by_name: dict[str, str] = {}
+    for u in users or []:
+        name = str((u or {}).get("username") or "").strip()
+        acc = str((u or {}).get("accountId") or "").strip()
+        if name and acc:
+            by_name[name] = acc
+    out: set[str] = set()
+    for raw in names or []:
+        label = str(raw or "").strip()
+        if not label:
+            continue
+        out.add(label)
+        if by_name.get(label):
+            out.add(by_name[label])
+    return out
+
+
+def drop_users(names, users: list[dict] | None = None) -> None:
+    """Kick users out of the RUNNING Xray instance immediately.
+
+    Rewriting the config and restarting also removes them, but that costs a
+    reload (and drops everyone else's sessions). The gRPC handler API removes
+    a single email from every managed inbound in a few milliseconds, so a
+    just-expired / over-quota account stops passing traffic at once.
+    """
+    if not shutil.which("xray"):
+        return
+    from . import xray_config
+    tags = [f"{proto}-{kind}" for proto in xray_config.PROTOS for kind in xray_config.KINDS]
+    for email in _emails_for(names, users):
+        for tag in tags:
+            subprocess.run(
+                ["xray", "api", "rmu", f"--server={STATS_API}", f"-tag={tag}", email],
+                capture_output=True, text=True, timeout=3, check=False,
+            )
+        _live_dropped.add(email)
+
+
+def _port_owner(port: int) -> str:
+    try:
+        out = subprocess.run(["ss", "-ltnpH", f"sport = :{port}"], capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return ""
+    if not out.strip():
+        return ""
+    m = re.search(r'users:\(\("([^"]+)"', out)
+    return m.group(1) if m else "unknown"
+
+
+def _open_port(port: int) -> None:
+    cmds: list[list[str]] = []
+    if shutil.which("ufw"):
+        cmds.append(["ufw", "allow", f"{port}/tcp", "comment", "grvpn-config"])
+    elif shutil.which("firewall-cmd"):
+        cmds += [["firewall-cmd", "--permanent", f"--add-port={port}/tcp"], ["firewall-cmd", "--reload"]]
+    elif shutil.which("iptables"):
+        if subprocess.run(["iptables", "-C", "INPUT", "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"],
+                          capture_output=True, timeout=5).returncode != 0:
+            cmds.append(["iptables", "-I", "INPUT", "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"])
+    for c in cmds:
+        try:
+            subprocess.run(c, capture_output=True, timeout=15)
+        except Exception:
+            pass
+
+
+_opened_ports: set[int] = set()
+last_config_warnings: list[str] = []
+last_config_status: list[dict] = []
+
+
+def _ensure_reality(policy: dict) -> None:
+    if not any(str(c.get("security")) == "reality" for c in policy.get("customConfigs") or [] if isinstance(c, dict)):
+        return
+    try:
+        from . import reality, xray_config
+        if xray_config.reality_settings():
+            return
+        names = [n for c in policy.get("customConfigs") or [] if isinstance(c, dict) for n in (c.get("realityServerNames") or [])]
+        reality.ensure_env(str(names[0]) if names else "www.cloudflare.com")
+    except Exception as e:
+        print(f"[warn] reality keys not generated: {type(e).__name__}", flush=True)
+
+
+def _filter_custom_ports(policy: dict | None) -> dict | None:
+    if not policy or not policy.get("customConfigs"):
+        last_config_warnings[:] = []
+        last_config_status[:] = []
+        return policy
+    from . import xray_config
+    _ensure_reality(policy)
+    cfgs, errors = xray_config.custom_configs_detailed(policy)
+    keep: list[dict] = []
+    for c in cfgs:
+        if not c.get("shared"):
+            owner = _port_owner(c["port"])
+            if owner and owner != "xray":
+                errors[c["id"]] = f"config {c.get('name') or c['id']!r}: port {c['port']} is in use by {owner}"
+                continue
+            if c["port"] not in _opened_ports:
+                _open_port(c["port"])
+                _opened_ports.add(c["port"])
+        keep.append(c)
+    for w in errors.values():
+        print(f"[warn] custom config skipped: {w}", flush=True)
+    last_config_warnings[:] = list(errors.values())
+    _pending_status[:] = [
+        {"id": str(c.get("id")), "rev": int(c.get("updatedAt") or 0), "error": errors.get(str(c.get("id")), "")}
+        for c in policy.get("customConfigs") or [] if isinstance(c, dict) and c.get("enabled", True)
+    ]
+    return {**policy, "customConfigs": keep}
+
+
+_pending_status: list[dict] = []
+
+
+def _finalize_status(ok: bool, err: str = "") -> None:
+    from . import xray_config
+    build_errors = dict(xray_config.LAST_BUILD_ERRORS)
+    out = []
+    for s in _pending_status:
+        e = s["error"] or build_errors.get(s["id"], "") or ("" if ok else err or "xray rejected the config")
+        out.append({**s, "error": e, "ok": not e})
+    last_config_status[:] = out
+    last_config_warnings[:] = [x["error"] for x in out if x["error"]]
+
+
+POLICY_SNAPSHOT = pathlib.Path("/usr/local/etc/xray/policy.json")
+
+
+def config_valid(path: "pathlib.Path | str | None" = None) -> tuple[bool, str]:
+    """`xray run -test` on a config file. (True, "") when Xray accepts it."""
+    if not shutil.which("xray"):
+        return True, ""
+    try:
+        r = subprocess.run(["xray", "run", "-test", "-config", str(path or CFG_PATH)],
+                           capture_output=True, text=True, timeout=30, check=False)
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)
+    return r.returncode == 0, (r.stderr or r.stdout or "").strip()[-1200:]
+
+
+def write_safe(users: list[dict]) -> bool:
+    """Write the core managed inbounds (no policy extras) when they validate.
+
+    Returns True when a validated safe config is now on disk."""
+    import json
+    from . import xray_config
+    try:
+        cfg = xray_config.build(users or [], {})
+        tmp = CFG_PATH.with_suffix(".safe.json")
+        tmp.write_text(json.dumps(cfg, indent=2))
+        ok, _ = config_valid(tmp)
+        if not ok:
+            # A bad account entry is the last suspect — keep the listeners up
+            # with no clients rather than leaving every path dead.
+            cfg = xray_config.build([], {})
+            tmp.write_text(json.dumps(cfg, indent=2))
+            ok, _ = config_valid(tmp)
+        if ok:
+            tmp.replace(CFG_PATH)
+        else:
+            tmp.unlink(missing_ok=True)
+        return ok
+    except Exception:
+        return False
+
+
+def apply_users(users: list[dict], policy: dict | None = None) -> None:
+    """Master pushes the full user set. We rebuild the node's Xray config with
+    every managed inbound (ws / xhttp / httpupgrade for vmess, vless, trojan)
+    and place each user only on the transports the panel granted, then reload
+    only when something actually changed."""
+    if not shutil.which("xray"):
+        return
+
+    import json
+    import pathlib
+
+    from . import xray_config
+
+    policy = _filter_custom_ports(policy)
+
+    # Keep a readable copy of what the panel pushed (debug / support). The
+    # policy is kept too so render-config.sh (path repair, updates) rebuilds
+    # the SAME config instead of a policy-less one.
+    try:
+        snap = pathlib.Path("/usr/local/etc/xray/users.json")
+        snap.parent.mkdir(parents=True, exist_ok=True)
+        snap.write_text(json.dumps(users or [], indent=2))
+        POLICY_SNAPSHOT.write_text(json.dumps(policy or {}, indent=2))
+        os.chmod(POLICY_SNAPSHOT, 0o600)
+    except Exception:
+        pass
+
+    # Never replace a working runtime configuration with an invalid outbound
+    # (most commonly a malformed WARP/WireGuard profile). Validate the exact
+    # generated JSON before systemd sees it; otherwise Restart=always burns
+    # through StartLimitBurst and leaves the entire node's Xray service down.
+    previous: str | None = None
+    try:
+        previous = CFG_PATH.read_text() if CFG_PATH.exists() else None
+    except Exception:
+        pass
+    # REALITY keys are generated once on first use (0600 file); without them
+    # the :443 REALITY chain is never built. Domain = the node's VPN domain.
+    try:
+        from . import reality as _reality
+        _env = xray_config._env_values()
+        _name = (_env.get("VPN_DOMAIN") or os.environ.get("VPN_DOMAIN") or _env.get("DOMAIN") or "").strip()
+        if not _name:
+            try:
+                import json as _json
+                _name = str(_json.loads(pathlib.Path("/var/lib/autoscript-node/install-complete.json").read_text()).get("vpnDomain") or "")
+            except Exception:
+                _name = ""
+        if _name:
+            _reality.ensure_env(_name)
+    except Exception as _e:
+        print(f"[warn] reality key setup skipped: {_e}", flush=True)
+    changed = xray_config.write(users or [], policy or {})
+    if changed:
+        checked = subprocess.run(
+            ["xray", "run", "-test", "-config", str(CFG_PATH)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if checked.returncode != 0:
+            detail = (checked.stderr or checked.stdout or "Xray rejected generated configuration").strip()
+            # Restoring the previous file used to keep a STALE layout alive
+            # (e.g. one from an older agent without vless-ws/trojan-ws), so
+            # /stream and /media stayed "not listening" forever. Fall back to
+            # the core managed inbounds only — custom configs, WARP and
+            # routing extras are what normally break validation — so every
+            # built-in client path keeps listening.
+            if write_safe(users or []):
+                _finalize_status(False, detail[-300:])
+                print("[warn] xray config rejected; running core inbounds only: " + detail[-400:], flush=True)
+                restart()
+                return
+            try:
+                if previous is None:
+                    CFG_PATH.unlink(missing_ok=True)
+                else:
+                    CFG_PATH.write_text(previous)
+            except Exception:
+                pass
+            _finalize_status(False, detail[-300:])
+            raise RuntimeError("Xray configuration rejected; previous configuration restored: " + detail[-1200:])
+    # A user we removed from the LIVE instance earlier (expired, over quota,
+    # device ban) and that is servable again must be restored even when the
+    # generated config is byte-identical — otherwise the account stays dead on
+    # this node while working everywhere else, until the next unrelated push.
+    returning = _emails_for(
+        [str((u or {}).get("username") or "") for u in users or []], users
+    ) & _live_dropped
+    if returning:
+        _live_dropped.difference_update(returning)
+    # A privilege repair also needs a restart, even when the config is
+    # byte-identical: without CAP_NET_ADMIN the running process is still
+    # dropping every SO_MARK and no speed cap is being enforced.
+    _finalize_status(True)
+    if ensure_privileges() or changed or returning:
+        restart()
+
+
+# ── version management ──────────────────────────────────────────────────
+# The panel can pin any released Xray-core version per node (upgrade or
+# downgrade). We reuse the official install-release.sh installer, which
+# accepts `--version vX.Y.Z`, then restart and report back.
+
+def version() -> str:
+    """Currently installed Xray-core version, e.g. '26.3.27' ('' if absent)."""
+    if not shutil.which("xray"):
+        return ""
+    r = subprocess.run(["xray", "version"], capture_output=True, text=True)
+    head = (r.stdout or "").strip().splitlines()
+    if not head:
+        return ""
+    parts = head[0].split()
+    # "Xray 26.3.27 (Xray, Penetrates Everything.) ..."
+    return parts[1].lstrip("v") if len(parts) > 1 else ""
+
+
+def list_versions(limit: int = 30) -> list[str]:
+    """Recent released versions from the GitHub API (best effort)."""
+    import json
+    import urllib.request
+    try:
+        req = urllib.request.Request(
+            "https://api.github.com/repos/XTLS/Xray-core/releases?per_page=%d" % limit,
+            headers={"User-Agent": "grvpn-node", "Accept": "application/vnd.github+json"},
+        )
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+        return [str(r.get("tag_name", "")).lstrip("v") for r in data if r.get("tag_name")]
+    except Exception:
+        return []
+
+
+def install_version(tag: str) -> dict:
+    """Install (upgrade or downgrade) Xray-core to `tag`. Returns a result dict
+    with the version before/after plus installer output tail."""
+    before = version()
+    want = (tag or "").strip().lstrip("v")
+    if not want:
+        return {"ok": False, "error": "no version given", "before": before, "after": before}
+
+    script = (
+        "set -o pipefail; "
+        "curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh "
+        "| bash -s -- install --version %s" % want
+    )
+
+    # The agent unit is sandboxed (ProtectSystem=strict) and children inherit
+    # that sandbox, so the official installer failed on every REMOTE node with
+    # "Read-only file system" while the panel's own box (unsandboxed) worked.
+    # Run the installer in its OWN transient systemd unit so it escapes the
+    # sandbox, exactly like the agent self-update does.
+    out = ""
+    rc = 1
+    if shutil.which("systemd-run"):
+        transient = [
+            "systemd-run",
+            "--unit=autoscript-xray-install",
+            "--collect", "--wait", "--pipe", "--quiet",
+            "--description=GRVPN Xray-core install",
+            "--property=Type=oneshot",
+            "--property=TimeoutStartSec=600",
+            "--setenv=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "bash", "-lc", script,
+        ]
+        try:
+            r = subprocess.run(transient, capture_output=True, text=True, timeout=600)
+            rc, out = r.returncode, (r.stdout or "") + (r.stderr or "")
+        except Exception as e:  # noqa: BLE001 — fall back to a direct run
+            rc, out = 1, "systemd-run failed: %s\n" % e
+    if rc != 0:
+        try:
+            r = subprocess.run(["bash", "-lc", script], capture_output=True, text=True, timeout=600)
+            out += (r.stdout or "") + (r.stderr or "")
+        except Exception as e:  # noqa: BLE001
+            out += "installer failed: %s\n" % e
+    log = out.strip().splitlines()[-25:]
+    restart()
+    after = version()
+    ok = after == want
+    return {
+        "ok": ok,
+        "before": before,
+        "after": after,
+        "requested": want,
+        "log": "\n".join(log),
+        "error": "" if ok else "installer finished but version is %s" % (after or "unknown"),
+    }

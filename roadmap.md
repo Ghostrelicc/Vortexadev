@@ -1,0 +1,9 @@
+- [x] Fix server page loop / WireGuard push
+- [x] Answer: suggest next step after remix
+- [x] Region picker in node settings
+- [x] Provider favicon from link
+- [x] Expired accounts counted as suspended on dashboard
+- [x] Fix added-node service log / control connection failures and test pinned direct-IP delivery (live server verification unavailable here)
+- [ ] Fix assigned custom-config links and automatic node delivery.
+- [ ] Include newer protocols in plan provisioning and Telegram bot choices.
+- [ ] Run focused regressions and check preview; live-server verification requires deployment.

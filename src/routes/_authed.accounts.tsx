@@ -1,0 +1,3588 @@
+import * as TP from "@/lib/transport-picker";
+import { resetAccountUsageEverywhere } from "@/lib/account-usage-reset";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { getV2Users } from "@/lib/v2-users.functions";
+import { useEffect, useMemo, useState } from "react";
+import { CountryFlag } from "@/components/ui/country-flag";
+import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
+import { optimisticRemove, optimisticPatch, pauseQueries } from "@/lib/optimistic-cache";
+
+import {
+  Plus,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Trash2,
+  Pencil,
+  Search,
+  Send,
+  Zap,
+  Clock,
+  Wrench,
+  RotateCcw,
+  Lock,
+  Unlock,
+  ExternalLink,
+  Users2,
+  KeyRound,
+  CircleCheck,
+  Ban,
+  CalendarX,
+  Gauge,
+  Server,
+  Shield,
+  Network,
+  UserRound,
+  ShieldHalf,
+} from "lucide-react";
+import { CopyButton } from "@/components/copy-button";
+import { EmptyState } from "@/components/patterns/empty-state";
+import { PageBody, PageHeader } from "@/components/patterns/page";
+import { MetricCard } from "@/components/patterns/stat-card";
+import { CardHeaderRow, CardHeaderHint } from "@/components/patterns/card-header";
+import { cn } from "@/lib/utils";
+import {
+  useNodeUserTotals,
+  accountScopedUsedBytes,
+  masterNodeId,
+  protoGroupOf,
+} from "@/lib/node-user-usage-store";
+import {
+  usePresence,
+  presenceOf,
+  onlineSessionsForUser,
+  fmtAgo,
+  accountIdsOf,
+} from "@/lib/user-presence-store";
+import { useFleetIps, fleetDevices } from "@/lib/fleet-ips-store";
+import {
+  activationTag,
+  CdnAccessPicker,
+  CfPortPicker,
+  CF_TLS_PORT_CHOICES,
+  CF_NTLS_PORT_CHOICES,
+  type ActivationTag,
+} from "@/components/accounts/account-pickers";
+import { useUserSeries, liveRateFromSeries } from "@/lib/user-series-store";
+import { sshLoginName, sshLoginNames, sshUsername } from "@/lib/ssh-login";
+import { absorb, activityOf } from "@/lib/user-activity-store";
+
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { NumberField } from "@/components/ui/number-field";
+import { Label } from "@/components/ui/label";
+import { Badge, StatusChip } from "@/components/ui/badge";
+import { IpStrikeBadge } from "@/components/ip-strike-badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  purgeAccountEverywhere,
+  purgeAccountsEverywhere,
+  resetUsernameState,
+} from "@/lib/account-purge";
+import {
+  api,
+  formatBytes,
+  formatDate,
+  formatRemaining,
+  PROTOCOL_LABELS,
+  XRAY_TRANSPORTS,
+  XRAY_TRANSPORT_LABELS,
+  XRAY_FLOWS,
+  XRAY_FLOW_LABELS,
+  XHTTP_MODES,
+  XHTTP_MODE_LABELS,
+  type Account,
+  type Protocol,
+  type WgClientOptions,
+  type XrayTransport,
+  type XhttpMode,
+} from "@/lib/api";
+import { toast } from "sonner";
+import { FieldError, FormErrorSummary, errorRing } from "@/components/form-errors";
+import { AccountsSkeleton } from "@/components/skeletons";
+import { listNodes, flagFor, cityLabel } from "@/lib/nodes-store";
+import { getSvc } from "@/lib/node-services-store";
+import { saveScope } from "@/lib/account-node-scope-store";
+import { MultiNodePicker } from "@/components/accounts/multi-node-picker";
+import { NodeConfigPicker } from "@/components/accounts/node-config-picker";
+import { BulkCreateDialog } from "@/components/accounts/bulk-create-dialog";
+import { WgClientOptionsFields } from "@/components/accounts/wg-client-options";
+import { compactWgOptions, wgOptionsError } from "@/lib/wg-options";
+
+/** Humanised realtime throughput (bits per second). */
+function fmtBps(bps: number): string {
+  if (!bps || bps <= 0) return "0";
+  if (bps >= 1e9) return `${(bps / 1e9).toFixed(2)} G`;
+  if (bps >= 1e6) return `${(bps / 1e6).toFixed(bps >= 1e7 ? 0 : 1)} M`;
+  if (bps >= 1e3) return `${Math.round(bps / 1e3)} k`;
+  return `${Math.round(bps)}`;
+}
+
+type AccountsSearch = { create?: CreateKind; proto?: Protocol };
+
+export const Route = createFileRoute("/_authed/accounts")({
+  // ?proto=mtproto filters the list; ?create=mtproto opens the new-account
+  // form on that type (used by the Telegram Proxy page).
+  validateSearch: (s: Record<string, unknown>): AccountsSearch => ({
+    ...(s.create === "ssh" || s.create === "mtproto" ? { create: s.create } : {}),
+    ...(typeof s.proto === "string" && (PROTOCOLS as string[]).includes(s.proto) && s.proto !== "all"
+      ? { proto: s.proto as Protocol }
+      : {}),
+  }),
+  loader: ({ context, params }) => {
+    // Prefetch accounts list for the current proto filter.
+    // defaultPreload="intent" on the router will trigger this on hover.
+    const proto = (params as any).proto || "all";
+    context.queryClient.ensureQueryData({
+      queryKey: ["accounts", proto],
+      queryFn: () => api.accounts.list(proto === "all" ? undefined : (proto as any)),
+    });
+  },
+  head: () => ({
+    meta: [
+      { title: "Accounts — ReignovaX VPN" },
+      {
+        name: "description",
+        content: "Manage VPN accounts, limits, usage, devices, and assigned nodes.",
+      },
+      { property: "og:title", content: "Accounts — ReignovaX VPN" },
+      {
+        property: "og:description",
+        content: "Manage VPN accounts, limits, usage, devices, and assigned nodes.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
+  }),
+  component: AccountsPage,
+});
+
+const PROTOCOLS: (Protocol | "all")[] = ["all", "ssh", "vmess", "vless", "trojan", "zivpn", "wireguard", "amneziawg", "mtproto"];
+
+function AccountsPage() {
+  const search = Route.useSearch();
+  const [proto, setProto] = useState<Protocol | "all">(search.proto ?? "all");
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(!!search.create);
+  const [trialOpen, setTrialOpen] = useState(false);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const { data } = useQuery({
+    queryKey: ["accounts", proto],
+    queryFn: () => api.accounts.list(proto === "all" ? undefined : proto),
+    staleTime: 30_000,
+    gcTime: 300000,
+    placeholderData: (prev) => prev,
+  });
+  const { data: live } = useQuery({
+    queryKey: ["connections"],
+    queryFn: () => api.connections.list(),
+    staleTime: 30_000,
+    placeholderData: (prev) => prev,
+  });
+
+  // Per-user totals every node measured — a user on two nodes sums across both.
+  const nodeTotals = useNodeUserTotals();
+  const presence = usePresence();
+  // Live per-user byte samples -> realtime up/down speed on every card.
+  const userSeries = useUserSeries();
+  const fleetIpsAll = useFleetIps();
+  const nodeNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const n of listNodes()) m.set(n.id, n.tag || n.id);
+    return m;
+  }, [presence]);
+  const nodeLabel = (nodeId?: string) => (nodeId ? (nodeNameById.get(nodeId) ?? nodeId) : "");
+  // Rolling ledger deltas — used as the "actually moving traffic" signal.
+  const activityMap = useMemo(() => absorb(nodeTotals), [nodeTotals]);
+
+  // Keep the agent's fleet mirror fresh (nodes + per-account node scope) so the
+  // public subscription page lists every node an account is assigned to — and
+  // NOTHING else. The protocol rides along so the mirror can drop nodes that
+  // don't serve this account's protocol, matching the account detail page.
+  useEffect(() => {
+    if (!data?.length) return;
+    void syncFleetToAgent(
+      data.map((a) => ({ id: String(a.id), protocol: String(a.protocol ?? "") })),
+    );
+  }, [data]);
+
+  const liveMap = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const c of live ?? []) {
+      // The account UUID is the identity — usernames are unique but are only a
+      // login/admin label. Ignore connection rows without the stable account id
+      // instead of turning both rows green.
+      const key = String(c.accountId ?? "").trim();
+      if (!key) continue;
+      m.set(key, (m.get(key) ?? 0) + 1);
+    }
+    return m;
+  }, [live]);
+
+  // Group Xray sibling accounts (same uuid + telegram/username) to show all enabled protocols on one row.
+  const siblingProtoMap = useMemo(() => {
+    const m = new Map<string, Set<Protocol>>();
+    for (const a of data ?? []) {
+      if (a.protocol === "ssh" || a.protocol === "zivpn") continue;
+      const key = `${a.telegramId ?? ""}|${a.username.toLowerCase()}`;
+      if (!m.has(key)) m.set(key, new Set());
+      m.get(key)!.add(a.protocol);
+    }
+    return m;
+  }, [data]);
+
+  const remove = useMutation({
+    // DB delete + simultaneous purge from every node's live service config.
+    // The row leaves the table the instant it's clicked; the DB call and the
+    // node cleanup run behind it, and a failure restores the row.
+    onMutate: async (id: string) => {
+      await pauseQueries(qc, ["accounts"]);
+      return { rollback: optimisticRemove(qc, ["accounts"], id) };
+    },
+    mutationFn: async (id: string) => {
+      const acct = (data ?? []).find((a) => a.id === id);
+      await api.accounts.remove(id);
+      return { id, acct };
+    },
+    onSuccess: ({ id, acct }) => {
+      toast.success("Account deleted · node cleanup running");
+      void purgeAccountEverywhere(id, acct?.username, {
+        loginUsername: (acct as { loginUsername?: string } | undefined)?.loginUsername,
+        protocol: acct?.protocol,
+      }).then((report) => {
+        const failed = report.nodes.filter((n) => !n.ok);
+        if (failed.length)
+          toast.warning(
+            `${failed.length} node(s) still need cleanup: ${failed.map((f) => f.id).join(", ")}`,
+          );
+        // Final sync
+        qc.invalidateQueries({ queryKey: ["accounts"] });
+      });
+    },
+    onError: (e: Error, _v, ctx) => {
+      ctx?.rollback?.();
+      toast.error(e.message);
+    },
+  });
+  const bulk = useMutation({
+    onMutate: async ({
+      action,
+    }: {
+      action: "extend" | "delete" | "lock" | "unlock";
+      days?: number;
+    }) => {
+      const ids = Object.keys(selected).filter((k) => selected[k]);
+      if (!ids.length) return undefined;
+      await pauseQueries(qc, ["accounts"]);
+      if (action === "delete") return { rollback: optimisticRemove(qc, ["accounts"], ids) };
+      if (action === "lock")
+        return { rollback: optimisticPatch(qc, ["accounts"], ids, { status: "locked" }) };
+      if (action === "unlock")
+        return { rollback: optimisticPatch(qc, ["accounts"], ids, { status: "active" }) };
+      return undefined;
+    },
+    onError: (e: Error, _v, ctx) => {
+      ctx?.rollback?.();
+      toast.error(e?.message || "Action failed");
+    },
+    mutationFn: async ({
+      action,
+      days,
+    }: {
+      action: "extend" | "delete" | "lock" | "unlock";
+      days?: number;
+    }) => {
+      const ids = Object.keys(selected).filter((k) => selected[k]);
+      // Snapshot the rows BEFORE the delete so we still know their usernames.
+      const rows = (data ?? []).filter((a) => ids.includes(a.id));
+      const res = await api.accounts.bulk(action, ids, days);
+      if (action !== "delete")
+        return { res, report: null as null | Awaited<ReturnType<typeof purgeAccountsEverywhere>> };
+      // DB delete alone leaves the credentials live on every node — re-push so
+      // the running services actually drop them. For 1000-row deletes this can
+      // take a while, so it runs behind the UI: the rows are already gone from
+      // the table and the toast lands when the fleet finishes draining.
+      void purgeAccountsEverywhere(
+        rows.map((a) => ({
+          id: a.id,
+          username: a.username,
+          loginUsername: (a as { loginUsername?: string }).loginUsername,
+          protocol: a.protocol,
+        })),
+      )
+        .then((report) => {
+          const failed = report.nodes.filter((n) => !n.ok);
+          if (failed.length)
+            toast.warning(
+              `${failed.length} node(s) not purged: ${failed.map((f) => f.id).join(", ")}`,
+            );
+          else toast.success(`Purged from ${report.nodes.length} node(s)`);
+        })
+        .catch((e: unknown) => toast.error(e instanceof Error ? e.message : "Node purge failed"));
+      return { res, report: null as null | Awaited<ReturnType<typeof purgeAccountsEverywhere>> };
+    },
+    onSuccess: ({ report }, vars) => {
+      qc.invalidateQueries({ queryKey: ["accounts"] });
+      setSelected({});
+      if (!report) {
+        toast.success(
+          vars.action === "delete"
+            ? "Deleted — cleaning up nodes in the background"
+            : "Bulk action applied",
+        );
+        return;
+      }
+      const failed = report.nodes.filter((n) => !n.ok);
+      if (failed.length)
+        toast.warning(
+          `Deleted — ${failed.length} node(s) not purged: ${failed.map((f) => f.id).join(", ")}`,
+        );
+      else toast.success(`Accounts deleted · ${report.nodes.length} node(s) purged`);
+    },
+  });
+
+  const repair = useMutation({
+    mutationFn: (id: string) => api.accounts.repair(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["accounts"] });
+      toast.success("SSH account repaired");
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const resetTraffic = useMutation({
+    mutationFn: async (id: string) => {
+      const acct = (data ?? []).find((a) => a.id === id);
+      const r = await api.accounts.resetTraffic(id);
+      // Zero the measured node ledgers and push the reset watermark to every
+      // node, otherwise the fleet keeps enforcing (and showing) the old total.
+      await resetAccountUsageEverywhere(acct?.username, undefined, acct?.protocol, acct?.id);
+      return r;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["accounts"] });
+      toast.success("Traffic reset everywhere — user re-enabled on all nodes");
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const toggleLock = useMutation({
+    // Flip the badge immediately, confirm with the server afterwards.
+    onMutate: async ({ id, lock }: { id: string; lock: boolean }) => {
+      await pauseQueries(qc, ["accounts"]);
+      return {
+        rollback: optimisticPatch(qc, ["accounts"], id, { status: lock ? "locked" : "active" }),
+      };
+    },
+    mutationFn: ({ id, lock }: { id: string; lock: boolean }) =>
+      api.accounts.bulk(lock ? "lock" : "unlock", [id]),
+    onSuccess: (_r, v) => {
+      qc.invalidateQueries({ queryKey: ["accounts"] });
+      toast.success(v.lock ? "Account disabled" : "Account enabled");
+    },
+    onError: (e: Error, _v, ctx) => {
+      ctx?.rollback?.();
+      toast.error(e.message);
+    },
+  });
+
+  const filtered = useMemo(() => {
+    const rows = (data ?? []).filter(
+      (a) => a.username.toLowerCase().includes(q.toLowerCase()) || (a.telegramId ?? "").includes(q),
+    );
+    // Collapse Xray sibling accounts (same telegram+uuid, differing only by
+    // protocol) into a single row — the protocol cell already shows every
+    // enabled sibling protocol as a badge, so three rows for the same user
+    // is redundant. Prefer vless as the representative row, then vmess, then
+    // trojan; SSH/ZI accounts and Xray accounts without a uuid stay as-is.
+    const order: Protocol[] = ["vless", "vmess", "trojan", "ssh", "zivpn", "wireguard", "amneziawg", "mtproto"];
+    const seen = new Map<string, (typeof rows)[number]>();
+    const out: typeof rows = [];
+    for (const a of rows) {
+      if (a.protocol === "ssh" || a.protocol === "zivpn") {
+        out.push(a);
+        continue;
+      }
+      // Merge Xray siblings by (telegram, username) — covers legacy accounts
+      // where sibling protocols were created with different uuids and would
+      // otherwise show up as separate rows.
+      const key = `${a.telegramId ?? ""}|${a.username.toLowerCase()}|${a.uuid ?? ""}`;
+      const looseKey = `${a.telegramId ?? ""}|${a.username.toLowerCase()}`;
+      const prev = seen.get(looseKey) ?? seen.get(key);
+      if (!prev) {
+        seen.set(looseKey, a);
+        seen.set(key, a);
+        out.push(a);
+      } else if (order.indexOf(a.protocol) < order.indexOf(prev.protocol)) {
+        const idx = out.indexOf(prev);
+        if (idx >= 0) out[idx] = a;
+        seen.set(looseKey, a);
+        seen.set(key, a);
+      }
+    }
+    return out;
+  }, [data, q]);
+
+  // Real online count for the directory header — derived from the SAME presence
+  // predicate the rows use (onlineSessionsForUser > 0), so the header can never
+  // disagree with the green dots. No fabricated "live · 12s" clock.
+  const onlineCount = useMemo(() => {
+    let n = 0;
+    for (const a of filtered) {
+      const loginUsername = (a as { loginUsername?: string }).loginUsername;
+      if (
+        onlineSessionsForUser(
+          presence,
+          a.username,
+          loginUsername,
+          protoGroupOf(a.protocol),
+          accountIdsOf(a),
+        ).length > 0
+      )
+        n++;
+    }
+    return n;
+  }, [filtered, presence]);
+
+  // One pass over the accounts per tick. The mobile card list and the desktop
+  // table both render (one is only CSS-hidden), so computing this inline meant
+  // two full O(accounts x nodes) passes on every poll.
+  const usedByAccount = useMemo(() => {
+    const master = masterNodeId();
+    const m = new Map<string, number>();
+    for (const a of filtered) {
+      m.set(
+        String(a.id),
+        accountScopedUsedBytes(
+          a.usedBytes,
+          nodeTotals,
+          a.protocol,
+          a.username,
+          (a as { loginUsername?: string }).loginUsername,
+          a.id,
+          master,
+        ),
+      );
+    }
+    return m;
+  }, [filtered, nodeTotals]);
+
+  // Selection is strictly per row: ticking one account never drags in the
+  // user's other protocol rows (that grouping made single selection impossible).
+
+  const setRowSelected = (row: Account, checked: boolean) => {
+    setSelected((current) => ({ ...current, [row.id]: checked }));
+  };
+
+  const selectedRowCount = filtered.filter((row) => selected[row.id]).length;
+
+  async function copySub(id: string) {
+    const { url } = await api.accounts.subscriptionUrl(id);
+    await navigator.clipboard.writeText(url);
+    toast.success("Subscription URL copied");
+  }
+
+  // Relational (paginated) source for the account domain. Used for the
+  // headline counters; the table below still renders the agent's row shape.
+  const { data: v2Accounts } = useQuery({
+    queryKey: ["v2", "users"],
+    queryFn: () => getV2Users({ data: { limit: 50 } }),
+    staleTime: 30_000,
+  });
+
+  const stats = useMemo(() => {
+    const rows = data ?? [];
+    const now = Date.now();
+    const isExpired = (a: Account) => {
+      if (a.status === "expired") return true;
+      const t = a.expiresAt ? new Date(a.expiresAt).getTime() : NaN;
+      return Number.isFinite(t) && t <= now;
+    };
+    const isGrace = (a: Account) =>
+      a.status === "suspended" && String(a.note || "").startsWith("grace_until:");
+    const isLimited = (a: Account) =>
+      a.status === "suspended" && String(a.note || "").startsWith("daily_quota_locked:");
+    let total = rows.length,
+      active = 0,
+      disabled = 0,
+      expired = 0,
+      grace = 0,
+      limited = 0;
+    for (const a of rows) {
+      if (isExpired(a)) expired++;
+      else if (isGrace(a)) grace++;
+      else if (isLimited(a)) limited++;
+      else if (a.status === "suspended") disabled++;
+      else if (a.status === "active" || a.status === "trial") active++;
+    }
+    // Phase 2 cutover: total / active / expired come from a SQL aggregate over
+    // rel_users so they cover every account, not just the page this browser
+    // loaded. Grace and limited are note-encoded states the relational rows do
+    // not model yet, so they stay locally derived.
+    // The SQL copy is filled by the web server's own ingest; on installs where
+    // the FastAPI agent owns the data it can be empty or behind, and then it
+    // painted 0 accounts over a full list. Use it only when it covers what we hold.
+    const sql = v2Accounts?.ok ? v2Accounts.summary : null;
+    const s = sql && sql.total >= total ? sql : null;
+    return {
+      total: s ? s.total : total,
+      active: s ? s.active : active,
+      disabled,
+      expired: s ? s.expired : expired,
+      grace,
+      limited,
+    };
+  }, [data, v2Accounts]);
+
+  if (!data && !qc.getQueryData(["accounts", proto])) {
+    return <AccountsSkeleton />;
+  }
+
+  return (
+    <PageBody>
+      <PageHeader
+        icon={KeyRound}
+        eyebrow="Fleet identities"
+        title="Accounts"
+        description="Every protocol account across the fleet — status, quota and expiry in one list."
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => setTrialOpen(true)}>
+              <Clock className="mr-1.5 h-3.5 w-3.5" /> Trial user
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setBulkOpen(true)}>
+              <Users2 className="mr-1.5 h-3.5 w-3.5" /> Bulk create
+            </Button>
+            <Button size="sm" onClick={() => setOpen(true)}>
+              <Plus className="mr-1.5 h-4 w-4" /> New account
+            </Button>
+          </>
+        }
+      />
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+        {[
+          { label: "Total", value: stats.total, icon: KeyRound, hint: "across every node", accent: true, tone: undefined, accentVar: undefined },
+          { label: "Active", value: stats.active, icon: CircleCheck, hint: "serving traffic", accent: false, tone: "success" as const, accentVar: undefined },
+          // Disabled carries no status severity, so it takes the violet chart accent
+          // (the panel-wide "disabled / suspended" hue) to stay distinct from the red
+          // Expired and amber Grace/Limited cells in this six-up strip.
+          { label: "Disabled", value: stats.disabled, icon: Ban, hint: "locked · suspended", accent: false, tone: undefined, accentVar: "var(--color-chart-5)" },
+          { label: "Expired", value: stats.expired, icon: CalendarX, hint: "past expiry date", accent: false, tone: "destructive" as const, accentVar: undefined },
+          { label: "Grace (7d)", value: stats.grace, icon: Clock, hint: "in grace window", accent: false, tone: "warning" as const, accentVar: undefined },
+          { label: "Limited", value: stats.limited, icon: Gauge, hint: "daily quota locked", accent: false, tone: "warning" as const, accentVar: undefined },
+        ].map((s) => (
+          <MetricCard
+            key={s.label}
+            size="compact"
+            accent={s.accent}
+            tone={s.tone}
+            accentVar={s.accentVar}
+            label={s.label}
+            value={s.value}
+            icon={s.icon}
+            hint={s.hint}
+          />
+        ))}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Tabs value={proto} onValueChange={(v) => setProto(v as Protocol | "all")}>
+          <TabsList className="mono max-sm:flex-wrap">
+            {PROTOCOLS.map((p) => (
+              <TabsTrigger key={p} value={p} className="text-xs">
+                {p}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
+        <div className="relative w-full sm:w-72">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            placeholder="Search user or Telegram ID…"
+            className="w-full pl-8"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+        </div>
+      </div>
+
+      {selectedRowCount > 0 && (
+        <Card className="rail rail-primary flex flex-wrap items-center gap-3 border-primary/40 bg-primary/[0.06] px-4 py-3 animate-in fade-in-0 slide-in-from-top-1 duration-200">
+          <span className="inline-flex items-center gap-2">
+            <span className="grid h-6 w-6 place-items-center rounded-md bg-primary/15 text-primary">
+              <Check className="h-3.5 w-3.5" />
+            </span>
+            <span className="text-xs font-medium text-primary">
+              {selectedRowCount} selected
+            </span>
+          </span>
+          <div className="ml-auto flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => bulk.mutate({ action: "extend", days: 30 })}
+            >
+              Extend 30d
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => bulk.mutate({ action: "lock" })}>
+              <Lock className="mr-1.5 h-3.5 w-3.5" /> Lock
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => bulk.mutate({ action: "unlock" })}>
+              <Unlock className="mr-1.5 h-3.5 w-3.5" /> Unlock
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => {
+                if (confirm(`Delete ${selectedRowCount} selected user(s)?`))
+                  bulk.mutate({ action: "delete" });
+              }}
+            >
+              <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Delete
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {/* Both layouts derive per-row liveness/quota state inline from the same
+          shared memos (usedByAccount / liveMap / presence), so the desktop
+          table and the mobile card list can never disagree about who is online. */}
+      <Card className="overflow-hidden">
+        <CardHeaderRow
+          icon={KeyRound}
+          title="Account directory"
+          subtitle={
+            <CardHeaderHint>
+              {filtered.length} shown · {proto === "all" ? "all protocols" : proto}
+            </CardHeaderHint>
+          }
+          meta={
+            onlineCount > 0 ? (
+              <StatusChip status="online" label={`${onlineCount} online`} />
+            ) : (
+              <StatusChip status="offline" label="none online" />
+            )
+          }
+        />
+
+        <div className="md:hidden">
+          {filtered.length === 0 ? (
+            <EmptyState
+              icon={Users2}
+              title="No accounts"
+              description="No accounts match the current filters."
+              inset
+            />
+          ) : (
+            <ul className="divide-y divide-border/40">
+              {filtered.map((a) => {
+                const loginUsername = (a as { loginUsername?: string }).loginUsername;
+                const usedBytes = usedByAccount.get(String(a.id)) ?? 0;
+                const hasEverConnected = usedBytes > 0;
+                // The connections table collapses an account to ONE row per node,
+                // so it can never express "13 devices online". The fleet device
+                // registry is the same source the IP limiter enforces against, so
+                // take the larger of the two and the cell stops sitting on 1.
+                const liveIps = Math.max(
+                  liveMap.get(String(a.id)) ?? 0,
+                  fleetDevices(fleetIpsAll, String(a.id), a.username, loginUsername).count,
+                );
+                const liveSessions = onlineSessionsForUser(
+                  presence,
+                  a.username,
+                  loginUsername,
+                  protoGroupOf(a.protocol),
+                  accountIdsOf(a),
+                );
+                const pres =
+                  liveSessions[0] ??
+                  presenceOf(
+                    presence,
+                    a.username,
+                    loginUsername,
+                    protoGroupOf(a.protocol),
+                    accountIdsOf(a),
+                  );
+                const nodeOnline = liveSessions.length > 0;
+                // Username-only byte activity can belong to a sibling protocol row
+                // (same username on Xray + SSH), so it must not set liveness.
+                // Presence is the ONE source of truth (same as the detail page):
+                // the panel's own connection table lags by a poll and used to keep
+                // this card red while the detail header was already green.
+                const online = nodeOnline;
+                const neverConnected = !online && !hasEverConnected;
+                const quotaBytes = (a.quotaGb ?? 0) * 1024 ** 3;
+                const overQuota = quotaBytes > 0 && usedBytes >= quotaBytes;
+                const quotaPct =
+                  quotaBytes > 0 ? Math.min(100, Math.round((usedBytes / quotaBytes) * 100)) : 0;
+                const isDisabled = a.status === "locked" || a.status === "suspended";
+                const isZivpn = a.protocol === "zivpn";
+                const dot = isZivpn
+                  ? "bg-primary"
+                  : online
+                    ? "bg-success"
+                    : neverConnected
+                      ? "bg-warning"
+                      : "bg-destructive";
+                return (
+                  <li
+                    key={a.id}
+                    className={cn(
+                      "rail flex cursor-pointer items-start gap-2.5 px-3 py-3 transition-colors",
+                      selected[a.id]
+                        ? "rail-primary bg-primary/[0.06]"
+                        : "hover:bg-muted/30",
+                      isDisabled && "opacity-70",
+                    )}
+                    onClick={() =>
+                      navigate({
+                        to: "/accounts/$id",
+                        params: { id: a.accountUuid || a.uuid || a.id },
+                      })
+                    }
+                  >
+                    <div
+                      className="shrink-0 -m-2 mt-0 p-2 cursor-pointer"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        setRowSelected(a, !selected[a.id]);
+                      }}
+                    >
+                      <Checkbox
+                        className="h-5 w-5 pointer-events-none"
+                        checked={!!selected[a.id]}
+                      />
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`h-2 w-2 rounded-full shrink-0 ${dot} ${online && !isZivpn ? "animate-heart-pump" : ""}`}
+                        />
+                        <span
+                          className={`truncate text-sm font-medium ${isDisabled ? "line-through text-muted-foreground" : "text-foreground"}`}
+                        >
+                          {a.username}
+                        </span>
+                        {isDisabled && <Lock className="h-3 w-3 shrink-0 text-warning" />}
+                        {overQuota && (
+                          <Badge
+                            variant="outline"
+                            className="border-destructive/40 bg-destructive/10 text-destructive text-[10px] px-1 py-0"
+                          >
+                            Quota
+                          </Badge>
+                        )}
+                        <IpStrikeBadge names={[String(a.id), a.username, loginUsername]} />
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground min-w-0">
+                        <Badge
+                          variant="outline"
+                          className="mono border-border/60 bg-muted/30 text-[10px] px-1 py-0"
+                        >
+                          {PROTOCOL_LABELS[a.protocol]}
+                        </Badge>
+                        <span className="text-muted-foreground/50">·</span>
+                        <span className="mono tabular-nums truncate">
+                          {formatRemaining(a.expiresAt)}
+                        </span>
+                        {quotaBytes > 0 && (
+                          <>
+                            <span className="text-muted-foreground/50">·</span>
+                            <span
+                              className={`mono tabular-nums ${overQuota ? "text-destructive" : quotaPct > 80 ? "text-warning" : ""}`}
+                            >
+                              {quotaPct}%
+                            </span>
+                          </>
+                        )}
+                        {(() => {
+                          const rate = liveRateFromSeries(
+                            userSeries,
+                            a.id,
+                            a.username,
+                            loginUsername,
+                            sshLoginName(a.username, a.id),
+                          );
+                          if (!online || rate.downBps + rate.upBps <= 0) return null;
+                          return (
+                            <>
+                              <span className="text-muted-foreground/50">·</span>
+                              <span className="mono tabular-nums whitespace-nowrap">
+                                <span className="text-success">↓{fmtBps(rate.downBps)}</span>{" "}
+                                <span className="text-primary">↑{fmtBps(rate.upBps)}</span>
+                              </span>
+                            </>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                    <div className="mono max-w-[44%] shrink-0 text-right text-[11px] leading-snug">
+                      {isZivpn ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-primary font-semibold">
+                          <span className="inline-block h-1 w-1 rounded-full bg-primary" /> UDP
+                        </span>
+                      ) : online ? (
+                        <div>
+                          <div className="text-success font-semibold whitespace-nowrap">
+                            Online · {liveIps || 1}
+                            {a.ipLimit ? `/${a.ipLimit}` : ""}
+                          </div>
+                          {liveSessions.length > 0 && (
+                            <div className="flex max-w-[180px] flex-wrap justify-end gap-1 text-muted-foreground/70">
+                              {liveSessions.map((session) => (
+                                <span key={session.nodeId} className="truncate">
+                                  {nodeLabel(session.onlineNodeId ?? session.nodeId)}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ) : pres?.lastSeenAt ? (
+                        <div>
+                          <div className="text-warning font-semibold whitespace-nowrap">
+                            {fmtAgo(Date.now() - pres.lastSeenAt)}
+                          </div>
+                          <div className="truncate text-muted-foreground/70">
+                            {nodeLabel(pres.nodeId)}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-muted-foreground/50">Never connected</div>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
+          <Table className="table-fixed w-full">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent border-border/50 [&>th]:h-12 [&>th]:px-4 [&>th]:align-middle [&>th]:text-[10.5px] [&>th]:font-semibold [&>th]:text-muted-foreground/70 [&>th:first-child]:pl-6 [&>th:last-child]:pr-6">
+                <TableHead className="w-[52px]">
+                  {(() => {
+                    const allOn = filtered.length > 0 && filtered.every((a) => selected[a.id]);
+                    return (
+                      <div
+                        className="cursor-pointer -m-2 p-2 w-fit"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const next: Record<string, boolean> = {};
+                          if (!allOn) filtered.forEach((a) => (next[a.id] = true));
+                          setSelected(next);
+                        }}
+                      >
+                        <Checkbox
+                          className="h-[18px] w-[18px] pointer-events-none"
+                          checked={allOn}
+                        />
+                      </div>
+                    );
+                  })()}
+                </TableHead>
+
+                <TableHead className="w-[220px] text-left">User</TableHead>
+                <TableHead className="w-[110px] text-left">Protocol</TableHead>
+                <TableHead className="w-[170px] text-left">Telegram</TableHead>
+                <TableHead className="w-[140px] pl-6 text-left">Expires</TableHead>
+                <TableHead className="w-[120px] text-left">IP limit</TableHead>
+                <TableHead className="w-[110px] text-left">Speed</TableHead>
+                <TableHead className="w-[300px] text-left">Bandwidth</TableHead>
+                <TableHead className="w-[140px] text-center">Online</TableHead>
+                <TableHead className="w-[130px] text-center">Status</TableHead>
+                <TableHead className="w-[280px] text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filtered.map((a) => {
+                const loginUsername = (a as { loginUsername?: string }).loginUsername;
+                const usedBytes = usedByAccount.get(String(a.id)) ?? 0;
+                const hasEverConnected = usedBytes > 0;
+                // Strict per-account lookup — never fall back to `${protocol}:${username}` because
+                // it can cross-attribute liveness between SSH and Xray rows that share a username.
+                // The connections table collapses an account to ONE row per node,
+                // so it can never express "13 devices online". The fleet device
+                // registry is the same source the IP limiter enforces against, so
+                // take the larger of the two and the cell stops sitting on 1.
+                const liveIps = Math.max(
+                  liveMap.get(String(a.id)) ?? 0,
+                  fleetDevices(fleetIpsAll, String(a.id), a.username, loginUsername).count,
+                );
+                // Liveness is push-driven and protocol-scoped: when Xray and SSH
+                // share a username, only that protocol's session row turns green.
+                const liveSessions = onlineSessionsForUser(
+                  presence,
+                  a.username,
+                  loginUsername,
+                  protoGroupOf(a.protocol),
+                  accountIdsOf(a),
+                );
+                const pres0 =
+                  liveSessions[0] ??
+                  presenceOf(
+                    presence,
+                    a.username,
+                    loginUsername,
+                    protoGroupOf(a.protocol),
+                    accountIdsOf(a),
+                  );
+                const nodeOnline = liveSessions.length > 0;
+                // Same single source of truth as the mobile card and the account
+                // detail page: presence only, so all three flip on one tick.
+                const online = nodeOnline;
+
+                const neverConnected = !online && !hasEverConnected;
+                const quotaBytes = (a.quotaGb ?? 0) * 1024 ** 3;
+                const overQuota = quotaBytes > 0 && usedBytes >= quotaBytes;
+                const quotaPct =
+                  quotaBytes > 0 ? Math.min(100, Math.round((usedBytes / quotaBytes) * 100)) : 0;
+                const isDisabled = a.status === "locked" || a.status === "suspended";
+                // The IP-LIMIT cell must never read 0 while the row is green: the
+                // IP tracker only learns an address once the node reports one, so
+                // a live tunnel showed "0 / 2" and looked frozen. Fall back to the
+                // number of live sessions (min 1), exactly like the Online badge.
+                const ipsLive = liveIps || (online ? Math.max(1, liveSessions.length) : 0);
+
+                const pres = pres0;
+                const fmtSpeed = (kbps?: number) =>
+                  !kbps
+                    ? "∞"
+                    : kbps >= 1000
+                      ? `${(kbps / 1000).toFixed(kbps % 1000 ? 1 : 0)} M`
+                      : `${kbps} k`;
+                return (
+                  <TableRow
+                    key={a.id}
+                    className={cn(
+                      "rail cursor-pointer border-border/40 transition-colors [&>td]:h-16 [&>td]:px-4 [&>td]:py-3 [&>td]:align-middle [&>td:first-child]:pl-6 [&>td:last-child]:pr-6",
+                      selected[a.id]
+                        ? "rail-primary bg-primary/[0.06]"
+                        : "hover:bg-muted/30",
+                      isDisabled && "opacity-70",
+                    )}
+                    onClick={() =>
+                      navigate({
+                        to: "/accounts/$id",
+                        params: { id: a.accountUuid || a.uuid || a.id },
+                      })
+                    }
+                  >
+                    <TableCell
+                      className="cursor-pointer"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        setRowSelected(a, !selected[a.id]);
+                      }}
+                    >
+                      <Checkbox
+                        className="h-[18px] w-[18px] pointer-events-none"
+                        checked={!!selected[a.id]}
+                      />
+                    </TableCell>
+
+                    <TableCell>
+                      <div className="flex items-center gap-2">
+                        {(() => {
+                          const isZivpn = a.protocol === "zivpn";
+                          if (isZivpn) {
+                            return (
+                              <span
+                                title="UDP tunnel · liveness not tracked"
+                                className="relative inline-flex h-2 w-2 shrink-0"
+                              >
+                                <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
+                              </span>
+                            );
+                          }
+                          // green = online, orange = never connected yet, red = offline (was online before)
+                          const color = online
+                            ? "bg-success"
+                            : neverConnected
+                              ? "bg-warning"
+                              : "bg-destructive";
+                          const label = online
+                            ? "Online"
+                            : neverConnected
+                              ? "Not connected yet"
+                              : "Offline";
+                          return (
+                            <span title={label} className="relative inline-flex h-2 w-2 shrink-0">
+                              <span
+                                className={`relative inline-flex h-2 w-2 rounded-full ${color} ${online ? "animate-heart-pump" : ""}`}
+                              />
+                            </span>
+                          );
+                        })()}
+
+                        <Link
+                          to="/accounts/$id"
+                          params={{ id: a.accountUuid || a.uuid || a.id }}
+                          className={`font-medium tracking-tight hover:underline ${isDisabled ? "line-through text-muted-foreground" : "text-foreground"}`}
+                        >
+                          {a.username}
+                        </Link>
+                      </div>
+                      {(() => {
+                        const tag = activationTag(a);
+                        if (!tag) return null;
+                        return (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            <span
+                              title={tag.title}
+                              className={`inline-flex items-center rounded border px-1.5 py-[1px] text-[10px] font-medium ${tag.cls}`}
+                            >
+                              {tag.label}
+                            </span>
+                          </div>
+                        );
+                      })()}
+                    </TableCell>
+                    <TableCell>
+                      {(() => {
+                        const sibs =
+                          a.protocol !== "ssh" && a.protocol !== "zivpn"
+                            ? Array.from(
+                                siblingProtoMap.get(
+                                  `${a.telegramId ?? ""}|${a.username.toLowerCase()}`,
+                                ) ?? [a.protocol],
+                              )
+                            : [a.protocol];
+                        const order: Protocol[] = ["vless", "vmess", "trojan", "ssh", "zivpn", "wireguard", "amneziawg", "mtproto"];
+                        sibs.sort((x, y) => order.indexOf(x) - order.indexOf(y));
+                        return (
+                          <div className="flex flex-wrap gap-1">
+                            {sibs.map((p) => (
+                              <Badge
+                                key={p}
+                                variant="outline"
+                                className={`mono text-[10px] border-border/60 bg-muted/30 ${p === a.protocol ? "text-foreground" : "text-muted-foreground/70"}`}
+                              >
+                                {PROTOCOL_LABELS[p]}
+                              </Badge>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                    </TableCell>
+                    <TableCell>
+                      {a.telegramId ? (
+                        <Link
+                          to="/users"
+                          search={{ tg: a.telegramId }}
+                          onClick={(e) => e.stopPropagation()}
+                          title="Open this Telegram user in the panel"
+                          className="inline-flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 mono text-xs font-semibold text-primary hover:bg-primary/20 transition-colors whitespace-nowrap"
+                        >
+                          <svg viewBox="0 0 24 24" className="h-3 w-3 shrink-0" fill="currentColor">
+                            <path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm5.894 8.221l-1.97 9.28c-.145.658-.537.818-1.084.508l-3-2.21-1.446 1.394c-.14.18-.357.295-.6.295-.002 0-.003 0-.005 0l.213-3.054 5.56-5.022c.24-.213-.054-.334-.373-.121l-6.869 4.326-2.96-.924c-.64-.203-.654-.64.135-.954l11.566-4.458c.538-.196 1.006.128.832.94z" />
+                          </svg>
+                          TG · {a.telegramId}
+                        </Link>
+                      ) : (
+                        <span className="text-muted-foreground/40 text-xs">—</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="mono pl-6 text-xs whitespace-nowrap">
+                      <div className="flex flex-col leading-tight">
+                        <span className="text-foreground">{formatDate(a.expiresAt)}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {formatRemaining(a.expiresAt)}
+                        </span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      {a.ipLimit ? (
+                        <div className="flex items-baseline gap-1">
+                          <span className="mono tabular-nums text-sm font-medium text-foreground">
+                            {ipsLive}
+                          </span>
+                          <span className="text-muted-foreground/60 text-xs">/ {a.ipLimit}</span>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">Unlimited</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="mono text-xs whitespace-nowrap">
+                      {(() => {
+                        // Realtime throughput (last 2 min of per-user samples). Falls
+                        // back to the configured limit when the user is idle.
+                        const rate = liveRateFromSeries(
+                          userSeries,
+                          a.id,
+                          a.username,
+                          loginUsername,
+                          sshLoginName(a.username, a.id),
+                        );
+                        const flowing = online && rate.downBps + rate.upBps > 0;
+                        return (
+                          <div className="flex flex-col gap-0.5">
+                            <span className="text-muted-foreground/80">
+                              <span className="text-muted-foreground/50">↓</span>{" "}
+                              <span
+                                className={`tabular-nums ${flowing ? "text-success" : "text-foreground"}`}
+                              >
+                                {flowing ? fmtBps(rate.downBps) : fmtSpeed(a.speedDnKbps)}
+                              </span>
+                            </span>
+                            <span className="text-muted-foreground/80">
+                              <span className="text-muted-foreground/50">↑</span>{" "}
+                              <span
+                                className={`tabular-nums ${flowing ? "text-primary" : "text-foreground"}`}
+                              >
+                                {flowing ? fmtBps(rate.upBps) : fmtSpeed(a.speedUpKbps)}
+                              </span>
+                            </span>
+                          </div>
+                        );
+                      })()}
+                    </TableCell>
+
+                    <TableCell className="whitespace-nowrap">
+                      {quotaBytes > 0 ? (
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-baseline justify-between gap-2 text-xs">
+                            <span className="mono tabular-nums">
+                              <span
+                                className={
+                                  overQuota
+                                    ? "text-destructive font-semibold"
+                                    : "text-foreground font-medium"
+                                }
+                              >
+                                {formatBytes(usedBytes)}
+                              </span>
+                              <span className="text-muted-foreground"> / {a.quotaGb} GB</span>
+                            </span>
+                            <span
+                              className={`mono tabular-nums text-xs font-semibold px-1.5 py-0.5 rounded-md ${overQuota ? "bg-destructive/15 text-destructive" : quotaPct > 80 ? "bg-warning/15 text-warning" : "bg-success/15 text-success dark:text-success"}`}
+                            >
+                              {quotaPct}%
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted dark:bg-muted/60 border border-border/40">
+                            {quotaPct > 0 && (
+                              <div
+                                className={`h-full rounded-full transition-all duration-500 ${overQuota ? "bg-destructive" : quotaPct > 80 ? "bg-warning" : "bg-success"}`}
+                                style={{ width: `${Math.max(3, quotaPct)}%` }}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <span className="mono tabular-nums text-xs text-foreground font-medium">
+                            {formatBytes(usedBytes)}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground/60">
+                            · Unlimited
+                          </span>
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-center">
+                      {a.protocol === "zivpn" ? (
+                        <span
+                          className="mono inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary whitespace-nowrap"
+                          title="UDP tunnel — per-session tracking not available"
+                        >
+                          <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary shrink-0" />
+                          UDP
+                        </span>
+                      ) : online ? (
+                        // Show the *currently claiming* node when we have one, so the row
+                        // answers "where is this active session landing?" at a glance.
+                        // pres.onlineNodeId is the live claimer; fall back to pres.nodeId
+                        // for the brief window where liveIps say online but the
+                        // presence poll hasn't landed the onlineNodeId yet.
+                        <span
+                          className="mono inline-flex flex-col items-center leading-tight text-xs font-semibold text-success"
+                          title={pres?.onlineNodeId ? `On ${pres.onlineNodeId}` : "Online"}
+                        >
+                          <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-success/30 bg-success/10 px-2 py-0.5">
+                            <span className="inline-block h-1.5 w-1.5 rounded-full bg-success animate-pulse shrink-0" />
+                            Online · {ipsLive || 1}
+                            {a.ipLimit ? `/${a.ipLimit}` : ""}
+                          </span>
+                          {liveSessions.length > 0 && (
+                            <span className="mt-0.5 flex max-w-[140px] flex-wrap justify-center gap-x-1 text-muted-foreground/70 font-normal normal-case">
+                              {liveSessions.map((session) => (
+                                <span key={session.nodeId} className="truncate">
+                                  {nodeLabel(session.onlineNodeId ?? session.nodeId)}
+                                </span>
+                              ))}
+                            </span>
+                          )}
+                          {(() => {
+                            // Client IP of the live session — same value the node
+                            // detail page shows, so both screens agree.
+                            const devs = fleetDevices(
+                              fleetIpsAll,
+                              String(a.id),
+                              a.username,
+                              (a as { loginUsername?: string }).loginUsername,
+                            );
+                            // Every live address: fleet registry first, then the
+                            // IPs each live session row carries.
+                            const allIps = [
+                              ...new Set([
+                                ...devs.ips,
+                                ...liveSessions.flatMap((s) => [...(s.ips ?? []), ...(s.ip ? [s.ip] : [])]),
+                              ]),
+                            ];
+                            const ip = pres?.ip && allIps.includes(pres.ip) ? pres.ip : allIps[0];
+                            if (!ip) return null;
+                            if (allIps.length === 1) {
+                              return (
+                                <span className="mt-0.5 truncate max-w-[140px] text-[10px] text-muted-foreground/80 font-normal normal-case">
+                                  {ip}
+                                </span>
+                              );
+                            }
+                            return (
+                              <Popover>
+                                <PopoverTrigger asChild>
+                                  <button
+                                    type="button"
+                                    data-no-row-open
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="mt-0.5 truncate max-w-[140px] text-[10px] text-muted-foreground/80 font-normal normal-case underline decoration-dotted underline-offset-2 hover:text-foreground"
+                                    aria-label={`Show all ${allIps.length} connected IPs`}
+                                  >
+                                    {ip} +{allIps.length - 1}
+                                  </button>
+                                </PopoverTrigger>
+                                <PopoverContent
+                                  align="center"
+                                  className="w-64 p-3"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="mb-2 text-xs font-semibold text-foreground">
+                                    {allIps.length} connected IPs
+                                  </div>
+                                  <ul className="max-h-72 space-y-1 overflow-y-auto pr-1">
+                                    {allIps.map((addr) => (
+                                      <li key={addr} className="mono text-xs text-muted-foreground">
+                                        {addr}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </PopoverContent>
+                              </Popover>
+                            );
+                          })()}
+                        </span>
+                      ) : pres && pres.lastSeenAt ? (
+                        <span
+                          className="mono inline-flex flex-col items-center leading-tight text-xs text-muted-foreground"
+                          title={`Last seen ${new Date(pres.lastSeenAt).toLocaleString()}`}
+                        >
+                          <span className="text-warning">
+                            {fmtAgo(Date.now() - pres.lastSeenAt)}
+                          </span>
+                          <span className="truncate max-w-[120px]">{nodeLabel(pres.nodeId)}</span>
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground/50">—</span>
+                      )}
+                    </TableCell>
+
+                    <TableCell className="text-center">
+                      {(() => {
+                        const isQuotaLock = a.status === "suspended" && overQuota;
+                        // Keep the row badge in sync with the dashboard "Expired" stat:
+                        // both must treat a passed expiresAt as expired even when the
+                        // server hasn't flipped a.status yet.
+                        const expTs = a.expiresAt ? new Date(a.expiresAt).getTime() : NaN;
+                        const isExpired =
+                          a.status === "expired" || (Number.isFinite(expTs) && expTs <= Date.now());
+                        const label = isQuotaLock
+                          ? "Quota lock"
+                          : isExpired
+                            ? "Expired"
+                            : a.status.charAt(0).toUpperCase() + a.status.slice(1);
+                        const title = isQuotaLock
+                          ? `Bandwidth quota exhausted (${formatBytes(usedBytes)} / ${a.quotaGb}G). Reset traffic to re-enable.`
+                          : isExpired
+                            ? `Expired${a.expiresAt ? ` on ${new Date(a.expiresAt).toLocaleString()}` : ""}${a.status !== "expired" ? ` (server status still "${a.status}")` : ""}`
+                            : a.status === "pending"
+                              ? a.note || a.warning
+                                ? `Pending — SSH provisioning error: ${a.note || a.warning}`
+                                : "Pending — SSH Linux user was not created yet. Click Repair SSH."
+                              : a.status;
+                        const cls = isQuotaLock
+                          ? "border-destructive/40 bg-destructive/10 text-destructive"
+                          : isExpired
+                            ? "border-destructive/40 bg-destructive/10 text-destructive"
+                            : a.status === "active"
+                              ? "border-success/40 bg-success/10 text-success"
+                              : a.status === "trial"
+                                ? "border-accent/40 bg-accent/10 text-accent"
+                                : a.status === "pending"
+                                  ? "border-warning/40 bg-warning/10 text-warning cursor-help"
+                                  : a.status === "locked"
+                                    ? "border-warning/40 bg-warning/10 text-warning"
+                                    : a.status === "suspended"
+                                      ? "border-destructive/40 bg-destructive/10 text-destructive"
+                                      : "border-destructive/40 bg-destructive/10 text-destructive";
+
+                        return (
+                          <div className="flex flex-col items-center gap-1">
+                            <Badge
+                              variant="outline"
+                              title={title}
+                              className={`${cls} text-[10px] font-semibold whitespace-nowrap px-2 py-0.5 gap-1`}
+                            >
+                              {isQuotaLock && <Lock className="h-2.5 w-2.5 shrink-0" />}
+                              {label}
+                            </Badge>
+                            {a.trial && a.status !== "trial" && (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] font-semibold whitespace-nowrap px-2 py-0.5 border-accent/40 bg-accent/10 text-accent"
+                              >
+                                Trial
+                              </Badge>
+                            )}
+                            <IpStrikeBadge names={[String(a.id), a.username, loginUsername]} />
+                          </div>
+                        );
+                      })()}
+                    </TableCell>
+
+                    <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                      <div className="inline-flex items-center gap-1.5 rounded-lg border border-border/40 bg-muted/20 px-2 py-1">
+                        <CopyButton
+                          variant="ghost"
+                          size="icon"
+                          iconOnly
+                          title="Copy subscription URL"
+                          text={async () => (await api.accounts.subscriptionUrl(a.id)).url}
+                          className="h-8 w-8 hover:bg-muted/60"
+                        />
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 hover:bg-muted/60"
+                          title="Open subscription in browser"
+                          onClick={async () => {
+                            const { url } = await api.accounts.subscriptionUrl(a.id);
+                            if (url)
+                              window.open(`${url}?type=html`, "_blank", "noopener,noreferrer");
+                          }}
+                        >
+                          <ExternalLink className="h-3.5 w-3.5 text-primary" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 hover:bg-muted/60"
+                          title="Send via Telegram"
+                          onClick={() =>
+                            (api.accounts as any)
+                              .sendTelegram(a.id)
+                              .then(() => toast.success("Sent"))
+                          }
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 hover:bg-muted/60"
+                          title={
+                            quotaBytes > 0
+                              ? `Reset traffic (${formatBytes(usedBytes)} → 0) — re-enables if quota-locked`
+                              : "Reset traffic counter"
+                          }
+                          onClick={() => {
+                            if (
+                              confirm(
+                                `Reset traffic to 0 for ${a.username}? User will be re-enabled if quota-locked.`,
+                              )
+                            )
+                              resetTraffic.mutate(a.id);
+                          }}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5 text-primary" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 hover:bg-muted/60"
+                          title={isDisabled ? "Enable user" : "Disable user"}
+                          onClick={() => toggleLock.mutate({ id: a.id, lock: !isDisabled })}
+                        >
+                          {isDisabled ? (
+                            <Unlock className="h-3.5 w-3.5 text-success" />
+                          ) : (
+                            <Lock className="h-3.5 w-3.5 text-warning" />
+                          )}
+                        </Button>
+                        {a.protocol === "ssh" && a.status === "pending" && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 hover:bg-muted/60"
+                            title={(a.note || a.warning || "Repair SSH login") as string}
+                            onClick={() => repair.mutate(a.id)}
+                          >
+                            <Wrench className="h-3.5 w-3.5 text-warning" />
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 hover:bg-muted/60"
+                          title="Open / edit"
+                          asChild
+                        >
+                          <Link to="/accounts/$id" params={{ id: a.accountUuid || a.uuid || a.id }}>
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Link>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 hover:bg-destructive/10"
+                          title="Delete"
+                          onClick={() => {
+                            if (confirm(`Delete ${a.username}?`)) remove.mutate(a.id);
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+              {filtered.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={11} className="py-0">
+                    <EmptyState
+                      icon={Users2}
+                      title="No accounts"
+                      description="No accounts match the current filters."
+                      inset
+                    />
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </div>
+      </Card>
+
+      <CreateDialog open={open} onOpenChange={setOpen} initialKind={search.create} />
+      <TrialDialog open={trialOpen} onOpenChange={setTrialOpen} />
+      <BulkCreateDialog open={bulkOpen} onOpenChange={setBulkOpen} />
+      <EditDialog id={editId} onOpenChange={(b) => !b && setEditId(null)} />
+    </PageBody>
+  );
+}
+
+// ============ Shared helpers ============
+
+const HOUR_PRESETS = [1, 2, 3, 6, 12, 24];
+const DAY_PRESETS = [7, 30, 90, 365];
+
+function isoIn(ms: number) {
+  return new Date(Date.now() + ms).toISOString();
+}
+
+function ExpirySelector({
+  value,
+  onChange,
+}: {
+  value: string; // ISO
+  onChange: (iso: string) => void;
+}) {
+  // datetime-local expects "YYYY-MM-DDTHH:mm" in local time
+  const local = useMemo(() => {
+    try {
+      const d = new Date(value);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    } catch {
+      return "";
+    }
+  }, [value]);
+  return (
+    <div className="space-y-2">
+      <Input
+        type="datetime-local"
+        value={local}
+        onChange={(e) => {
+          const d = new Date(e.target.value);
+          if (!isNaN(d.getTime())) onChange(d.toISOString());
+        }}
+      />
+      <div className="flex flex-wrap gap-1.5">
+        <span className="text-[10px] font-medium text-muted-foreground self-center pr-1">
+          Hours
+        </span>
+        {HOUR_PRESETS.map((h) => (
+          <Button
+            key={h}
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-xs"
+            onClick={() => onChange(isoIn(h * 3600_000))}
+          >
+            +{h}h
+          </Button>
+        ))}
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        <span className="text-[10px] font-medium text-muted-foreground self-center pr-1">
+          Days
+        </span>
+        {DAY_PRESETS.map((d) => (
+          <Button
+            key={d}
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-xs"
+            onClick={() => onChange(isoIn(d * 86400_000))}
+          >
+            +{d === 365 ? "1y" : `${d}d`}
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const XRAY_PROTOS: { id: "vless" | "vmess" | "trojan"; label: string; desc: string }[] = [
+  { id: "vless", label: "VLESS", desc: "Modern, lightweight" },
+  { id: "vmess", label: "VMess", desc: "Classic, encrypted" },
+  { id: "trojan", label: "Trojan", desc: "TLS-mimicking" },
+];
+
+function XrayProtocolPicker({
+  value,
+  onChange,
+  allowed,
+  maxPick,
+  locked,
+}: {
+  value: ("vless" | "vmess" | "trojan")[];
+  onChange: (p: ("vless" | "vmess" | "trojan")[]) => void;
+  allowed?: ("vless" | "vmess" | "trojan")[];
+  maxPick?: number;
+  locked?: boolean;
+}) {
+  const isAllowed = (p: "vless" | "vmess" | "trojan") =>
+    !allowed || !allowed.length || allowed.includes(p);
+  const toggle = (p: "vless" | "vmess" | "trojan") => {
+    if (locked) return;
+    if (!isAllowed(p)) return;
+    if (value.includes(p)) onChange(value.filter((x) => x !== p));
+    else {
+      if (maxPick && maxPick > 0 && value.length >= maxPick) {
+        onChange([...value.slice(0, maxPick - 1), p]);
+      } else onChange([...value, p]);
+    }
+  };
+  return (
+    <div className="space-y-3">
+      <div>
+        <Label className="text-sm">
+          Xray protocols{" "}
+          {locked ? (
+            <span className="ml-2 text-[10px] font-medium text-warning">
+              Locked by plan
+            </span>
+          ) : null}
+        </Label>
+        <p className="text-xs text-muted-foreground">
+          {!locked && allowed && allowed.length ? (
+            <span className="ml-1 text-warning">Plan restricts to: {allowed.join(", ")}.</span>
+          ) : null}
+          {!locked && maxPick && maxPick > 0 ? (
+            <span className="ml-1 text-warning">Max {maxPick}.</span>
+          ) : null}
+        </p>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        {XRAY_PROTOS.map((p) => {
+          const active = value.includes(p.id);
+          const disabled = locked || !isAllowed(p.id);
+          return (
+            <Button
+              key={p.id}
+              type="button"
+              variant="outline"
+              aria-pressed={active}
+              disabled={disabled}
+              onClick={() => toggle(p.id)}
+              className={
+                "h-auto justify-start gap-3 rounded-lg px-3.5 py-3 text-left " +
+                (disabled && !active
+                  ? "opacity-40 cursor-not-allowed border-border/40 bg-background "
+                  : active
+                    ? locked
+                      ? "border-warning/60 bg-warning/10 cursor-not-allowed ring-1 ring-warning/25"
+                      : "border-primary bg-primary/10 ring-1 ring-primary/25"
+                    : "border-border/60 bg-background hover:border-border hover:bg-muted/40")
+              }
+            >
+              <div
+                className={
+                  "grid h-5 w-5 shrink-0 place-items-center rounded-md border-2 " +
+                  (active
+                    ? locked
+                      ? "border-warning bg-warning text-warning-foreground"
+                      : "border-primary bg-primary text-primary-foreground"
+                    : "border-border")
+                }
+              >
+                {active ? <span className="text-xs font-bold leading-none">✓</span> : null}
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold tracking-tight">{p.label}</div>
+                <div className="text-xs text-muted-foreground">{p.desc}</div>
+              </div>
+            </Button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function TransportPicker({
+  transports,
+  xhttpModes,
+  onTransports,
+  onModes,
+  allowed,
+  allowedModes,
+  locked,
+  protocol = "vless",
+}: {
+  transports: XrayTransport[];
+  xhttpModes: string[];
+  onTransports: (t: XrayTransport[]) => void;
+  onModes: (m: string[]) => void;
+  allowed?: string[];
+  allowedModes?: string[];
+  locked?: boolean;
+  protocol?: string;
+}) {
+  const isVless = protocol === "vless";
+  const isAllowed = (t: string) => !allowed || !allowed.length || allowed.includes(t);
+  const isModeAllowed = (m: string) =>
+    !allowedModes || !allowedModes.length || allowedModes.includes(m);
+  const state: TP.PickerState = { transports, modes: xhttpModes };
+  const apply = (next: TP.PickerState) => {
+    if (locked) return;
+    onTransports(next.transports as XrayTransport[]);
+    onModes(next.modes);
+  };
+  const xhttpOn = transports.includes("xhttp") || transports.includes("reality-xhttp");
+  const tcpOn = TP.tcpOn(state);
+  const soOn = TP.streamOneOn(state);
+
+  const cellClass = (active: boolean, disabled: boolean, tone: "emerald" | "sky") =>
+    "flex h-auto min-w-0 items-center justify-center rounded-lg border px-3 py-3 text-center text-[11px] font-semibold transition-all " +
+    (disabled && !active
+      ? "cursor-not-allowed border-border/40 bg-background opacity-40"
+      : active
+        ? locked
+          ? "border-warning/70 bg-warning/[0.06] text-warning ring-1 ring-inset ring-warning/30"
+          : tone === "sky"
+            ? "border-primary/70 bg-primary/[0.06] text-primary ring-1 ring-inset ring-primary/30"
+            : "border-success/70 bg-success/[0.06] text-success ring-1 ring-inset ring-success/30"
+        : "border-border/60 bg-background/60 hover:border-border hover:bg-muted/40");
+
+  const SecRow = ({
+    title,
+    tls,
+    reality,
+    onTls,
+    onReality,
+    tlsKey,
+    realityKey,
+  }: {
+    title: string;
+    tls: boolean;
+    reality: boolean;
+    onTls: () => void;
+    onReality: () => void;
+    tlsKey: string;
+    realityKey: string;
+  }) => (
+    <div className="space-y-3 border-t border-border pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Label className="text-sm">{title}</Label>
+        <span className="text-[10px] font-medium text-muted-foreground">REALITY on port 443</span>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <Button type="button" variant="outline" aria-pressed={tls} disabled={!!locked || !isAllowed(tlsKey)} onClick={onTls}
+          className={cellClass(tls, !!locked || !isAllowed(tlsKey), "emerald")}>TLS</Button>
+        <Button type="button" variant="outline" aria-pressed={reality} disabled={!!locked || !isAllowed(realityKey)} onClick={onReality}
+          className={cellClass(reality, !!locked || !isAllowed(realityKey), "sky")}>REALITY</Button>
+      </div>
+    </div>
+  );
+
+  const cards = XRAY_TRANSPORTS.filter((t) => !String(t).startsWith("reality-"));
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Label className="text-sm">Transports</Label>
+        {locked ? (
+          <span className="text-[10px] font-medium text-warning">Locked by plan</span>
+        ) : (
+          <span className="text-[10px] font-medium text-muted-foreground">
+            {transports.length} selected
+          </span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        {cards.map((t) => {
+          const active = t === "tcp" ? tcpOn : t === "xhttp" ? xhttpOn : transports.includes(t);
+          const disabled = !!locked || (!isAllowed(t) && !(t === "tcp" && isAllowed("reality-tcp")));
+          const click = () => {
+            if (disabled) return;
+            if (t === "tcp") apply(TP.toggleTcpCard(state, protocol));
+            else if (t === "xhttp") apply(TP.toggleXhttpCard(state, protocol));
+            else apply(TP.normalize({ ...state, transports: active ? transports.filter((x) => x !== t) : [...transports, t] }, protocol));
+          };
+          return (
+            <Button key={t} type="button" variant="outline" aria-pressed={active} disabled={disabled} onClick={click}
+              className={cellClass(active, disabled, t === "xhttp" ? "sky" : "emerald")}>
+              {XRAY_TRANSPORT_LABELS[t]}
+            </Button>
+          );
+        })}
+      </div>
+
+      {isVless && tcpOn ? (
+        <SecRow title="TCP security" tls={transports.includes("tcp")} reality={transports.includes("reality-tcp")}
+          tlsKey="tcp" realityKey="reality-tcp"
+          onTls={() => apply(TP.toggleTcpSecurity(state, "tls", protocol))}
+          onReality={() => apply(TP.toggleTcpSecurity(state, "reality", protocol))} />
+      ) : null}
+
+      {xhttpOn ? (
+        <div className="space-y-3 border-t border-border pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Label className="text-sm">xHTTP modes</Label>
+            <span className="text-[10px] font-medium text-muted-foreground">
+              {xhttpModes.length ? xhttpModes.join(" · ") : "pick one or more"}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {XHTTP_MODES.map((m) => {
+              const so = m === "stream-one";
+              const on = so ? soOn : xhttpModes.includes(m);
+              return (
+                <Button key={m} type="button" variant="outline" aria-pressed={on} disabled={!!locked || !isModeAllowed(m)}
+                  onClick={() => isModeAllowed(m) && apply(so && isVless ? TP.toggleStreamOneCard(state, protocol) : TP.toggleMode(state, m, protocol))}
+                  className={cellClass(on, !!locked || !isModeAllowed(m), "sky")}>
+                  {XHTTP_MODE_LABELS[m]}
+                </Button>
+              );
+            })}
+          </div>
+          {isVless && soOn ? (
+            <SecRow title="Stream One security" tls={xhttpModes.includes("stream-one")}
+              reality={transports.includes("reality-xhttp")} tlsKey="xhttp" realityKey="reality-xhttp"
+              onTls={() => apply(TP.toggleStreamOneSecurity(state, "tls", protocol))}
+              onReality={() => apply(TP.toggleStreamOneSecurity(state, "reality", protocol))} />
+          ) : null}
+        </div>
+      ) : null}
+
+
+      {!locked && allowed && allowed.length ? (
+        <p className="text-[11px] text-warning">Plan allows: {allowed.join(", ")}.</p>
+      ) : null}
+    </div>
+  );
+}
+
+
+/** VLESS flow control. Vision needs a raw TCP + TLS/REALITY inbound, so it is
+ *  offered for VLESS only and defaults to none. */
+function FlowPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="space-y-2 rounded-xl border border-border/60 bg-muted/20 p-4">
+      <div>
+        <Label className="text-sm">VLESS flow</Label>
+        <p className="text-xs text-muted-foreground">
+          XTLS Vision only applies to raw TCP + TLS / REALITY inbounds. Choose None for WS,
+          HTTPUpgrade, gRPC or xHTTP.
+        </p>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        {XRAY_FLOWS.map((fl) => {
+          const active = (value || "") === fl;
+          return (
+            <button
+              key={fl || "none"}
+              type="button"
+              onClick={() => onChange(fl)}
+              className={
+                "flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-all " +
+                (active
+                  ? "border-success/70 bg-success/[0.08] text-success"
+                  : "border-border/60 bg-background/60 hover:border-border hover:bg-muted/40")
+              }
+            >
+              <div
+                className={
+                  "grid h-4 w-4 shrink-0 place-items-center rounded-full border-2 " +
+                  (active ? "border-success bg-success" : "border-border")
+                }
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-semibold">{XRAY_FLOW_LABELS[fl]}</span>
+                <span className="mono block truncate text-[10px] text-muted-foreground">
+                  {fl || "no flow"}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ============ Create dialog ============
+
+type CreateKind = "ssh" | "xray" | "zivpn" | "wireguard" | "amneziawg" | "mtproto";
+
+function isWgKind(kind: CreateKind): kind is "wireguard" | "amneziawg" {
+  return kind === "wireguard" || kind === "amneziawg";
+}
+
+/** Types served only by node agents; they share one server selection. */
+function usesTunnelNodes(kind: CreateKind): kind is "wireguard" | "amneziawg" | "mtproto" {
+  return isWgKind(kind) || kind === "mtproto";
+}
+
+/** WireGuard / AmneziaWG / MTProto share the Xray username namespace (same as the backend). */
+function planeOfKind(kind: CreateKind): "ssh" | "zivpn" | "xray" {
+  return usesTunnelNodes(kind) ? "xray" : kind;
+}
+
+/** Keep usernames inside what the panel API accepts: no spaces, no exotic chars. */
+function sanitizeUsername(raw: string) {
+  return raw
+    .replace(/\s+/g, "-")
+    .replace(/[^A-Za-z0-9._-]/g, "")
+    .slice(0, 32);
+}
+
+/**
+ * Usernames are reserved PER PLANE, exactly like the backend
+ * (`account_plane` / `username_owner` in backend/agent/main.py, backed by
+ * `UNIQUE(protocol, username)`):
+ *   * `xray`  — vless / vmess / trojan (one Xray user set)
+ *   * `ssh`   — a Linux login (`grvpn-<id>`)
+ *   * `zivpn` — a password entry in the ZIVPN daemon
+ * An SSH `ibrahim` and an Xray `ibrahim` may therefore coexist — different
+ * backends, no collision. What is rejected is a SECOND account inside the
+ * SAME plane (two SSH `ibrahim`, or two Xray `ibrahim`). Sibling Xray rows
+ * (vless+vmess+trojan issued together) share one Account UUID and are one
+ * logical user, so `allowUuid` exempts them.
+ * Returns the conflicting account, or undefined when the name is free.
+ */
+function accountPlane(protocol: string): "ssh" | "zivpn" | "xray" {
+  const p = (protocol || "").trim().toLowerCase();
+  return p === "ssh" ? "ssh" : p === "zivpn" ? "zivpn" : "xray";
+}
+
+/** ZIVPN logins are always namespaced `zv-<name>` (idempotent, mirrors the
+ *  backend's `zivpn_username()` so lookups never diverge). */
+export function zivpnUsername(username: string): string {
+  let u = (username || "").trim();
+  while (u.toLowerCase().startsWith("zv-")) u = u.slice(3);
+  u = u.replace(/^-+/, "").slice(0, 29);
+  return u ? `zv-${u}` : u;
+}
+
+/** The spelling an account is SAVED under for a given plane. SSH logins are
+ *  namespaced `vortexa-<name>` and ZIVPN `zv-<name>`, both idempotent, so the
+ *  stored username is exactly the credential the client types — nothing has to
+ *  re-derive it at login or lookup time. */
+export function storedUsername(kind: "ssh" | "zivpn" | "xray", username: string): string {
+  const u = (username || "").trim();
+  if (kind === "ssh") return sshUsername(u);
+  if (kind === "zivpn") return zivpnUsername(u);
+  return u;
+}
+
+function usernameTakenBy(
+  accounts: Account[] | undefined,
+  username: string,
+  plane: "ssh" | "zivpn" | "xray",
+  allowUuid?: string,
+): Account | undefined {
+  const u = username.trim().toLowerCase();
+  if (!u) return undefined;
+  const allow = (allowUuid ?? "").trim().toLowerCase();
+  return (accounts ?? []).find(
+    (a) =>
+      a.username.trim().toLowerCase() === u &&
+      accountPlane(String(a.protocol)) === plane &&
+      !(allow && (a.uuid ?? "").trim().toLowerCase() === allow),
+  );
+}
+
+function protoLabel(p: string) {
+  return p === "ssh" ? "SSH" : p === "zivpn" ? "ZIVPN" : p === "wireguard" ? "WireGuard"
+    : p === "amneziawg" ? "AmneziaWG" : p === "mtproto" ? "Telegram Proxy" : "Xray";
+}
+
+function CreateDialog({
+  open,
+  onOpenChange,
+  initialKind,
+}: {
+  open: boolean;
+  onOpenChange: (b: boolean) => void;
+  initialKind?: CreateKind;
+}) {
+  const { data: plans } = useQuery({ queryKey: ["plans"], queryFn: () => api.plans.list() });
+  const [kind, setKind] = useState<CreateKind>("ssh");
+  const [xrayProtos, setXrayProtos] = useState<("vless" | "vmess" | "trojan")[]>(["vless"]);
+  const [activeXrayTab, setActiveXrayTab] = useState<string>("vless");
+  const [f, setF] = useState<Partial<Account>>({
+    protocol: "ssh",
+    username: "",
+    password: "",
+    ipLimit: 2,
+    speedUpKbps: 0,
+    speedDnKbps: 0,
+    quotaGb: 0,
+    expiresAt: isoIn(30 * 86400_000),
+    trial: false,
+  });
+  // Only what the admin actually picks is provisioned. The old defaults quietly
+  // enabled httpupgrade/xhttp, which is why a "WebSocket only" account still
+  // showed HTTP Upgrade connection cards.
+  const [protoTransports, setProtoTransports] = useState<Record<string, XrayTransport[]>>({
+    vless: ["ws"] as any[],
+    vmess: ["ws"] as any[],
+    trojan: ["ws"] as any[],
+  });
+
+  const [protoXhttpModes, setProtoXhttpModes] = useState<Record<string, string[]>>({
+    vless: ["stream-up"],
+    vmess: ["stream-up"],
+    trojan: ["stream-up"],
+  });
+  // VLESS flow control ("" = none).
+  const [vlessFlow, setVlessFlow] = useState<string>("");
+  // Multi-node scope for SSH, Xray & ZIVPN. The admin must pick explicitly —
+  // no node is ever assigned automatically.
+  const [sshNodeIds, setSshNodeIds] = useState<string[]>([]);
+  const [xrayNodeIds, setXrayNodeIds] = useState<string[]>([]);
+  const [xrayConfigIds, setXrayConfigIds] = useState<string[]>([]);
+  const [zivpnNodeIds, setZivpnNodeIds] = useState<string[]>([]);
+  const [wgNodeIds, setWgNodeIds] = useState<string[]>([]);
+  const [wgOpts, setWgOpts] = useState<WgClientOptions>({});
+  const { data: wgDefaults } = useQuery({
+    queryKey: ["routing", "wireguard"],
+    queryFn: () => api.nodes.getWireguard(),
+    enabled: open && isWgKind(kind),
+    staleTime: 60_000,
+  });
+  const [manualUuid, setManualUuid] = useState("");
+  const qc = useQueryClient();
+
+  const switchKind = (k: CreateKind) => {
+    setKind(k);
+    setF((prev) => ({
+      ...prev,
+      protocol: k === "ssh" ? "ssh" : k === "zivpn" ? "zivpn" : usesTunnelNodes(k) ? k : "vless",
+      // The Telegram proxy has no per-user speed shaping.
+      ...(k === "mtproto" ? { speedUpKbps: 0, speedDnKbps: 0 } : {}),
+      // ZIVPN never carries an IP / data / speed limit — clear anything a
+      // previously selected kind (or plan) left behind.
+      ...(k === "zivpn"
+        ? {
+            ipLimit: 0,
+            quotaGb: 0,
+            dailyQuotaGb: 0,
+            dailyQuotaEnabled: false,
+            speedUpKbps: 0,
+            speedDnKbps: 0,
+          }
+        : {}),
+    }));
+  };
+
+  const { data: allAccounts } = useQuery({
+    queryKey: ["accounts"],
+    queryFn: () => api.accounts.list(),
+  });
+
+  const usernameError = (() => {
+    const u = (f.username ?? "").trim();
+    if (!u) return "";
+    if (u.length > 32) return "Max 32 characters.";
+    if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(u))
+      return "Only letters, numbers, dot, dash and underscore — must start with a letter, number or underscore.";
+    // `kind` is already the plane the new account will be provisioned into.
+    // ZIVPN names are stored with the `zv-` prefix, so the clash check must
+    // compare the prefixed spelling.
+    const taken = usernameTakenBy(allAccounts, storedUsername(planeOfKind(kind), u), planeOfKind(kind));
+
+    if (taken)
+      return `Already used by another ${protoLabel(taken.protocol)} account — pick a name that is free within ${protoLabel(taken.protocol)}.`;
+    return "";
+  })();
+
+  // Inline validation — creating an account must never fail silently.
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  useEffect(() => {
+    setErrors({});
+  }, [open, kind]);
+  const pickedNodeIds =
+    kind === "ssh" ? sshNodeIds : kind === "xray" ? xrayNodeIds : usesTunnelNodes(kind) ? wgNodeIds : zivpnNodeIds;
+  // Errors disappear the moment the admin fixes the field.
+  useEffect(() => {
+    setErrors((e) => {
+      const next = { ...e };
+      if (next.username && (f.username ?? "").trim() && !usernameError) next.username = "";
+      if (next.nodes && pickedNodeIds.length > 0) next.nodes = "";
+      if (next.protocols && xrayProtos.length > 0) next.protocols = "";
+      if (next.expiresAt && f.expiresAt) next.expiresAt = "";
+      return next;
+    });
+  }, [f.username, usernameError, pickedNodeIds.length, xrayProtos.length, f.expiresAt]);
+
+  const validate = () => {
+    const next: Record<string, string> = {};
+    const username = (f.username ?? "").trim();
+    if (!username) next.username = "Username is required.";
+    else if (usernameError) next.username = usernameError;
+    if (kind === "xray" && xrayProtos.length === 0)
+      next.protocols = "Pick at least one Xray protocol (VLESS, VMess or Trojan).";
+    if (pickedNodeIds.length === 0)
+      next.nodes = "Select at least one node for this user.";
+    if (!f.expiresAt) next.expiresAt = "Expiry date is required.";
+    setErrors(next);
+    const missing = Object.values(next).filter(Boolean);
+    if (missing.length) {
+      toast.error(
+        missing.length === 1 ? missing[0] : `${missing.length} fields need attention`,
+        missing.length > 1 ? { description: missing.join(" · ") } : undefined,
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const create = useMutation({
+    mutationFn: async () => {
+      const username = (f.username ?? "").trim();
+      if (usernameError) throw new Error(usernameError);
+      if (!username) throw new Error("Username is required");
+      // Nodes are never assigned automatically — the admin must pick at least
+      // one. There is no unassigned-account state: create the local/first
+      // node before creating accounts.
+      const pickedNodes =
+        kind === "ssh" ? sshNodeIds : kind === "xray" ? xrayNodeIds : usesTunnelNodes(kind) ? wgNodeIds : zivpnNodeIds;
+      if (pickedNodes.length === 0)
+        throw new Error("Select at least one node for this user");
+      // A reused username must never inherit the previous holder's usage,
+      // presence or device history.
+      // Local username-keyed state is cleared synchronously by this helper;
+      // wait for the server purge too so the new account cannot race and
+      // display the deleted holder's last node/IP or old traffic. The helper
+      // swallows offline cleanup failures after clearing local state.
+      // Finish the server-side purge before creating the replacement account.
+      // Fire-and-forget left a race where a heartbeat could reattach the old
+      // holder's cumulative usage to the new account with the same username.
+      // ...but names still owned by a LIVE account (the SSH login name
+      // `grvpn-<user>` of an existing SSH user, say) must survive: purging
+      // them wiped a working user's counters on every new account creation.
+      await resetUsernameState(storedUsername(planeOfKind(kind), username), {
+        preserve: (allAccounts ?? []).flatMap((a) => {
+          const other = (a.username ?? "").trim();
+          if (!other) return [];
+          return a.protocol === "ssh" ? [other, ...sshLoginNames(other, a.id)] : [other];
+        }),
+        protocol: planeOfKind(kind),
+      });
+
+      if (kind === "mtproto") {
+        // The 32-hex client secret is generated by the panel; expiry, data,
+        // daily data and device limits apply like Xray.
+        const payload: Partial<Account> = {
+          ...f,
+          username,
+          protocol: "mtproto",
+          expiresAt: new Date(f.expiresAt!).toISOString(),
+          password: undefined,
+          speedUpKbps: 0,
+          speedDnKbps: 0,
+          cdnIds: [],
+          cdnOnly: false,
+        };
+        return [await api.accounts.create(payload)];
+      }
+
+      if (isWgKind(kind)) {
+        // Keys and the tunnel address are generated by the panel; every Xray
+        // limit (IP, speed, quota, daily quota, expiry) applies as-is.
+        const optsError = wgOptionsError(wgOpts);
+        if (optsError) throw new Error(optsError);
+        const payload: Partial<Account> = {
+          ...f,
+          username,
+          protocol: kind,
+          wgSettings: compactWgOptions(wgOpts),
+          expiresAt: new Date(f.expiresAt!).toISOString(),
+          password: undefined,
+          cdnIds: [],
+          cdnOnly: false,
+        };
+        return [await api.accounts.create(payload)];
+      }
+
+      if (kind === "ssh" || kind === "zivpn") {
+        const payload: Partial<Account> = {
+          ...f,
+          username: storedUsername(kind, username),
+          protocol: kind,
+          expiresAt: new Date(f.expiresAt!).toISOString(),
+          // ZIVPN authenticates by password only: no IP limit, no data /
+          // daily quota, no shaping. Only assigned nodes + expiry apply.
+          ...(kind === "zivpn"
+            ? {
+                ipLimit: 0,
+                quotaGb: 0,
+                dailyQuotaGb: 0,
+                dailyQuotaEnabled: false,
+                speedUpKbps: 0,
+                speedDnKbps: 0,
+              }
+            : {}),
+        };
+        return [await api.accounts.create(payload)];
+      }
+      const protos = xrayProtos.length ? xrayProtos : (["vless"] as const);
+      // Share a single UUID across sibling protocol accounts so the UI can
+      // collapse them into one row (and traffic dedup treats them as one user).
+      const sharedUuid =
+        manualUuid && /^[0-9a-f-]{8,}$/i.test(manualUuid)
+          ? manualUuid.trim()
+          : ((globalThis.crypto?.randomUUID?.() as string | undefined) ??
+            `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}-${Math.random().toString(16).slice(2, 6)}-${Math.random().toString(16).slice(2, 6)}-${Math.random().toString(16).slice(2, 14)}`);
+      const results = [];
+      for (const proto of protos) {
+        const payload: Partial<Account> & {
+          transports?: string[];
+          xhttpMode?: string;
+          uuid?: string;
+          flow?: string;
+        } = {
+          ...f,
+          username,
+          protocol: proto as Protocol,
+          expiresAt: new Date(f.expiresAt!).toISOString(),
+          transports: protoTransports[proto] ?? ["ws"],
+          xhttpMode: (protoTransports[proto] ?? []).includes("xhttp")
+            ? TP.serializeModes(protoXhttpModes[proto] ?? []) || "auto"
+            : undefined,
+          flow: TP.flowToSend(
+            { transports: protoTransports[proto] ?? [], modes: protoXhttpModes[proto] ?? [] },
+            proto,
+            vlessFlow,
+          ),
+
+          password: undefined,
+          uuid: sharedUuid,
+        };
+        results.push(await api.accounts.create(payload));
+      }
+      return results;
+    },
+    onSuccess: (accs) => {
+      // Persist per-account node scope. The admin ALWAYS picks the nodes
+      // explicitly (validated before submit), and the scope is written as
+      // `restricted` so adding a node later never widens this account.
+      const scopeIds =
+        kind === "ssh" ? sshNodeIds : kind === "xray" ? xrayNodeIds : usesTunnelNodes(kind) ? wgNodeIds : zivpnNodeIds;
+      const scopesPersisted: Promise<unknown>[] = [];
+      if (scopeIds.length > 0) {
+        const protoByNode: Record<string, ("ssh" | "xray" | "zivpn")[]> = {};
+        for (const nid of scopeIds) protoByNode[nid] = [planeOfKind(kind)];
+        for (const a of accs ?? []) {
+          if (!a?.id) continue;
+          scopesPersisted.push(
+            saveScope({ accountId: a.id, nodes: scopeIds.slice(), restricted: true, protoByNode }),
+          );
+        }
+        // NOTE: assigning a user to a node no longer flips the node to
+        // "provisioned". Marking it provisioned made every unscoped
+        // (existing) account start serving from the new node — an automatic
+        // assignment the admin never asked for.
+      }
+
+      // Plug-and-play: push new users to every scoped node instantly — but
+      // only once the panel has confirmed the scope. Creation and update now
+      // share the exact same persist-then-push ordering.
+      void (async () => {
+        let persisted = await Promise.all(scopesPersisted);
+        for (let attempt = 0; attempt < 3 && persisted.some((ok) => !ok); attempt++) {
+          await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+          const protoByNode: Record<string, ("ssh" | "xray" | "zivpn")[]> = {};
+          for (const nid of scopeIds) protoByNode[nid] = [planeOfKind(kind)];
+          persisted = await Promise.all(
+            (accs ?? []).filter((a) => a?.id).map((a) =>
+              saveScope({ accountId: a.id, nodes: scopeIds.slice(), restricted: true, protoByNode }),
+            ),
+          );
+        }
+        if (persisted.some((ok) => !ok)) {
+          qc.invalidateQueries({ queryKey: ["accounts"] });
+          toast.warning("Account created, but its node assignment could not be saved yet", {
+            description: "The account is kept. Open it and save its nodes again once the panel connection is back.",
+          });
+          return;
+        }
+        if (kind === "xray" && xrayConfigIds.length) {
+          const { setAccountConfigIds, findNodeConfig } = await import("@/lib/node-configs-store");
+          const okAll = await Promise.all(
+            (accs ?? []).filter((a) => a?.id).map((a) =>
+              setAccountConfigIds(
+                a.id,
+                xrayConfigIds.filter((id) => {
+                  const c = findNodeConfig(id);
+                  return !!c && c.protocol === a.protocol && xrayNodeIds.includes(c.nodeId);
+                }),
+              ),
+            ),
+          );
+          if (okAll.some((ok) => !ok)) toast.warning("Account created, but its config selection could not be saved yet");
+        }
+        {
+          const { syncFleetToAgent } = await import("@/lib/fleet-sub-sync");
+          void syncFleetToAgent(
+            (accs ?? []).filter((a) => a?.id).map((a) => ({ id: String(a.id), protocol: String(a.protocol ?? "") })),
+            { merge: true },
+          );
+        }
+        const { syncAccountToNodes } = await import("@/lib/nodes-store");
+        const { reportAccountPushOutcome } = await import("@/lib/account-push-report");
+        for (const a of accs ?? []) {
+          if (!a?.id) continue;
+          // Prefer the canonical UUID; the legacy `vless-…` id 404s on panels
+          // that migrated to account UUIDs.
+          syncAccountToNodes(a.id, {
+            instant: true,
+            accountUuid: String(
+              (a as { accountUuid?: string; uuid?: string }).accountUuid ||
+                (a as { uuid?: string }).uuid ||
+                "",
+            ),
+            // The panel already says exactly which selected node did not get
+            // the account and why. Show it: creation used to report success
+            // even when delivery reached only the local node.
+            onDone: (results) => reportAccountPushOutcome(a.username ?? "", results),
+          });
+        }
+      })();
+
+      // Optimistic UI for creation.
+      // Bug 2: this used to write ONLY ["accounts","all"], but the list query
+      // is keyed ["accounts", proto] and the detail page reads ["accounts"].
+      // A freshly created account was therefore absent from the cache the
+      // detail page consults, so opening it right after creation showed an
+      // endless "Loading account…". Seed every accounts cache entry instead.
+      if (accs && accs.length) {
+        const merge = (prev: Account[] | undefined) => {
+          const fresh = accs.filter(Boolean) as Account[];
+          const ids = new Set(fresh.map((a) => a.id));
+          return [...fresh, ...(prev ?? []).filter((a) => !ids.has(a.id))];
+        };
+        qc.setQueriesData({ queryKey: ["accounts"] }, (prev: Account[] | undefined) =>
+          Array.isArray(prev) || prev === undefined ? merge(prev) : prev,
+        );
+      }
+
+      qc.invalidateQueries({ queryKey: ["accounts"] });
+      const warned = (accs ?? []).find((a: any) => a?.warning);
+      if (warned) toast.warning(`Saved with warnings: ${warned.warning}`);
+      else toast.success(accs.length > 1 ? `${accs.length} accounts created` : "Account created");
+      onOpenChange(false);
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const selectedPlan = plans?.find((x) => x.id === f.planId);
+  // Parse plan constraints for xray creation
+  const planCombos: Record<string, string[]> = {};
+  const planAllowedProtos = new Set<string>();
+  (selectedPlan?.allowedCombos ?? []).forEach((c) => {
+    const [pr, tr] = c.split(":");
+    if (!pr || !tr) return;
+    planAllowedProtos.add(pr);
+    (planCombos[pr] ??= []).push(tr);
+  });
+  const hasPinnedCombos = Object.keys(planCombos).length > 0;
+  const planAllowedTransportsGlobal = selectedPlan?.allowedTransports ?? [];
+  const planAllowedModes = selectedPlan?.allowedXhttpModes ?? [];
+  const planMaxPick = selectedPlan?.maxProtocols ?? 0;
+
+  const applyPlan = (planId: string) => {
+    const p = plans?.find((x) => x.id === planId);
+    if (!p) return setF({ ...f, planId });
+    // A ZIVPN account takes ONLY the expiry date from the plan: the daemon
+    // enforces no IP / quota / speed limit, so copying those would be a lie.
+    // A ZIVPN-only plan counts too — it switches the form to ZIVPN below.
+    const planTypes = (p.protocol ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    const zivpnOnly =
+      kind === "zivpn" || (planTypes.length === 1 && planTypes[0] === "zivpn");
+
+    setF({
+      ...f,
+      planId,
+      ipLimit: zivpnOnly ? 0 : p.ipLimit,
+      speedUpKbps: zivpnOnly ? 0 : p.speedUpKbps,
+      speedDnKbps: zivpnOnly ? 0 : p.speedDnKbps,
+      quotaGb: zivpnOnly ? 0 : p.quotaGb,
+      expiresAt: isoIn((p.durationDays || 30) * 86400_000),
+      showRaw: zivpnOnly ? false : !!p.showRaw,
+    });
+    // If plan is xray-only, jump to xray tab & seed combos
+    const types = (p.protocol ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    // A ZIVPN-only plan selects the ZIVPN kind; otherwise an xray-only plan
+    // jumps to the xray tab (never away from an explicit ZIVPN choice).
+    if (types.length === 1 && types[0] === "zivpn") switchKind("zivpn");
+    else if (kind !== "zivpn" && types.includes("xray") && !types.includes("ssh")) setKind("xray");
+    // Seed from pinned combos, else from allowedTransports
+    const combos: Record<string, string[]> = {};
+    const protos: ("vless" | "vmess" | "trojan")[] = [];
+    (p.allowedCombos ?? []).forEach((c) => {
+      const [pr, tr] = c.split(":");
+      if (!pr || !tr) return;
+      if (!combos[pr]) {
+        combos[pr] = [];
+        protos.push(pr as any);
+      }
+      combos[pr].push(tr);
+    });
+    if (protos.length) {
+      const cap =
+        p.maxProtocols && p.maxProtocols > 0
+          ? Math.min(p.maxProtocols, protos.length)
+          : protos.length;
+      setXrayProtos(protos.slice(0, cap));
+      const seed: Record<string, XrayTransport[]> = {};
+      for (const [pr, ts] of Object.entries(combos)) seed[pr] = ts as XrayTransport[];
+      setProtoTransports((prev) => ({ ...prev, ...seed }));
+    } else if ((p.allowedTransports ?? []).length) {
+      setProtoTransports((prev) => {
+        const next = { ...prev };
+        (["vless", "vmess", "trojan"] as const).forEach((pr) => {
+          next[pr] = (p.allowedTransports as XrayTransport[]).slice();
+        });
+        return next;
+      });
+    }
+    if ((p.allowedXhttpModes ?? []).length) {
+      setProtoXhttpModes((prev) => {
+        const next = { ...prev };
+        (["vless", "vmess", "trojan"] as const).forEach((pr) => {
+          next[pr] = (p.allowedXhttpModes as string[]).slice();
+        });
+        return next;
+      });
+    }
+  };
+
+  const kindMeta: Record<CreateKind, { label: string; desc: string }> = {
+    ssh: { label: "SSH", desc: "Secure tunnel" },
+    xray: { label: "Xray", desc: "VLESS · VMess · Trojan" },
+    zivpn: { label: "ZiVPN", desc: "UDP" },
+    wireguard: { label: "WireGuard", desc: "WireGuard app" },
+    amneziawg: { label: "AmneziaWG", desc: "Anti-block" },
+    mtproto: { label: "Telegram Proxy", desc: "MTProto · Telegram app" },
+  };
+  const activeNodeCount =
+    kind === "ssh"
+      ? sshNodeIds.length
+      : kind === "zivpn"
+        ? zivpnNodeIds.length
+        : usesTunnelNodes(kind)
+          ? wgNodeIds.length
+          : xrayNodeIds.length;
+
+  // ---- Wizard ----------------------------------------------------------
+  const stepKeys = (
+    kind === "xray"
+      ? ["type", "identity", "protocols", "delivery", "limits"]
+      : isWgKind(kind)
+        ? ["type", "identity", "delivery", "connection", "limits"]
+        : ["type", "identity", "delivery", "limits"]
+  ) as StepKey[];
+  const stepTitles: Record<StepKey, string> = {
+    type: "Account type",
+    identity: "Credentials",
+    protocols: "Connections",
+    delivery: "Nodes",
+    connection: "Connection settings",
+    limits: "Limits & expiry",
+  };
+  const [stepIdx, setStepIdx] = useState(0);
+  useEffect(() => {
+    if (open) setStepIdx(0);
+  }, [open]);
+  // Opened from the Telegram Proxy page (or a link that names a type):
+  // start on that type instead of SSH.
+  useEffect(() => {
+    if (open && initialKind && initialKind !== kind) switchKind(initialKind);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialKind]);
+  useEffect(() => {
+    setStepIdx((i) => Math.min(i, stepKeys.length - 1));
+  }, [kind]);
+  const step = stepKeys[Math.min(stepIdx, stepKeys.length - 1)];
+  const isLast = stepIdx === stepKeys.length - 1;
+
+  const stepValid = (k: StepKey): Record<string, string> | null => {
+    if (k === "identity") {
+      const u = (f.username ?? "").trim();
+      if (!u) return { username: "Username is required." };
+      if (usernameError) return { username: usernameError };
+    }
+    if (k === "protocols" && xrayProtos.length === 0)
+      return { protocols: "Pick at least one Xray protocol (VLESS, VMess or Trojan)." };
+    if (k === "delivery" && pickedNodeIds.length === 0)
+      return { nodes: "Select at least one node for this user." };
+    if (k === "connection" && wgOptionsError(wgOpts)) return { wg: wgOptionsError(wgOpts) };
+    if (k === "limits" && !f.expiresAt) return { expiresAt: "Expiry date is required." };
+    return null;
+  };
+  const goNext = () => {
+    const bad = stepValid(step);
+    if (bad) {
+      setErrors((e) => ({ ...e, ...bad }));
+      toast.error(Object.values(bad)[0] ?? "Check the highlighted fields");
+      return;
+    }
+    setStepIdx((i) => Math.min(i + 1, stepKeys.length - 1));
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="flex h-[min(760px,calc(100dvh-2rem))] max-h-[calc(100dvh-2rem)] w-[calc(100vw-1.5rem)] max-w-[900px] flex-col overflow-hidden p-0 gap-0">
+        <DialogHeader className="shrink-0 border-b border-border px-6 py-5 text-left">
+          <div className="flex items-center gap-3 pr-5">
+            <span className="icon-chip shrink-0 text-primary"><UserRound className="size-5" /></span>
+            <DialogTitle className="font-display text-xl">New account</DialogTitle>
+            <Badge variant="outline" className="ml-auto mono">{stepIdx + 1} / {stepKeys.length}</Badge>
+          </div>
+          <DialogDescription className="sr-only">New account setup</DialogDescription>
+        </DialogHeader>
+
+        {/* Stepper */}
+        <nav aria-label="Account setup steps" className="grid shrink-0 grid-flow-col auto-cols-fr border-b border-border bg-muted/15 px-2 sm:px-5">
+          {stepKeys.map((k, i) => {
+            const active = i === stepIdx;
+            const done = i < stepIdx;
+            return (
+              <Button
+                key={k}
+                type="button"
+                variant="ghost"
+                aria-current={active ? "step" : undefined}
+                aria-label={`${i + 1}. ${stepTitles[k]}`}
+                onClick={() => setStepIdx(i)}
+                className={
+                  "h-16 min-w-0 flex-col gap-1 rounded-none border-b-2 px-1 text-[10px] sm:h-14 sm:flex-row sm:gap-2 sm:text-xs " +
+                  (active
+                    ? "border-primary bg-primary/5 text-primary"
+                    : "border-transparent text-muted-foreground hover:text-foreground")
+                }
+              >
+                <span
+                  className={
+                    "grid size-6 shrink-0 place-items-center rounded-md text-[11px] mono " +
+                    (active
+                      ? "bg-primary text-primary-foreground"
+                      : done
+                        ? "bg-success/25 text-success"
+                        : "bg-secondary text-muted-foreground")
+                  }
+                >
+                  {done ? <Check className="size-3.5" /> : i + 1}
+                </span>
+                <span className="max-w-full truncate">{stepTitles[k]}</span>
+              </Button>
+            );
+          })}
+        </nav>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8">
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-semibold">{stepTitles[step]}</h2>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <Badge variant="secondary">{kindMeta[kind].label}</Badge>
+              {(f.username ?? "").trim() && <span className="mono">{f.username}</span>}
+            </div>
+          </div>
+          {/* Step — account type */}
+          {step === "type" && (
+            <div role="group" aria-label="Account type" className="grid gap-2 sm:grid-cols-3">
+              {(["ssh", "xray", "zivpn", "wireguard", "amneziawg", "mtproto"] as CreateKind[]).map((k) => {
+                const active = kind === k;
+                return (
+                  <Button
+                    key={k}
+                    type="button"
+                    variant="outline"
+                    aria-pressed={active}
+                    onClick={() => switchKind(k)}
+                    className={
+                      "relative h-auto flex-row items-center justify-start gap-3 whitespace-normal rounded-lg px-3 py-2.5 text-left " +
+                      (active
+                        ? "border-primary bg-primary/10 ring-1 ring-primary/25"
+                        : "border-border/60 bg-background hover:border-border hover:bg-muted/40")
+                    }
+                  >
+                    <span className="icon-chip shrink-0 text-primary">{k === "ssh" ? <Server className="size-4" /> : k === "xray" ? <Shield className="size-4" /> : k === "wireguard" ? <KeyRound className="size-4" /> : k === "amneziawg" ? <ShieldHalf className="size-4" /> : k === "mtproto" ? <Send className="size-4" /> : <Network className="size-4" />}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-semibold leading-tight">{kindMeta[k].label}</div>
+                      <div className="truncate text-[11px] text-muted-foreground">{kindMeta[k].desc}</div>
+                    </div>
+                    {active && <CircleCheck className="size-4 shrink-0 text-primary" />}
+                  </Button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Step — identity */}
+          {step === "identity" && (
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                  <Label htmlFor="create-account-username">Username</Label>
+                <Input
+                    id="create-account-username"
+                  className={`mono ${errorRing(usernameError || errors.username)}`}
+                  placeholder={
+                    kind === "ssh"
+                      ? "e.g. ali"
+                      : kind === "zivpn"
+                        ? "e.g. ali-udp"
+                        : kind === "wireguard"
+                          ? "e.g. ali-wg"
+                          : kind === "amneziawg"
+                            ? "e.g. ali-awg"
+                          : kind === "mtproto"
+                            ? "e.g. ali-tg"
+                          : "e.g. ali-xray"
+                  }
+                  value={f.username}
+                  onChange={(e) => setF({ ...f, username: sanitizeUsername(e.target.value) })}
+                />
+                {kind === "ssh" && (f.username ?? "").trim() && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Saved as <span className="mono">{sshUsername((f.username ?? "").trim())}</span>
+                  </p>
+                )}
+                {kind === "zivpn" && (f.username ?? "").trim() && (
+                  <p className="text-xs text-muted-foreground">
+                    Saved as <span className="mono">{zivpnUsername((f.username ?? "").trim())}</span>
+                  </p>
+                )}
+                <FieldError message={usernameError || errors.username} />
+
+              </div>
+
+              <div className="space-y-1.5">
+                <Label>Plan (optional)</Label>
+                <Select value={f.planId ?? ""} onValueChange={applyPlan}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Custom" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {plans?.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {kind === "xray" && (
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label>UUID (V2Ray / Xray)</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      value={manualUuid}
+                      className="mono"
+                      placeholder="Leave blank to auto-generate"
+                      onChange={(e) => setManualUuid(e.target.value.trim())}
+                    />
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      type="button"
+                      onClick={() => setManualUuid(crypto.randomUUID())}
+                      title="Generate random UUID"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {(kind === "ssh" || kind === "zivpn") && (
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label>{kind === "ssh" ? "SSH password" : "ZiVPN UDP password"}</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      className="mono"
+                      value={f.password ?? ""}
+                      onChange={(e) => setF({ ...f, password: e.target.value })}
+                      placeholder="Leave blank to auto-generate"
+                    />
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      type="button"
+                      onClick={() => setF({ ...f, password: genPass() })}
+                      title="Generate password"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <Label>Telegram ID</Label>
+                <Input
+                  placeholder="optional"
+                  value={f.telegramId ?? ""}
+                  onChange={(e) => setF({ ...f, telegramId: e.target.value })}
+                />
+              </div>
+              {/* ZIVPN authenticates by password only — it cannot enforce an
+                  IP limit, so the field is not offered for it. */}
+              {kind !== "zivpn" && (
+                <div className="space-y-1.5">
+                  <Label>IP limit (0 = ∞)</Label>
+                  <NumberField
+                    min={0}
+                    value={f.ipLimit}
+                    onChange={(e) => setF({ ...f, ipLimit: Math.max(0, +e.target.value || 0) })}
+                  />
+                  {kind === "mtproto" && (
+                    <p className="text-[11px] text-muted-foreground">
+                      How many different IP addresses may use this proxy at the same time. A new IP beyond the
+                      limit is refused; phones already connected keep working.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Step — protocols (xray only) */}
+          {step === "protocols" && (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <Label>Protocols</Label>
+                  <span className="text-[11px] text-muted-foreground">
+                    {xrayProtos.length
+                      ? `${xrayProtos.length} selected`
+                      : "Select at least one protocol"}
+                  </span>
+                </div>
+                <XrayProtocolPicker
+                  value={xrayProtos}
+                  onChange={setXrayProtos}
+                  allowed={
+                    hasPinnedCombos
+                      ? (Array.from(planAllowedProtos) as ("vless" | "vmess" | "trojan")[])
+                      : undefined
+                  }
+                  maxPick={planMaxPick || undefined}
+                  locked={hasPinnedCombos && planMaxPick === 0}
+                />
+                <FieldError message={errors.protocols} />
+              </div>
+
+              {xrayProtos.length > 0 && (
+                <div className="space-y-3 border-t border-border pt-5">
+                  <Label>Transport per protocol</Label>
+                  <Tabs
+                    value={
+                      xrayProtos.includes(activeXrayTab as any) ? activeXrayTab : xrayProtos[0]
+                    }
+                    onValueChange={setActiveXrayTab}
+                    className="w-full"
+                  >
+                    <TabsList
+                      className="grid w-full"
+                      style={{
+                        gridTemplateColumns: `repeat(${xrayProtos.length}, minmax(0, 1fr))`,
+                      }}
+                    >
+                      {xrayProtos.map((proto) => (
+                        <TabsTrigger
+                          key={proto}
+                          value={proto}
+                          className="mono text-[11px]"
+                        >
+                          {proto}
+                        </TabsTrigger>
+                      ))}
+                    </TabsList>
+                    {xrayProtos.map((proto) => (
+                      <TabsContent key={proto} value={proto} className="mt-3">
+                        <TransportPicker
+                          transports={protoTransports[proto] ?? []}
+                          xhttpModes={protoXhttpModes[proto] ?? []}
+                          onTransports={(t) => setProtoTransports((p) => ({ ...p, [proto]: t }))}
+                          onModes={(m) => setProtoXhttpModes((p) => ({ ...p, [proto]: m }))}
+                          allowed={
+                            hasPinnedCombos
+                              ? planCombos[proto]
+                              : planAllowedTransportsGlobal.length
+                                ? planAllowedTransportsGlobal
+                                : undefined
+                          }
+                          locked={hasPinnedCombos && planMaxPick === 0}
+                          protocol={proto}
+                        />
+                        {TP.showFlow({ transports: protoTransports[proto] ?? [], modes: [] }, proto) && (
+                          <div className="mt-3">
+                            <FlowPicker value={vlessFlow} onChange={setVlessFlow} />
+                          </div>
+                        )}
+                      </TabsContent>
+                    ))}
+                  </Tabs>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Step — WireGuard / AmneziaWG connection settings */}
+          {step === "connection" && isWgKind(kind) && (
+            <div className="space-y-3">
+              <WgClientOptionsFields
+                kind={kind === "amneziawg" ? "awg" : "wg"}
+                idPrefix="create-wg"
+                value={wgOpts}
+                onChange={setWgOpts}
+                defaults={wgDefaults}
+              />
+              <FieldError message={wgOptionsError(wgOpts) || errors.wg} />
+              <p className="text-xs text-muted-foreground">
+                Server port: UDP {kind === "amneziawg" ? (wgDefaults?.awgPort ?? 51821) : (wgDefaults?.wgPort ?? 51820)} —
+                change it in Settings → WireGuard.
+              </p>
+            </div>
+          )}
+
+          {/* Step — delivery */}
+          {step === "delivery" && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4">
+                {kind === "ssh" && (
+                  <MultiNodePicker kind="ssh" value={sshNodeIds} onChange={setSshNodeIds} />
+                )}
+                {kind === "zivpn" && (
+                  <MultiNodePicker kind="zivpn" value={zivpnNodeIds} onChange={setZivpnNodeIds} />
+                )}
+                {kind === "xray" && (
+                  <MultiNodePicker kind="xray" value={xrayNodeIds} onChange={setXrayNodeIds} />
+                )}
+                {isWgKind(kind) && (
+                  <>
+                    <MultiNodePicker kind="xray" value={wgNodeIds} onChange={setWgNodeIds} />
+                    <p className="text-xs text-muted-foreground">
+                      Pick servers where {kind === "amneziawg" ? "AmneziaWG" : "WireGuard"} was installed. The
+                      account page shows a config file, QR code and Amnezia link for each of them.
+                    </p>
+                  </>
+                )}
+                {kind === "mtproto" && (
+                  <>
+                    <MultiNodePicker kind="xray" value={wgNodeIds} onChange={setWgNodeIds} />
+                    <p className="text-xs text-muted-foreground">
+                      Pick one or more servers where the Telegram proxy was installed. The account page
+                      shows a separate link and QR code for each of them.
+                    </p>
+                  </>
+                )}
+                {kind === "xray" && (
+                  <NodeConfigPicker
+                    nodeIds={xrayNodeIds}
+                    protocols={xrayProtos}
+                    value={xrayConfigIds}
+                    onChange={setXrayConfigIds}
+                  />
+                )}
+                <FieldError message={errors.nodes} />
+
+                {kind !== "zivpn" && !usesTunnelNodes(kind) && (
+                  <CdnAccessPicker
+                    group={kind === "ssh" ? "ssh" : "xray"}
+                    xrayProtos={kind === "xray" ? xrayProtos : undefined}
+                    value={f.cdnIds ?? []}
+                    cdnOnly={!!f.cdnOnly}
+                    onChange={(ids) =>
+                      setF({ ...f, cdnIds: ids, cdnOnly: ids.length ? f.cdnOnly : false })
+                    }
+                    onCdnOnly={(v) => setF({ ...f, cdnOnly: v })}
+                  />
+                )}
+
+                {kind === "xray" && (
+                  <CfPortPicker
+                    tlsPort={(f.cfTlsPort ?? 0) as number}
+                    ntlsPort={(f.cfNtlsPort ?? 0) as number}
+                    onTlsPort={(p) => setF({ ...f, cfTlsPort: p })}
+                    onNtlsPort={(p) => setF({ ...f, cfNtlsPort: p })}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Step — limits & expiry */}
+          {step === "limits" && (
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label>Expires</Label>
+                <ExpirySelector
+                  value={f.expiresAt ?? isoIn(30 * 86400_000)}
+                  onChange={(iso) => setF({ ...f, expiresAt: iso })}
+                />
+                <FieldError message={errors.expiresAt} />
+              </div>
+
+              {kind === "zivpn" ? (
+                <></>
+              ) : (
+                <>
+                {kind !== "mtproto" && (
+                <>
+                <div className="space-y-1.5">
+                  <Label>Down (Mbps, 0 = ∞)</Label>
+                  <NumberField
+                    step="0.1"
+                    min="0"
+                    value={(f.speedDnKbps ?? 0) / 1000}
+                    onChange={(e) => setF({ ...f, speedDnKbps: Math.round(+e.target.value * 1000) })}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Up (Mbps, 0 = ∞)</Label>
+                  <NumberField
+                    step="0.1"
+                    min="0"
+                    value={(f.speedUpKbps ?? 0) / 1000}
+                    onChange={(e) => setF({ ...f, speedUpKbps: Math.round(+e.target.value * 1000) })}
+                  />
+                </div>
+                </>
+                )}
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label>Quota GB (0 = ∞)</Label>
+                  <NumberField
+                    value={f.quotaGb}
+                    onChange={(e) => setF({ ...f, quotaGb: +e.target.value })}
+                  />
+                </div>
+
+                <div className="space-y-3 border-t border-border pt-4 sm:col-span-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label>Daily data limit</Label>
+                    <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs">
+                      <Switch
+                        aria-label="Daily data limit"
+                        checked={!!f.dailyQuotaEnabled}
+                        onCheckedChange={(checked) => setF({ ...f, dailyQuotaEnabled: checked })}
+                      />
+                      {f.dailyQuotaEnabled ? "Enabled" : "Disabled"}
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <NumberField
+                      min={0}
+                      placeholder="e.g. 5"
+                      className="min-w-0 flex-1"
+                      value={f.dailyQuotaGb ?? 0}
+                      disabled={!f.dailyQuotaEnabled}
+                      onChange={(e) => setF({ ...f, dailyQuotaGb: +e.target.value })}
+                    />
+                    <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
+                      GB&nbsp;/&nbsp;day
+                    </span>
+                  </div>
+                </div>
+                </>
+              )}
+
+              {kind === "xray" && (
+                <div className="flex items-center justify-between gap-2 border-t border-border pt-4 sm:col-span-2">
+                  <Label>Show connection links</Label>
+                  <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs">
+                    <Switch
+                      aria-label="Show connection links"
+                      checked={!!f.showRaw}
+                      onCheckedChange={(checked) => setF({ ...f, showRaw: checked })}
+                    />
+                    {f.showRaw ? "Visible" : "Hidden"}
+                  </label>
+                </div>
+              )}
+
+              <div className="sm:col-span-2">
+                <FormErrorSummary errors={errors} />
+              </div>
+            </div>
+          )}
+        </div>
+
+        <DialogFooter className="shrink-0 flex-row flex-wrap items-center gap-3 border-t border-border bg-muted/10 px-5 py-4 sm:px-6 sm:justify-between">
+          <div className="mono hidden text-[10.5px] text-muted-foreground sm:block">
+            {kindMeta[kind].label}
+            {kind === "xray" && xrayProtos.length ? ` · ${xrayProtos.join(" · ")}` : ""} ·{" "}
+            {activeNodeCount} node{activeNodeCount === 1 ? "" : "s"}
+          </div>
+          <div className="ml-auto flex gap-2">
+            {stepIdx > 0 && (
+              <Button variant="outline" onClick={() => setStepIdx((i) => Math.max(0, i - 1))}>
+                <ChevronLeft className="mr-1 h-4 w-4" /> Back
+              </Button>
+            )}
+            <Button variant="outline" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            {isLast ? (
+              <Button
+                onClick={() => {
+                  if (validate()) create.mutate();
+                }}
+                disabled={create.isPending}
+              >
+                {create.isPending ? "Creating…" : "Create account"}
+              </Button>
+            ) : (
+              <Button onClick={goNext}>
+                Next <ChevronRight className="ml-1 h-4 w-4" />
+              </Button>
+            )}
+          </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+type StepKey = "type" | "identity" | "protocols" | "delivery" | "connection" | "limits";
+
+function genUser(prefix = "trial") {
+  const s = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${s}`;
+}
+function genPass(len = 10) {
+  const alpha = "abcdefghijkmnpqrstuvwxyz23456789";
+  let out = "";
+  for (let i = 0; i < len; i++) out += alpha[Math.floor(Math.random() * alpha.length)];
+  return out;
+}
+
+function TrialDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (b: boolean) => void;
+}) {
+  const [hours, setHours] = useState<number>(1);
+  const [protocol, setProtocol] = useState<Protocol>("ssh");
+  const [username, setUsername] = useState(() => genUser());
+  const [password, setPassword] = useState(() => genPass());
+  const [ipLimit, setIpLimit] = useState(1);
+  // Trials are accounts too: no node assignment, no account. The admin picks
+  // the nodes here exactly like the full creation dialog.
+  const [nodeIds, setNodeIds] = useState<string[]>([]);
+  const kind: "ssh" | "xray" | "zivpn" =
+    protocol === "ssh" ? "ssh" : protocol === "zivpn" ? "zivpn" : "xray";
+  useEffect(() => {
+    setNodeIds([]);
+  }, [protocol, open]);
+  const qc = useQueryClient();
+  const create = useMutation({
+    mutationFn: async () => {
+      if (nodeIds.length === 0) throw new Error("Select at least one node for this trial");
+      return api.accounts.create({
+        protocol,
+        username: storedUsername(kind, username),
+        password: protocol === "ssh" ? password : undefined,
+        ipLimit,
+        speedUpKbps: 0,
+        speedDnKbps: 0,
+        quotaGb: 0,
+        trial: true,
+        expiresAt: new Date(Date.now() + Math.max(1, hours) * 3600_000).toISOString(),
+      });
+    },
+    onSuccess: (acc) => {
+      const scopeIds = nodeIds.slice();
+      void (async () => {
+        if (!acc?.id) return;
+        const protoByNode: Record<string, ("ssh" | "xray" | "zivpn")[]> = {};
+        for (const nid of scopeIds) protoByNode[nid] = [kind];
+        const ok = await saveScope({
+          accountId: acc.id,
+          nodes: scopeIds,
+          restricted: true,
+          protoByNode,
+        });
+        if (!ok) {
+          qc.invalidateQueries({ queryKey: ["accounts"] });
+          toast.warning("Trial created, but its node assignment could not be saved yet", {
+            description: "The trial is kept. Open it and save its nodes again.",
+          });
+          return;
+        }
+        const { syncAccountToNodes } = await import("@/lib/nodes-store");
+        const { reportAccountPushOutcome } = await import("@/lib/account-push-report");
+        syncAccountToNodes(acc.id, {
+          instant: true,
+          accountUuid: String(
+            (acc as { accountUuid?: string; uuid?: string }).accountUuid ||
+              (acc as { uuid?: string }).uuid ||
+              "",
+          ),
+          onDone: (results) => reportAccountPushOutcome(username, results),
+        });
+      })();
+      qc.invalidateQueries({ queryKey: ["accounts"] });
+      if (acc?.warning) toast.warning(`Trial saved as pending: ${acc.warning}`);
+      else {
+        const creds = protocol === "ssh" ? `${username} / ${password}` : username;
+        toast.success(`Trial created (${hours}h) — ${creds}`);
+      }
+      onOpenChange(false);
+      setUsername(genUser());
+      setPassword(genPass());
+      setNodeIds([]);
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Clock className="h-4 w-4 text-accent" /> New trial user
+          </DialogTitle>
+        </DialogHeader>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label>Protocol</Label>
+            <Select value={protocol} onValueChange={(v) => setProtocol(v as Protocol)}>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {(["ssh", "vmess", "vless", "trojan", "zivpn"] as Protocol[]).map((p) => (
+                  <SelectItem key={p} value={p}>
+                    {PROTOCOL_LABELS[p]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Duration</Label>
+            <div className="flex items-center gap-1">
+              <NumberField
+                min={1}
+                value={hours}
+                onChange={(e) => setHours(Math.max(1, +e.target.value || 1))}
+              />
+              <Button type="button" size="sm" variant="outline" onClick={() => setHours(1)}>
+                1h
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => setHours(3)}>
+                3h
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => setHours(24)}>
+                24h
+              </Button>
+            </div>
+          </div>
+          <div className="col-span-2 space-y-1.5">
+            <Label>Username (auto)</Label>
+            <div className="flex items-center gap-1">
+              <Input
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                className="font-mono"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setUsername(genUser())}
+              >
+                Regen
+              </Button>
+            </div>
+          </div>
+          {protocol === "ssh" && (
+            <div className="col-span-2 space-y-1.5">
+              <Label>Password (auto — shown to admin)</Label>
+              <div className="flex items-center gap-1">
+                <Input
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="font-mono"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setPassword(genPass())}
+                >
+                  Regen
+                </Button>
+                <CopyButton
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  iconOnly
+                  text={() => `${username} / ${password}`}
+                />
+              </div>
+            </div>
+          )}
+          <div className="col-span-2 space-y-1.5">
+            <Label>IP limit</Label>
+            <NumberField
+              min={1}
+              value={ipLimit}
+              onChange={(e) => setIpLimit(+e.target.value || 1)}
+            />
+          </div>
+          <div className="col-span-2">
+            <MultiNodePicker kind={kind} value={nodeIds} onChange={setNodeIds} />
+            {nodeIds.length === 0 && (
+              <p className="mt-1 text-[11px] text-destructive">
+                Select at least one node.
+              </p>
+            )}
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            onClick={() => create.mutate()}
+            disabled={!username || nodeIds.length === 0 || create.isPending}
+          >
+            {create.isPending ? "Creating…" : `Create trial (${hours}h)`}
+          </Button>
+        </DialogFooter>
+
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditDialog({
+  id,
+  onOpenChange,
+}: {
+  id: string | null;
+  onOpenChange: (b: boolean) => void;
+}) {
+  const qc = useQueryClient();
+  const { data: detail } = useQuery({
+    queryKey: ["account-detail", id],
+    queryFn: () => api.accounts.detail(id!),
+    enabled: !!id,
+  });
+  const [f, setF] = useState<Partial<Account>>({});
+  const acc = detail?.account;
+  // sync when a new account is loaded
+  useMemo(() => {
+    if (acc) setF(acc);
+  }, [acc?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const [justSaved, setJustSaved] = useState(false);
+  const { data: allAccounts } = useQuery({
+    queryKey: ["accounts"],
+    queryFn: () => api.accounts.list(),
+  });
+  // Renaming only changes the protocol login label — the Account UUID (and
+  // therefore traffic, logs, invoices, subscriptions and node sync) is
+  // untouched. The new name must still be free within the SAME plane.
+  const renameError = (() => {
+    const u = (f.username ?? "").trim();
+    if (!acc || !u || u === acc.username) return "";
+    if (!/^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$/.test(u))
+      return "1-32 chars: letters, numbers, dot, dash, underscore.";
+    const plane = accountPlane(String(acc.protocol));
+    const stored = storedUsername(plane, u);
+    if (stored === acc.username) return "";
+    const taken = usernameTakenBy(allAccounts, stored, plane, acc.uuid);
+    if (taken)
+      return `Already used by another ${protoLabel(taken.protocol)} account — pick a name that is free within ${protoLabel(taken.protocol)}.`;
+    return "";
+  })();
+  const save = useMutation({
+    mutationFn: () => {
+      if (renameError) throw new Error(renameError);
+      const username = (f.username ?? "").trim();
+      const next = username
+        ? storedUsername(accountPlane(String(acc?.protocol ?? "")), username)
+        : acc?.username;
+      const proto = String(acc?.protocol ?? "");
+      const st = { transports: (f.transports ?? acc?.transports ?? []) as string[], modes: TP.parseModes((f as any).xhttpMode ?? (acc as any)?.xhttpMode) };
+      return api.accounts.update(id!, {
+        ...f,
+        username: next,
+        ...(proto === "vless" ? { flow: TP.flowToSend(st, proto, String(f.flow ?? (acc as any)?.flow ?? "")) } : {}),
+      });
+    },
+
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["accounts"] });
+      qc.invalidateQueries({ queryKey: ["account-detail", id] });
+      if (id)
+        void (async () => {
+          const [{ syncAccountToNodes }, { reportAccountPushOutcome }] = await Promise.all([
+            import("@/lib/nodes-store"),
+            import("@/lib/account-push-report"),
+          ]);
+          syncAccountToNodes(id, {
+            onDone: (results) => reportAccountPushOutcome(acc?.username ?? "", results),
+          });
+        })();
+      setJustSaved(true);
+      setTimeout(() => {
+        setJustSaved(false);
+        onOpenChange(false);
+      }, 900);
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  return (
+    <Dialog open={!!id} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Pencil className="h-4 w-4 text-primary" /> Edit account{" "}
+            {acc ? (
+              <Badge variant="outline" className="mono">
+                {acc.protocol}
+              </Badge>
+            ) : null}
+          </DialogTitle>
+        </DialogHeader>
+        {!acc ? (
+          <div className="py-8 text-center text-sm text-muted-foreground">Loading…</div>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Username</Label>
+                <Input
+                  value={f.username ?? ""}
+                  className="mono"
+                  onChange={(e) => setF({ ...f, username: sanitizeUsername(e.target.value) })}
+                />
+                {renameError ? (
+                  <p className="text-xs text-destructive">{renameError}</p>
+                ) : (
+                  <p className="text-[10px] text-muted-foreground">
+                    Login name only — UUID, traffic and history stay with the account.
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label>Status</Label>
+                <Select
+                  value={f.status}
+                  onValueChange={(v) => setF({ ...f, status: v as Account["status"] })}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(
+                      [
+                        "active",
+                        "locked",
+                        "trial",
+                        "expired",
+                        "pending",
+                        "suspended",
+                      ] as Account["status"][]
+                    ).map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {s}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {acc.protocol === "ssh" && (
+                <div className="col-span-2 space-y-1.5">
+                  <Label>Password</Label>
+                  <Input
+                    value={f.password ?? ""}
+                    onChange={(e) => setF({ ...f, password: e.target.value })}
+                  />
+                </div>
+              )}
+              <div className="space-y-1.5">
+                <Label>Telegram ID</Label>
+                <Input
+                  value={f.telegramId ?? ""}
+                  onChange={(e) => setF({ ...f, telegramId: e.target.value })}
+                />
+              </div>
+              <div className="col-span-2 space-y-1.5">
+                <Label>Expires</Label>
+                <ExpirySelector
+                  value={f.expiresAt ?? isoIn(30 * 86400_000)}
+                  onChange={(iso) => setF({ ...f, expiresAt: iso })}
+                />
+              </div>
+              {(acc.protocol === "vmess" ||
+                acc.protocol === "vless" ||
+                acc.protocol === "trojan") && (
+                <div className="col-span-2 space-y-3">
+                  <div className="space-y-1.5">
+                    <Label>UUID (V2Ray / Xray)</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        value={f.uuid || ""}
+                        className="mono"
+                        placeholder="UUID"
+                        onChange={(e) => setF({ ...f, uuid: e.target.value.trim() })}
+                      />
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        onClick={() => setF({ ...f, uuid: crypto.randomUUID() })}
+                        title="Generate random UUID"
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                  <TransportPicker
+                    transports={(f.transports ?? []) as XrayTransport[]}
+                    xhttpModes={TP.parseModes(f.xhttpMode)}
+                    protocol={acc.protocol}
+                    onTransports={(t) => setF((cur: any) => ({ ...cur, transports: t }))}
+                    onModes={(m) => setF((cur: any) => ({ ...cur, xhttpMode: TP.serializeModes(m) }))}
+                  />
+                  {TP.showFlow({ transports: f.transports ?? [], modes: [] }, acc.protocol) && (
+                    <div className="mt-3">
+                      <FlowPicker value={f.flow ?? ""} onChange={(v) => setF({ ...f, flow: v })} />
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="space-y-1.5">
+                <Label>IP limit (0 = ∞)</Label>
+                <NumberField
+                  value={f.ipLimit ?? 0}
+                  onChange={(e) => setF({ ...f, ipLimit: +e.target.value })}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Quota GB (0 = ∞)</Label>
+                <NumberField
+                  value={f.quotaGb ?? 0}
+                  onChange={(e) => setF({ ...f, quotaGb: +e.target.value })}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Down (Mbps, 0 = ∞)</Label>
+                <NumberField
+                  step="0.1"
+                  min="0"
+                  value={(f.speedDnKbps ?? 0) / 1000}
+                  onChange={(e) => setF({ ...f, speedDnKbps: Math.round(+e.target.value * 1000) })}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Up (Mbps, 0 = ∞)</Label>
+                <NumberField
+                  step="0.1"
+                  min="0"
+                  value={(f.speedUpKbps ?? 0) / 1000}
+                  onChange={(e) => setF({ ...f, speedUpKbps: Math.round(+e.target.value * 1000) })}
+                />
+              </div>
+              <div className="col-span-2 rounded-md border p-3 space-y-2 bg-muted/30">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <Label className="text-sm">Daily data limit</Label>
+                    <p className="text-xs text-muted-foreground">
+                      Auto-locks when today's usage hits the cap. Releases automatically at 00:00
+                      UTC.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4"
+                      checked={!!f.dailyQuotaEnabled}
+                      onChange={(e) => setF({ ...f, dailyQuotaEnabled: e.target.checked })}
+                    />
+                    {f.dailyQuotaEnabled ? "Enabled" : "Disabled"}
+                  </label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <NumberField
+                    min={0}
+                    placeholder="e.g. 5"
+                    className="min-w-0 flex-1"
+                    value={f.dailyQuotaGb ?? 0}
+                    disabled={!f.dailyQuotaEnabled}
+                    onChange={(e) => setF({ ...f, dailyQuotaGb: +e.target.value })}
+                  />
+                  <span className="text-xs text-muted-foreground shrink-0 whitespace-nowrap">
+                    GB&nbsp;/&nbsp;day
+                  </span>
+                </div>
+              </div>
+              {acc.protocol !== "zivpn" && (
+                <CdnAccessPicker
+                  group={acc.protocol === "ssh" ? "ssh" : "xray"}
+                  xrayProtos={acc.protocol === "ssh" ? undefined : ([acc.protocol] as any)}
+                  value={f.cdnIds ?? []}
+                  cdnOnly={!!f.cdnOnly}
+                  onChange={(ids) =>
+                    setF({ ...f, cdnIds: ids, cdnOnly: ids.length ? f.cdnOnly : false })
+                  }
+                  onCdnOnly={(v) => setF({ ...f, cdnOnly: v })}
+                />
+              )}
+              {acc.protocol !== "ssh" && acc.protocol !== "zivpn" && (
+                <CfPortPicker
+                  tlsPort={(f.cfTlsPort ?? 0) as number}
+                  ntlsPort={(f.cfNtlsPort ?? 0) as number}
+
+                  onTlsPort={(p) => setF({ ...f, cfTlsPort: p })}
+                  onNtlsPort={(p) => setF({ ...f, cfNtlsPort: p })}
+                />
+              )}
+              {acc.protocol !== "ssh" && acc.protocol !== "zivpn" && (
+                <div className="flex items-center justify-between rounded-xl border border-border/60 p-4 bg-muted/20">
+                  <div className="min-w-0">
+                    <Label className="text-sm">Show raw connection strings</Label>
+                    <p className="text-xs text-muted-foreground">
+                      Let this user view & copy individual configs from their subscription URL in a
+                      browser.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 cursor-pointer text-xs shrink-0">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4"
+                      checked={!!f.showRaw}
+                      onChange={(e) => setF({ ...f, showRaw: e.target.checked })}
+                    />
+                    {f.showRaw ? "Visible" : "Hidden"}
+                  </label>
+                </div>
+              )}
+            </div>
+            <DialogFooter className="mt-2">
+              <Button variant="outline" asChild>
+                <Link to="/accounts/$id" params={{ id: acc.accountUuid || acc.uuid || acc.id }}>
+                  Open full page
+                </Link>
+              </Button>
+              <Button variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button
+                onClick={() => save.mutate()}
+                disabled={save.isPending || justSaved || !!renameError}
+                className={
+                  justSaved
+                    ? "bg-success hover:bg-success text-success-foreground transition-all"
+                    : "transition-all"
+                }
+              >
+                {justSaved ? "✓ Saved!" : save.isPending ? "Saving…" : "Save changes"}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}

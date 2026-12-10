@@ -1,0 +1,1433 @@
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { clockHourPair } from "@/lib/hour-periods";
+import {
+  Server,
+  Users,
+  Wifi,
+  Database,
+  RefreshCw,
+  Download,
+  X,
+  ArrowUpRight,
+  ArrowUp,
+  ArrowDown,
+  Activity,
+  Clock,
+  Cpu,
+  MemoryStick,
+  HardDrive,
+  ShieldCheck,
+  AlertTriangle,
+  WifiOff,
+  Gauge,
+  UserCheck,
+  CalendarClock,
+  CalendarX,
+  Ban,
+  Layers,
+  CreditCard,
+  Plus,
+  Route as RouteIcon,
+} from "lucide-react";
+import { Card } from "@/components/ui/card";
+import { sumUsageRange, type UsageBucket } from "@/components/period-usage-grid";
+import { MetricCard } from "@/components/patterns/stat-card";
+import { StatusChip } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useState, useMemo, useEffect, type ReactNode } from "react";
+
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  PieChart,
+  Pie,
+  Cell,
+  BarChart,
+  Bar,
+} from "recharts";
+
+import { cn } from "@/lib/utils";
+import { api, formatDuration, formatBytes, formatMoney } from "@/lib/api";
+import { listNodes, flagFor, liveStatus, isNodeUp } from "@/lib/nodes-store";
+import { usePresence, onlineSessionsForUser, accountIdsOf } from "@/lib/user-presence-store";
+import { ProtoUsageCard } from "@/components/proto-usage-card";
+import {
+  useNodeUserTotals,
+  useArchivedUsage,
+  accountUsedBytes,
+  fleetUsedBytes,
+  protoGroupOf,
+  protocolUsage,
+} from "@/lib/node-user-usage-store";
+import { subscribeWSFeed } from "@/lib/ws-feed";
+import { getPushStatus } from "@/lib/node-push-status-store";
+
+import { toast } from "sonner";
+import { useNodeAlerts, clearNodeAlert } from "@/lib/node-alerts-store";
+import { AlertBanner } from "@/components/alert-banner";
+import { SmoothBytes, SmoothNumber } from "@/components/smooth-value";
+import { EmptyState } from "@/components/patterns/empty-state";
+import { PageBody, PageHeader, SectionRule } from "@/components/patterns/page";
+import { useLocalUptime } from "@/lib/local-uptime";
+
+// ---- Alert thresholds --------------------------------------------------------
+const THRESHOLDS = {
+  cpu: { warn: 75, crit: 90 },
+  mem: { warn: 80, crit: 90 },
+  disk: { warn: 80, crit: 90 },
+} as const;
+
+type Severity = "healthy" | "warning" | "critical";
+function severityFor(percent: number, kind: keyof typeof THRESHOLDS): Severity {
+  const t = THRESHOLDS[kind];
+  if (percent >= t.crit) return "critical";
+  if (percent >= t.warn) return "warning";
+  return "healthy";
+}
+function vitalsTone(sev: Severity) {
+  return sev === "critical"
+    ? "text-destructive"
+    : sev === "warning"
+      ? "text-warning"
+      : "text-muted-foreground";
+}
+function vitalsWord(sev: Severity) {
+  return sev === "critical" ? "Critical" : sev === "warning" ? "Elevated" : "Nominal";
+}
+
+type Bucket = UsageBucket;
+
+export const Route = createFileRoute("/_authed/")({
+  head: () => ({ meta: [
+{ title: "Dashboard — ReignovaX VPN" },
+{ name: "description", content: "Monitor fleet health, accounts and traffic in ReignovaX VPN." },
+{ property: "og:title", content: "Dashboard — ReignovaX VPN" },
+{ property: "og:description", content: "Monitor fleet health, accounts and traffic in ReignovaX VPN." },
+{ property: "og:type", content: "website" },
+{ name: "twitter:card", content: "summary" }
+] }),
+  component: DashboardPage,
+});
+
+function fmtBpsShort(bps: number) {
+  if (!bps || bps < 1) return "0 bps";
+  const units = ["bps", "Kbps", "Mbps", "Gbps"];
+  let i = 0;
+  let v = bps;
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return `${v.toFixed(v < 10 && i > 0 ? 1 : 0)} ${units[i]}`;
+}
+
+type TrafficRange = "24h" | "7d" | "30d" | "365d" | "all";
+
+const RANGE_LABELS: Record<TrafficRange, string> = {
+  "24h": "Hourly (24h)",
+  "7d": "Daily (7d)",
+  "30d": "Monthly (30d)",
+  "365d": "Yearly",
+  all: "All time",
+};
+
+const RANGE_QUERY: Record<TrafficRange, string> = {
+  "24h": "24h",
+  "7d": "7d",
+  "30d": "30d",
+  "365d": "365d",
+  all: "365d",
+};
+
+function DashboardPage() {
+  const [range, setRange] = useState<TrafficRange>("24h");
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Live panel-server vitals: CPU, RAM and disk are re-sampled every 5 s
+  // (only while this tab is visible), so the card follows the real machine.
+  const { data: s } = useQuery({
+    queryKey: ["status"],
+    queryFn: () => api.system.status(),
+    staleTime: 0,
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
+    placeholderData: (prev) => prev,
+  });
+
+  const { data: accounts } = useQuery({
+    queryKey: ["accounts"],
+    queryFn: () => api.accounts.list(),
+    staleTime: 300_000,
+    placeholderData: (prev) => prev,
+  });
+
+  const { data: traffic } = useQuery({
+    queryKey: ["traffic", RANGE_QUERY[range]],
+    queryFn: () => api.system.traffic(RANGE_QUERY[range]),
+    staleTime: 300_000,
+  });
+
+  const { data: hourlyTraffic, isError: hourlyFailed } = useQuery({
+    queryKey: ["traffic", "24h"],
+    queryFn: () => api.system.traffic("24h"),
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    placeholderData: (prev) => prev,
+  });
+
+  const { data: yearly, isError: yearlyFailed } = useQuery({
+    queryKey: ["traffic", "365d"],
+    queryFn: () => api.system.traffic("365d"),
+    staleTime: 300_000,
+    placeholderData: (prev) => prev,
+  });
+
+  const { data: live } = useQuery({
+    queryKey: ["connections"],
+    queryFn: () => api.connections.list(),
+    staleTime: 300_000,
+    placeholderData: (prev) => prev,
+  });
+
+  const { data: pendingPayments } = useQuery({
+    queryKey: ["payments", "pending"],
+    queryFn: () => api.payments.list("pending"),
+    staleTime: 60_000,
+  });
+
+  const { data: allPayments } = useQuery({
+    queryKey: ["payments", "all"],
+    queryFn: () => api.payments.list(),
+    staleTime: 60_000,
+  });
+  const { data: alertFeed } = useQuery({
+    queryKey: ["alerts"],
+    queryFn: () => api.alerts.list(),
+    staleTime: 60_000,
+  });
+
+  const qcLive = useQueryClient();
+  useEffect(() => {
+    let last = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const refresh = () => {
+      last = Date.now();
+      qcLive.invalidateQueries({ queryKey: ["status"] });
+      qcLive.invalidateQueries({ queryKey: ["connections"] });
+      qcLive.invalidateQueries({ queryKey: ["traffic"] });
+    };
+    const unsub = subscribeWSFeed(() => {
+      if (document.hidden) return;
+      const since = Date.now() - last;
+      if (since >= 2000) {
+        refresh();
+        return;
+      }
+      if (!timer)
+        timer = setTimeout(() => {
+          timer = null;
+          refresh();
+        }, 2000 - since);
+    });
+    return () => {
+      unsub();
+      if (timer) clearTimeout(timer);
+    };
+  }, [qcLive]);
+
+  const presence = usePresence();
+  const navigate = useNavigate();
+
+  const [fleetTick, setFleetTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setFleetTick((n) => n + 1), 5000);
+    return () => clearInterval(t);
+  }, []);
+  const nodes = useMemo(() => (typeof window !== "undefined" ? listNodes() : []), [fleetTick]);
+
+  const onlineSessions = useMemo(() => {
+    if (typeof window === "undefined") return 0;
+    if (nodes.length === 0) return 0;
+    const onlineIds = new Set(nodes.filter((n) => isNodeUp(liveStatus(n))).map((n) => n.id));
+    const known = new Set<string>();
+    for (const a of accounts ?? []) {
+      if (a.username) known.add(String(a.username));
+      const login = (a as { loginUsername?: string }).loginUsername;
+      if (login) known.add(String(login));
+    }
+    const users = new Set<string>();
+    for (const row of Object.values(presence)) {
+      if (!row.onlineNodeId) continue;
+      if (!onlineIds.has(row.onlineNodeId)) continue;
+      if (known.size > 0 && !known.has(row.user)) continue;
+      if (known.size === 0) continue;
+      users.add(row.user);
+    }
+    return users.size;
+  }, [presence, accounts, nodes]);
+
+  const nodeTotals = useNodeUserTotals();
+  const archivedUsage = useArchivedUsage();
+  const totalUsage = useMemo(
+    () => fleetUsedBytes(accounts, nodeTotals, archivedUsage),
+    [accounts, nodeTotals, archivedUsage],
+  );
+
+  const canonicalTotal = totalUsage;
+  const canonicalBuckets = (yearly ?? []) as Bucket[];
+
+  const fleetChartPoints = useMemo<Bucket[]>(() => {
+    const HOUR = 3_600_000;
+    const DAY = 86_400_000;
+    const monthly = range === "all";
+    const win =
+      range === "24h" ? DAY : range === "7d" ? 7 * DAY : range === "30d" ? 30 * DAY : 365 * DAY;
+    const step = range === "24h" ? HOUR : DAY;
+    const now = Date.now();
+    const rangeRows = (traffic ?? []) as Bucket[];
+    const yearRows = (yearly ?? []) as Bucket[];
+    // Never substitute the 365-day series while a shorter range is still
+    // loading: 12 monthly points were then bucketed as hours and painted a
+    // fake one-hour spike on the 24 h chart before the real answer arrived.
+    const src = range === "all" ? yearRows : rangeRows;
+    const oldest = src.reduce(
+      (min, p) => Math.min(min, new Date(p.t).getTime()),
+      Number.POSITIVE_INFINITY,
+    );
+    const from = monthly ? (Number.isFinite(oldest) ? oldest : now - 30 * DAY) : now - win;
+    const rows = src.filter((p) => new Date(p.t).getTime() >= from);
+
+    const monthKey = (t: number) => {
+      const d = new Date(t);
+      return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    };
+
+    const byBucket = new Map<number, Bucket>();
+    for (const p of rows) {
+      const t = new Date(p.t).getTime();
+      const key = monthly
+        ? monthKey(t)
+        : step === HOUR
+          ? Math.floor(t / HOUR) * HOUR
+          : new Date(new Date(t).setHours(0, 0, 0, 0)).getTime();
+      const cur = byBucket.get(key) ?? { t: new Date(key).toISOString(), rxBytes: 0, txBytes: 0 };
+      cur.rxBytes += p.rxBytes;
+      cur.txBytes += p.txBytes;
+      cur.xrayRxBytes = (cur.xrayRxBytes ?? 0) + (p.xrayRxBytes ?? 0);
+      cur.xrayTxBytes = (cur.xrayTxBytes ?? 0) + (p.xrayTxBytes ?? 0);
+      cur.sshRxBytes = (cur.sshRxBytes ?? 0) + (p.sshRxBytes ?? 0);
+      cur.sshTxBytes = (cur.sshTxBytes ?? 0) + (p.sshTxBytes ?? 0);
+      cur.zivpnRxBytes = (cur.zivpnRxBytes ?? 0) + (p.zivpnRxBytes ?? 0);
+      cur.zivpnTxBytes = (cur.zivpnTxBytes ?? 0) + (p.zivpnTxBytes ?? 0);
+      byBucket.set(key, cur);
+    }
+    const out: Bucket[] = [];
+    if (monthly) {
+      const cursor = new Date(monthKey(from));
+      const end = monthKey(now);
+      while (cursor.getTime() <= end) {
+        const key = cursor.getTime();
+        out.push(byBucket.get(key) ?? { t: new Date(key).toISOString(), rxBytes: 0, txBytes: 0 });
+        cursor.setMonth(cursor.getMonth() + 1);
+      }
+    } else {
+      const endKey =
+        step === HOUR
+          ? Math.floor(now / HOUR) * HOUR
+          : new Date(new Date(now).setHours(0, 0, 0, 0)).getTime();
+      const startKey = endKey - Math.floor(win / step) * step + step;
+      for (let t = startKey; t <= endKey; t += step) {
+        out.push(byBucket.get(t) ?? { t: new Date(t).toISOString(), rxBytes: 0, txBytes: 0 });
+      }
+    }
+    return out;
+  }, [traffic, yearly, range]);
+
+  const points: Bucket[] = fleetChartPoints;
+  const periodRx = points.reduce((sum, p) => sum + p.rxBytes, 0);
+  const periodTx = points.reduce((sum, p) => sum + p.txBytes, 0);
+  const sshTotal = points.reduce((s, p) => s + (p.sshRxBytes ?? 0) + (p.sshTxBytes ?? 0), 0);
+  const xrayReported = points.reduce((s, p) => s + (p.xrayRxBytes ?? 0) + (p.xrayTxBytes ?? 0), 0);
+  const xrayTotal = xrayReported;
+
+  const fleetProtoUsage = useMemo(() => {
+    const measured = protocolUsage(nodeTotals, accounts ?? [], undefined, archivedUsage);
+    if (measured.xray + measured.ssh + measured.zivpn > 0) return measured;
+    const out = { xray: 0, ssh: 0, zivpn: 0 };
+    for (const a of accounts ?? [])
+      out[protoGroupOf(a.protocol)] += Math.max(0, accountUsedBytes(a, nodeTotals));
+    return out;
+  }, [accounts, nodeTotals, archivedUsage]);
+
+  const now = Date.now();
+  const DAY = 86400_000;
+  const bucketsIn = (data: Bucket[] | undefined, from: number, to: number) =>
+    (data ?? [])
+      .filter((p) => {
+        const t = new Date(p.t).getTime();
+        return t >= from && t < to;
+      })
+      .reduce((s, p) => s + p.rxBytes + p.txBytes, 0);
+
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const startYesterday = new Date(startOfToday);
+  startYesterday.setDate(startYesterday.getDate() - 1);
+  const todayFrom = startOfToday.getTime();
+  const yStart = startYesterday.getTime();
+  const fleetBuckets = canonicalBuckets;
+
+  const hourlyBucketsSrc = useMemo<Bucket[]>(
+    () => (hourlyTraffic ?? []) as Bucket[],
+    [hourlyTraffic],
+  );
+
+  const todayTotal = bucketsIn(fleetBuckets, todayFrom, now);
+  const yesterdayTotal = bucketsIn(fleetBuckets, yStart, todayFrom);
+  const dayDelta = todayTotal - yesterdayTotal;
+  const dayDeltaPct = yesterdayTotal > 0 ? (dayDelta / yesterdayTotal) * 100 : 0;
+
+  // --- User / account lifecycle metrics ---
+  const userStats = useMemo(() => {
+    const accs = accounts ?? [];
+    const total = accs.length;
+    const active = accs.filter((a) => a.status === "active").length;
+    // The server locks an expired account with status "suspended"; it is
+    // still an expired account, not one an admin suspended.
+    const isPastExpiry = (a: (typeof accs)[number]) =>
+      !!a.expiresAt && new Date(a.expiresAt).getTime() <= now;
+    const isExpired = (a: (typeof accs)[number]) =>
+      a.status === "expired" || ((a.status === "suspended" || a.status === "locked") && isPastExpiry(a));
+    const expired = accs.filter(isExpired).length;
+    const suspended = accs.filter(
+      (a) => (a.status === "suspended" || a.status === "locked") && !isExpired(a),
+    ).length;
+    const SEVEN_DAYS = 7 * DAY;
+    const expiringSoon = accs.filter((a) => {
+      if (!a.expiresAt || a.status !== "active") return false;
+      const exp = new Date(a.expiresAt).getTime();
+      return exp > now && exp - now <= SEVEN_DAYS;
+    }).length;
+    const newSignups = accs.filter((a) => {
+      if (!a.createdAt) return false;
+      return new Date(a.createdAt).getTime() >= todayFrom;
+    }).length;
+
+    return { total, active, suspended, expired, expiringSoon, newSignups };
+  }, [accounts, now, todayFrom]);
+
+  // --- Fleet / node health metrics ---
+  // Computed on every render: `liveStatus` reads the live beat feed, which
+  // changes independently of the stored `nodes` array. Memoising on [nodes]
+  // froze the KPI at its first paint (0/5) while the table below already
+  // showed four nodes online.
+  const fleetStats = (() => {
+    const total = nodes.length;
+    const online = nodes.filter((n) => isNodeUp(liveStatus(n))).length;
+    return { total, online, offline: total - online };
+  })();
+
+  const maxBytes = Math.max(
+    1,
+    ...points.map((p) =>
+      Math.max(
+        p.rxBytes,
+        p.txBytes,
+        (p.xrayRxBytes ?? 0) + (p.xrayTxBytes ?? 0),
+        (p.sshRxBytes ?? 0) + (p.sshTxBytes ?? 0),
+      ),
+    ),
+  );
+  const unit =
+    maxBytes >= 1024 ** 3
+      ? { label: "GB", div: 1024 ** 3 }
+      : maxBytes >= 1024 ** 2
+        ? { label: "MB", div: 1024 ** 2 }
+        : maxBytes >= 1024
+          ? { label: "KB", div: 1024 }
+          : { label: "B", div: 1 };
+  const toU = (n: number) => +(n / unit.div).toFixed(2);
+
+  const axisLabel = (iso: string) => {
+    const d = new Date(iso);
+    if (range === "24h") return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (range === "7d") return d.toLocaleDateString([], { weekday: "short" });
+    if (range === "30d") return d.toLocaleDateString([], { month: "short", day: "numeric" });
+    if (range === "365d") return d.toLocaleDateString([], { month: "short", day: "numeric" });
+    return d.toLocaleDateString([], { month: "short", year: "2-digit" });
+  };
+
+  const chartData = points.map((p) => ({
+    time: axisLabel(p.t),
+    rx: toU(p.rxBytes),
+    tx: toU(p.txBytes),
+    xray: toU((p.xrayRxBytes ?? 0) + (p.xrayTxBytes ?? 0)),
+    ssh: toU((p.sshRxBytes ?? 0) + (p.sshTxBytes ?? 0)),
+  }));
+
+  // --- Live sessions, grouped per account, hottest first ---
+  const groupedLive = useMemo(() => {
+    const grouped = new Map<
+      string,
+      {
+        id: string;
+        username: string;
+        protocol: string;
+        rx: number;
+        tx: number;
+        ips: number;
+        upBps: number;
+        downBps: number;
+        country?: string;
+      }
+    >();
+    for (const c of live ?? []) {
+      const key = String(c.accountId ?? `${c.protocol}:${c.username}`);
+      const g = grouped.get(key);
+      if (g) {
+        g.rx += c.rxBytes || 0;
+        g.tx += c.txBytes || 0;
+        g.ips += 1;
+        g.upBps += c.upBps || 0;
+        g.downBps += c.downBps || 0;
+        if (!g.country && c.country) g.country = c.country;
+      } else {
+        grouped.set(key, {
+          id: key,
+          username: c.username,
+          protocol: c.protocol,
+          rx: c.rxBytes || 0,
+          tx: c.txBytes || 0,
+          ips: 1,
+          upBps: c.upBps || 0,
+          downBps: c.downBps || 0,
+          country: c.country,
+        });
+      }
+    }
+    return Array.from(grouped.values()).sort(
+      (a, b) => b.upBps + b.downBps - (a.upBps + a.downBps) || b.rx + b.tx - (a.rx + a.tx),
+    );
+  }, [live]);
+  const liveUserCount = groupedLive.length;
+
+  const nodeAlerts = useNodeAlerts();
+  const cpuSev = severityFor(s?.cpuPercent ?? 0, "cpu");
+  const memSev = severityFor(s?.memoryPercent ?? 0, "mem");
+  const diskSev = severityFor(s?.diskPercent ?? 0, "disk");
+  const downServices = (s?.services ?? []).filter((x) => !x.running);
+  const alerts: Array<{
+    id: string;
+    severity: "warning" | "critical";
+    label: string;
+    detail: string;
+    dismiss?: () => void;
+  }> = [];
+
+  if (cpuSev !== "healthy")
+    alerts.push({
+      id: "cpu",
+      severity: cpuSev,
+      label: "CPU Load Threshold",
+      detail: `${(s?.cpuPercent ?? 0).toFixed(1)}% — limit ${THRESHOLDS.cpu[cpuSev === "critical" ? "crit" : "warn"]}%`,
+    });
+  if (memSev !== "healthy")
+    alerts.push({
+      id: "mem",
+      severity: memSev,
+      label: "Memory Saturation",
+      detail: `${(s?.memoryPercent ?? 0).toFixed(1)}% — ${s?.memoryUsedMb ?? 0} / ${s?.memoryTotalMb ?? 0} MB`,
+    });
+  if (diskSev !== "healthy")
+    alerts.push({
+      id: "disk",
+      severity: diskSev,
+      label: "Primary Storage",
+      detail: `${(s?.diskPercent ?? 0).toFixed(1)}% — ${s?.diskUsedGb ?? 0} / ${s?.diskTotalGb ?? 0} GB`,
+    });
+  for (const svc of downServices)
+    alerts.push({
+      id: `svc:${svc.name}`,
+      severity: "critical",
+      label: `Service offline: ${svc.name}`,
+      detail: "Systemd reports unit stopped or failed",
+    });
+  for (const a of nodeAlerts) {
+    if (a.id.startsWith("push:") && getPushStatus(a.nodeId)?.ok === true) continue;
+    alerts.push({
+      id: a.id,
+      severity: a.severity,
+      label: a.label,
+      detail: a.detail,
+      dismiss: () => clearNodeAlert(a.id),
+    });
+  }
+
+  const worstSeverity: "warning" | "critical" | null = alerts.some((a) => a.severity === "critical")
+    ? "critical"
+    : alerts.length > 0
+      ? "warning"
+      : null;
+
+  const qc = useQueryClient();
+  const refreshDashboard = async () => {
+    setRefreshing(true);
+    try {
+      await qc.refetchQueries(
+        { type: "active", predicate: ({ queryKey }) =>
+          ["status", "accounts", "traffic", "connections", "payments", "alerts"].includes(String(queryKey[0])),
+        },
+        { throwOnError: true },
+      );
+    } catch {
+      toast.error("Some dashboard data could not be refreshed");
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const exportCsv = () => {
+    const rows: string[] = ["timestamp,download_bytes,upload_bytes,xray_bytes,ssh_bytes"];
+    for (const p of traffic ?? []) {
+      rows.push(
+        [
+          p.t,
+          p.txBytes,
+          p.rxBytes,
+          (p.xrayRxBytes ?? 0) + (p.xrayTxBytes ?? 0),
+          (p.sshRxBytes ?? 0) + (p.sshTxBytes ?? 0),
+        ].join(","),
+      );
+    }
+    const blob = new Blob([rows.join("\n")], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `traffic-${range}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success("Traffic metrics exported");
+  };
+
+  // Until the first real answer arrives, show "loading" rather than 0 B — a
+  // row of zeros reads as "no traffic", not "still fetching".
+  // A failed request is an answer too: stop the skeleton instead of pulsing
+  // forever (it then reads what the other series and lifetime totals know).
+  const usageLoading =
+    (yearly === undefined && !yearlyFailed) || (hourlyTraffic === undefined && !hourlyFailed);
+  const usagePeriods = (() => {
+    const yr = (yearly ?? []) as Bucket[];
+    const hr = hourlyBucketsSrc;
+    const d = new Date();
+    const week = new Date(todayFrom); week.setDate(week.getDate() - ((week.getDay() + 6) % 7));
+    const month = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    const year = new Date(d.getFullYear(), 0, 1).getTime();
+    const pick = (src: Bucket[], from: number, to = now + 1) => sumUsageRange(src, from, to, true);
+    const allDl = yr.reduce((x, p) => x + (p.txBytes || 0), 0);
+    const allUl = yr.reduce((x, p) => x + (p.rxBytes || 0), 0);
+    const { thisHour: cur, lastHour: prev } = clockHourPair(hr, now);
+    return [
+      { label: "This hour", ...cur },
+      { label: "Last hour", ...prev },
+      { label: "Today", ...pick(hr.length ? hr : yr, todayFrom) },
+      { label: "Yesterday", ...pick(yr, yStart, todayFrom) },
+      { label: "This week", ...pick(yr, week.getTime()) },
+      { label: "This month", ...pick(yr, month) },
+      { label: "This year", ...pick(yr, year) },
+      { label: "All time", total: Math.max(canonicalTotal, allDl + allUl), dl: allDl, ul: allUl, hero: true },
+    ] as Array<{ label: string; total: number; dl: number; ul: number; hero?: boolean }>;
+  })();
+
+  const recentPayments = [...(allPayments ?? [])]
+    .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt)).slice(0, 6);
+  const recentAccounts = [...(accounts ?? [])]
+    .filter((a) => a.createdAt)
+    .sort((a, b) => +new Date(b.createdAt!) - +new Date(a.createdAt!)).slice(0, 6);
+  const recentIncidents = [...(alertFeed ?? [])]
+    .sort((a, b) => +new Date(b.ts) - +new Date(a.ts)).slice(0, 6);
+
+  const expiringList = (accounts ?? [])
+    .filter((a) => a.expiresAt && a.status === "active")
+    .map((a) => ({ a, left: new Date(a.expiresAt).getTime() - Date.now() }))
+    .filter((x) => x.left > 0 && x.left < 7 * DAY)
+    .sort((x, y) => x.left - y.left).slice(0, 6);
+  const nearQuota = (accounts ?? [])
+    .filter((a) => a.quotaGb > 0)
+    .map((a) => ({ a, pct: Math.min(100, (a.usedBytes / (a.quotaGb * 1024 ** 3)) * 100) }))
+    .filter((x) => x.pct >= 70)
+    .sort((x, y) => y.pct - x.pct).slice(0, 6);
+
+  const PROTO_COLORS: Record<string, string> = {
+    vless: "var(--color-primary)", vmess: "oklch(0.72 0.17 300)", trojan: "var(--color-warning)", ssh: "var(--color-success)",
+  };
+  const protoAccountMix = (["vless", "vmess", "trojan", "ssh"] as const).map((k) => ({
+    key: k, label: k === "ssh" ? "SSH" : k === "vmess" ? "VMess" : k === "vless" ? "VLESS" : "Trojan",
+    color: PROTO_COLORS[k], count: (accounts ?? []).filter((a) => String(a.protocol ?? "vless") === k).length,
+  }));
+  const protoTotal = fleetProtoUsage.xray + fleetProtoUsage.ssh + fleetProtoUsage.zivpn;
+  const protoRows = [
+    { key: "xray", short: "XR", label: "Xray", color: "var(--color-primary)", protos: ["vless", "vmess", "trojan"] },
+    { key: "ssh", short: "SSH", label: "SSH", color: "var(--color-success)", protos: ["ssh"] },
+    ...(fleetProtoUsage.zivpn > 0 ? [{ key: "zivpn", short: "ZI", label: "ZiVPN", color: "var(--color-warning)", protos: ["zivpn"] }] : []),
+  ].map((r) => {
+    const bytes = fleetProtoUsage[r.key as "xray" | "ssh" | "zivpn"];
+    const accs = (accounts ?? []).filter((a) => r.protos.includes(String(a.protocol ?? "vless")));
+    return {
+      ...r, bytes, pct: protoTotal > 0 ? (bytes / protoTotal) * 100 : 0,
+      accounts: accs.length,
+      // Presence is keyed per node/service, never by account id — the old
+      // `presence[a.id]` lookup always read 0 and painted "0 online" beside a
+      // live protocol. Reuse the same predicate the account rows use.
+      online: accs.filter((a) =>
+        onlineSessionsForUser(
+          presence,
+          a.username,
+          (a as { loginUsername?: string }).loginUsername,
+          protoGroupOf(a.protocol),
+          accountIdsOf(a),
+        ).length > 0,
+      ).length,
+    };
+  });
+  const protoSlices = protoRows.filter((p) => p.bytes > 0);
+
+  const { revenueMonth, approvedMonth, revenueToday, revenueSeries } = useMemo(() => {
+    const start = new Date(todayFrom);
+    start.setDate(1);
+    const monthStart = start.getTime();
+    const daily = new Map<number, { d: string; v: number }>();
+    for (let offset = 29; offset >= 0; offset--) {
+      const day = new Date(todayFrom);
+      day.setDate(day.getDate() - offset);
+      daily.set(day.getTime(), {
+        d: day.toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+        v: 0,
+      });
+    }
+    let revenueMonth = 0;
+    let approvedMonth = 0;
+    for (const payment of allPayments ?? []) {
+      if (payment.status !== "approved") continue;
+      const day = new Date(payment.createdAt);
+      day.setHours(0, 0, 0, 0);
+      const timestamp = day.getTime();
+      if (!Number.isFinite(timestamp) || timestamp > todayFrom) continue;
+      const cents = payment.amountCents || 0;
+      if (timestamp >= monthStart) {
+        revenueMonth += cents;
+        approvedMonth++;
+      }
+      const bucket = daily.get(timestamp);
+      if (bucket) bucket.v += cents;
+    }
+    return { revenueMonth, approvedMonth, revenueToday: daily.get(todayFrom)?.v ?? 0, revenueSeries: [...daily.values()] };
+  }, [allPayments, todayFrom]);
+
+  const consumersRaw = (accounts ?? []).map((a) => ({
+    id: a.id, username: a.username, protocol: a.protocol, used: Math.max(0, accountUsedBytes(a, nodeTotals)),
+  })).filter((a) => a.used > 0).sort((a, b) => b.used - a.used).slice(0, 10);
+  const topMax = consumersRaw[0]?.used || 1;
+  const topConsumers = consumersRaw.map((a) => ({ ...a, pct: (a.used / topMax) * 100 }));
+
+  const localUptime = useLocalUptime(s?.uptimeSeconds ?? null);
+  const pendingCount = (pendingPayments ?? []).length;
+
+  return (
+    <PageBody className="space-y-5">
+      <PageHeader
+        eyebrow={localUptime != null ? `Panel uptime · ${formatDuration(localUptime)}` : undefined}
+        title="Overview"
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={exportCsv} className="h-8 gap-1.5">
+              <Download className="h-3.5 w-3.5" /> Export
+            </Button>
+            <Button size="sm" onClick={() => void refreshDashboard()} disabled={refreshing} variant="outline" className="h-8 gap-1.5">
+              <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "motion-safe:animate-spin")} /> {refreshing ? "Refreshing…" : "Refresh"}
+            </Button>
+          </>
+        }
+      />
+
+      {/* Incidents */}
+      {alerts.length > 0 && (
+        <section
+          className={cn(
+            "rounded-xl border p-3",
+            worstSeverity === "critical" ? "border-destructive/40 bg-destructive/5" : "border-warning/40 bg-warning/5",
+          )}
+        >
+          <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+            <AlertTriangle className={cn("h-4 w-4", worstSeverity === "critical" ? "text-destructive" : "text-warning")} />
+            {alerts.length} active issue{alerts.length > 1 ? "s" : ""}
+            <Link to="/alerts" className="ml-auto text-xs text-muted-foreground hover:text-foreground">View all</Link>
+          </div>
+          <ul className="grid gap-1.5 sm:grid-cols-2">
+            {alerts.slice(0, 6).map((a) => (
+              <li key={a.id} className="flex min-w-0 items-start gap-2 rounded-md bg-background/40 px-2.5 py-1.5 text-xs">
+                <span className={cn("mt-1 h-1.5 w-1.5 shrink-0 rounded-full", a.severity === "critical" ? "bg-destructive" : "bg-warning")} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium text-foreground">{a.label}</div>
+                  <div className="truncate text-muted-foreground">{a.detail}</div>
+                </div>
+                {a.dismiss && (
+                  <button onClick={a.dismiss} aria-label="Dismiss" className="text-muted-foreground hover:text-foreground">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* Status strip — expiry/suspension counts live in Account health below,
+          so they are not repeated as KPIs here. */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Kpi to="/accounts" icon={Users} label="Accounts" value={<SmoothNumber value={userStats.total} format={(n) => String(Math.round(n))} />}
+          sub={`${userStats.newSignups} new today`} />
+        <Kpi to="/connections" icon={Wifi} label="Online now" value={<SmoothNumber value={Math.max(onlineSessions, liveUserCount)} format={(n) => String(Math.round(n))} />}
+          sub={`${(live ?? []).length} connections`} tone="success" />
+        <Kpi to="/nodes" icon={Server} label="Nodes" value={`${fleetStats.online}/${fleetStats.total}`}
+          sub={fleetStats.offline > 0 ? `${fleetStats.offline} offline` : "All online"} tone={fleetStats.offline > 0 ? "warning" : "success"} />
+        <Kpi to="/payments" icon={CreditCard} label="Pending payments" value={String(pendingCount)}
+          sub={pendingCount > 0 ? "Waiting for review" : "Nothing to review"} tone={pendingCount > 0 ? "warning" : "success"} />
+      </div>
+
+      <nav aria-label="Quick actions" className="grid gap-2 sm:grid-cols-3">
+        {[
+          { to: "/accounts", search: { create: "ssh" as const }, label: "New VPN account", icon: Plus },
+          { to: "/nodes", label: "Manage servers", icon: Server },
+          { to: "/routing", label: "Routing policies", icon: RouteIcon },
+        ].map(({ to, search, label, icon: Icon }) => (
+          <Link key={to} to={to} search={search}
+            className="flex min-h-12 items-center gap-3 rounded-xl border bg-card px-3 py-2 text-sm font-medium transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+            <span className="rounded-lg bg-primary/12 p-1.5 text-primary"><Icon className="size-4" /></span>
+            <span className="flex-1">{label}</span>
+            <ArrowUpRight aria-hidden className="size-4 text-muted-foreground" />
+          </Link>
+        ))}
+      </nav>
+
+      <div className="grid gap-5 xl:grid-cols-3">
+        {/* Traffic chart */}
+        <section className="panel p-4 xl:col-span-2">
+          <div className="mb-3 flex flex-wrap items-center gap-3">
+            <div>
+              <h2 className="card-title">Traffic</h2>
+              <div className="mono mt-0.5 flex gap-3 text-[11px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1"><ArrowDown className="h-3 w-3 text-primary" />{formatBytes(periodTx)}</span>
+                <span className="inline-flex items-center gap-1"><ArrowUp className="h-3 w-3 text-success" />{formatBytes(periodRx)}</span>
+              </div>
+            </div>
+            <Tabs value={range} onValueChange={(v) => setRange(v as TrafficRange)} className="ml-auto">
+              <TabsList className="h-8">
+                {(["24h", "7d", "30d", "365d", "all"] as TrafficRange[]).map((r) => (
+                  <TabsTrigger key={r} value={r} className="h-6 px-2 text-[11px]">
+                    {r === "365d" ? "1y" : r === "all" ? "Monthly" : r}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+          </div>
+          <div className="h-[260px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData} margin={{ top: 4, right: 4, left: -16, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="dl" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="var(--color-primary)" stopOpacity={0.45} />
+                    <stop offset="100%" stopColor="var(--color-primary)" stopOpacity={0} />
+                  </linearGradient>
+                  <linearGradient id="ul" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="var(--color-success)" stopOpacity={0.3} />
+                    <stop offset="100%" stopColor="var(--color-success)" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid stroke="var(--color-border)" strokeDasharray="3 3" vertical={false} />
+                <XAxis dataKey="time" tick={{ fontSize: 10, fill: "var(--color-muted-foreground)" }} tickLine={false} axisLine={false} minTickGap={24} />
+                <YAxis tick={{ fontSize: 10, fill: "var(--color-muted-foreground)" }} tickLine={false} axisLine={false} unit={` ${unit.label}`} width={64} />
+                <Tooltip content={<TrafficTooltip unit={unit.label} />} cursor={{ stroke: "var(--color-border)" }} />
+                <Area type="monotone" dataKey="tx" stroke="var(--color-primary)" strokeWidth={2} fill="url(#dl)" />
+                <Area type="monotone" dataKey="rx" stroke="var(--color-success)" strokeWidth={1.5} fill="url(#ul)" />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+
+        {/* Accounts health */}
+        <section className="panel p-4">
+          <h2 className="card-title mb-3">Account health</h2>
+          <ul className="space-y-1">
+            <HealthRow icon={UserCheck} label="Active" value={userStats.active} tone="success" />
+            <HealthRow icon={CalendarClock} label="Expiring in 7 days" value={userStats.expiringSoon} tone="warning" />
+            <HealthRow icon={CalendarX} label="Expired" value={userStats.expired} tone="muted" />
+            <HealthRow icon={Ban} label="Suspended" value={userStats.suspended} tone="destructive" />
+          </ul>
+          <div className="mt-4 border-t border-border pt-3">
+            <h3 className="stat-label mb-2">Accounts by protocol</h3>
+            <div className="grid grid-cols-2 gap-2">
+              {protoAccountMix.map((p) => (
+                <div key={p.key} className="rounded-lg border border-border bg-card-elevated/60 px-3 py-2">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span className="h-1.5 w-1.5 rounded-full" style={{ background: p.color }} />{p.label}
+                  </div>
+                  <div className="mono mt-0.5 text-base font-semibold">{p.count}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Usage across every period */}
+      <section className="card-raised p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="card-title">Usage</h2>
+          <span className="mono inline-flex items-center gap-3 text-[11px] text-muted-foreground"><span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-primary" />Download</span><span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-success" />Upload</span></span>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {usagePeriods.map((u) => {
+            const dlPct = u.total > 0 ? (u.dl / (u.dl + u.ul || 1)) * 100 : 0;
+            return (
+              <div key={u.label} className={cn(
+                "group relative overflow-hidden rounded-xl border p-4 transition-all duration-300 hover:-translate-y-0.5",
+                u.hero
+                  ? "border-primary/40 bg-gradient-to-br from-primary/20 via-primary/5 to-transparent shadow-[0_10px_30px_-15px_var(--color-primary)]"
+                  : "border-border/70 bg-background/40 hover:border-primary/30 hover:bg-primary/5",
+              )}>
+                <div className="pointer-events-none absolute -right-6 -top-6 h-20 w-20 rounded-full bg-primary/10 opacity-0 blur-2xl transition-opacity group-hover:opacity-100" />
+                <div className="flex items-center justify-between">
+                  <span className="stat-label">{u.label}</span>
+                  {u.hero && <span className="rounded-full bg-primary/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-primary">Lifetime</span>}
+                </div>
+                <div className={cn("mono mt-2 font-semibold tracking-tight tabular-nums", u.hero ? "text-2xl text-gradient-accent" : "text-xl")}>
+                  {usageLoading ? (
+                    <span className="inline-block h-6 w-20 animate-pulse rounded bg-muted/60 align-middle" aria-label="Loading" />
+                  ) : (
+                    <SmoothBytes value={u.total} />
+                  )}
+                </div>
+                <div className="meter mt-3 flex !h-1">
+                  <div className="h-full bg-primary transition-all duration-700" style={{ width: `${dlPct}%` }} />
+                  <div className="h-full bg-success transition-all duration-700" style={{ width: `${u.total > 0 ? 100 - dlPct : 0}%` }} />
+                </div>
+                <div className="mono mt-2 flex justify-between text-[10px] text-muted-foreground">
+                  <span className="inline-flex items-center gap-0.5"><ArrowDown className="h-2.5 w-2.5 text-primary" />{usageLoading ? "…" : formatBytes(u.dl)}</span>
+                  <span className="inline-flex items-center gap-0.5"><ArrowUp className="h-2.5 w-2.5 text-success" />{usageLoading ? "…" : formatBytes(u.ul)}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Protocol usage + revenue */}
+      <div className="grid gap-5 xl:grid-cols-5">
+        <section className="panel relative overflow-hidden p-5 xl:col-span-3">
+          <div className="pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full bg-primary/10 blur-3xl" />
+          <div className="mb-4 flex items-center justify-between">
+            <div>
+              <h2 className="card-title">Usage by protocol</h2>
+              <div className="mono mt-0.5 text-[11px] text-muted-foreground">{formatBytes(protoTotal)} all time</div>
+            </div>
+            <Layers className="h-4 w-4 text-muted-foreground" />
+          </div>
+          <div className="grid items-center gap-5 sm:grid-cols-[180px_1fr]">
+            <div className="relative mx-auto h-[180px] w-[180px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie data={protoSlices.length ? protoSlices : [{ label: "none", bytes: 1, color: "var(--color-muted)" }]}
+                    dataKey="bytes" innerRadius={62} outerRadius={84} paddingAngle={protoSlices.length > 1 ? 3 : 0} stroke="none">
+                    {(protoSlices.length ? protoSlices : [{ color: "var(--color-muted)" }]).map((p, i) => <Cell key={i} fill={p.color} />)}
+                  </Pie>
+                </PieChart>
+              </ResponsiveContainer>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span className="stat-label">Total</span>
+                <span className="mono text-lg font-semibold"><SmoothBytes value={protoTotal} /></span>
+              </div>
+            </div>
+            <div className="space-y-3">
+              {protoRows.map((p) => (
+                <div key={p.key} className="rounded-xl border border-border bg-card-elevated/50 p-3">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg text-[10px] font-bold" style={{ background: `color-mix(in oklab, ${p.color} 18%, transparent)`, color: p.color }}>
+                      {p.short}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium">{p.label}</div>
+                      <div className="text-[10px] text-muted-foreground">{p.accounts} account{p.accounts === 1 ? "" : "s"} · {p.online} online</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="mono text-sm font-semibold">{formatBytes(p.bytes)}</div>
+                      <div className="mono text-[10px] text-muted-foreground">{p.pct.toFixed(1)}%</div>
+                    </div>
+                  </div>
+                  <div className="mt-2 h-1 overflow-hidden rounded-full bg-muted">
+                    <div className="h-full rounded-full transition-all duration-700" style={{ width: `${p.pct}%`, background: p.color }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="panel relative overflow-hidden p-5 xl:col-span-2">
+          <div className="pointer-events-none absolute -left-16 -bottom-16 h-48 w-48 rounded-full bg-success/10 blur-3xl" />
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="card-title">Revenue</h2>
+            <Link to="/payments" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+              Payments <ArrowUpRight className="h-3 w-3" />
+            </Link>
+          </div>
+          <div className="mono text-3xl font-semibold tracking-tight text-gradient-accent">{formatMoney(revenueMonth)}</div>
+          <div className="mt-0.5 text-[11px] text-muted-foreground">this month</div>
+          <div className="mt-3 h-[90px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={revenueSeries} margin={{ top: 4, right: 0, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="rev" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="var(--color-success)" stopOpacity={0.4} />
+                    <stop offset="100%" stopColor="var(--color-success)" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <Tooltip cursor={false} content={({ active, payload }) => active && payload?.[0] ? (
+                  <div className="rounded-md border border-border bg-popover px-2 py-1 text-[11px]">
+                    {String(payload[0].payload.d)} · {formatMoney(Number(payload[0].value))}
+                  </div>) : null} />
+                <Area type="monotone" dataKey="v" stroke="var(--color-success)" strokeWidth={2} fill="url(#rev)" />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="mt-3 grid grid-cols-3 gap-px overflow-hidden rounded-lg bg-border">
+            {[
+              { l: "Today", v: formatMoney(revenueToday) },
+              { l: "Orders", v: String(approvedMonth) },
+              { l: "Avg order", v: formatMoney(approvedMonth ? Math.round(revenueMonth / approvedMonth) : 0) },
+            ].map((x) => (
+              <div key={x.l} className="bg-card px-3 py-2">
+                <div className="stat-label">{x.l}</div>
+                <div className="mono mt-0.5 text-sm font-semibold">{x.v}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {/* Top consumers */}
+      <section className="panel overflow-hidden">
+        <div className="flex items-center justify-between px-4 py-3">
+          <h2 className="card-title">Top consumers</h2>
+          <Link to="/accounts" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+            All accounts <ArrowUpRight className="h-3 w-3" />
+          </Link>
+        </div>
+        {topConsumers.length === 0 ? (
+          <div className="px-4 pb-6 text-center text-sm text-muted-foreground">No usage yet.</div>
+        ) : (
+          <ul className="grid divide-y divide-border border-t border-border md:grid-cols-2 md:divide-y-0">
+            {topConsumers.map((a, i) => (
+              <li key={a.id} className="border-border md:border-b">
+                <Link to="/accounts/$id" params={{ id: a.id }} className="flex items-center gap-3 px-4 py-2.5 hover:bg-accent/40">
+                  <span className="mono w-5 text-[11px] text-muted-foreground">{i + 1}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-xs font-medium">{a.username}</span>
+                      {presence[a.id] && <span className="h-1.5 w-1.5 rounded-full bg-success" />}
+                    </div>
+                    <div className="mt-1 h-1 overflow-hidden rounded-full bg-muted">
+                      <div className="h-full rounded-full gradient-primary" style={{ width: `${a.pct}%` }} />
+                    </div>
+                  </div>
+                  <span className="text-[10px] uppercase text-muted-foreground">{a.protocol}</span>
+                  <span className="mono w-20 text-right text-xs font-semibold">{formatBytes(a.used)}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+
+
+      <div className="grid gap-5 xl:grid-cols-3">
+        {/* Nodes */}
+        <section className="panel min-w-0 overflow-hidden xl:col-span-2">
+          <div className="flex items-center justify-between px-4 py-3">
+            <h2 className="card-title">Nodes</h2>
+            <Link to="/nodes" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+              Manage <ArrowUpRight className="h-3 w-3" />
+            </Link>
+          </div>
+          {nodes.length === 0 ? (
+            <div className="px-4 pb-6 text-center text-sm text-muted-foreground">No nodes yet.</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-card-elevated text-left text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-2 font-medium">Node</th>
+                    <th className="px-4 py-2 font-medium">Status</th>
+                    <th className="px-4 py-2 text-right font-medium">Online</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {nodes.slice(0, 8).map((n) => {
+                    const up = isNodeUp(liveStatus(n));
+                    // Count PEOPLE, not presence rows: one account can hold an
+                    // Xray and an SSH row (or several IPs) on the same node, so
+                    // summing rows reported more online users than the fleet has.
+                    const users = new Set(
+                      Object.values(presence)
+                        .filter((p) => p.onlineNodeId === n.id)
+                        .map((p) => p.user),
+                    ).size;
+                    return (
+                      <tr key={n.id} className="cursor-pointer border-t border-border hover:bg-accent/40"
+                        onClick={() => navigate({ to: "/nodes/$id", params: { id: n.id } })}>
+                        <td className="px-4 py-2">
+                          <span className="mr-1.5">{flagFor((n as { country?: string }).country ?? "")}</span>
+                          <span className="font-medium">{(n as { name?: string }).name || n.id}</span>
+                        </td>
+                        <td className="px-4 py-2">
+                          <StatusChip status={up ? "online" : "offline"} label={up ? "Online" : "Offline"} />
+                        </td>
+                        <td className="mono px-4 py-2 text-right">{users}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* Panel server */}
+        <section className="panel min-w-0 p-4">
+          <h2 className="card-title mb-3">Panel server</h2>
+          <Vital icon={Cpu} label="CPU" pct={s?.cpuPercent ?? 0} sev={cpuSev}
+            detail={s ? [
+              s.cores ? `${s.cores} core${s.cores === 1 ? "" : "s"}` : "",
+              Array.isArray(s.loadAvg) && s.loadAvg.length ? `load ${s.loadAvg.map((x: number) => x.toFixed(2)).join(" · ")}` : "",
+            ].filter(Boolean).join(" · ") : undefined} />
+          <Vital icon={MemoryStick} label="Memory" pct={s?.memoryPercent ?? 0} sev={memSev}
+            detail={s?.memoryTotalMb ? `${fmtMb(s.memoryUsedMb ?? 0)} / ${fmtMb(s.memoryTotalMb)}` : undefined} />
+          <Vital icon={HardDrive} label="Disk" pct={s?.diskPercent ?? 0} sev={diskSev}
+            detail={s?.diskTotalGb ? `${(s.diskUsedGb ?? 0).toFixed(1)} GB / ${s.diskTotalGb.toFixed(1)} GB` : undefined} />
+          {s && (typeof s.netRxMbps === "number" || s.uptimeSeconds) ? (
+            <div className="mb-2.5 grid grid-cols-2 gap-2 text-xs">
+              <div className="rounded-lg border border-border/60 bg-background/30 p-2.5">
+                <div className="text-muted-foreground">Network</div>
+                <div className="mono mt-0.5 tabular-nums">↓ {(s.netRxMbps ?? 0).toFixed(1)} · ↑ {(s.netTxMbps ?? 0).toFixed(1)} Mbps</div>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-background/30 p-2.5">
+                <div className="text-muted-foreground">Uptime</div>
+                <div className="mono mt-0.5 tabular-nums">{fmtUptime(s.uptimeSeconds ?? 0)}</div>
+              </div>
+            </div>
+          ) : null}
+          <div className="mt-3 flex items-center gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
+            <ShieldCheck className={cn("h-3.5 w-3.5", downServices.length ? "text-destructive" : "text-success")} />
+            {downServices.length ? `${downServices.length} service(s) stopped` : `${(s?.services ?? []).length} services running`}
+          </div>
+        </section>
+      </div>
+
+      {/* Recent activity */}
+      <div className="grid gap-5 lg:grid-cols-3">
+        <ActivityPanel title="Recent payments" to="/payments" extra={pendingCount > 0 ? `${pendingCount} waiting` : "All reviewed"}
+          empty="No payments yet.">
+          {recentPayments.map((p) => (
+            <li key={p.id} className="flex items-center gap-3 px-4 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-medium">{p.telegramName || p.username || p.telegramId}</div>
+                <div className="truncate text-[11px] text-muted-foreground">{p.planName ?? "—"} · {timeAgo(p.createdAt)}</div>
+              </div>
+              <div className="text-right">
+                <div className="mono text-xs font-semibold">{formatMoney(p.amountCents)}</div>
+                <PayStatus status={p.status} />
+              </div>
+            </li>
+          ))}
+        </ActivityPanel>
+        <ActivityPanel title="New accounts" to="/accounts" extra={`${userStats.newSignups} today`} empty="No accounts yet.">
+          {recentAccounts.map((a) => (
+            <li key={a.id}>
+              <Link to="/accounts/$id" params={{ id: a.id }} className="flex items-center gap-3 px-4 py-2 hover:bg-accent/40">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/15 text-[11px] font-semibold text-primary">
+                  {String(a.username ?? "?").slice(0, 1).toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-xs font-medium">{a.username}</div>
+                  <div className="truncate text-[11px] uppercase text-muted-foreground">{a.protocol}</div>
+                </div>
+                <span className="text-[11px] text-muted-foreground">{timeAgo(a.createdAt!)}</span>
+              </Link>
+            </li>
+          ))}
+        </ActivityPanel>
+        <ActivityPanel title="Recent incidents" to="/alerts" extra={`${(alertFeed ?? []).filter((a) => !a.acknowledged).length} open`} empty="No incidents.">
+          {recentIncidents.map((a) => (
+            <li key={a.id} className="flex items-start gap-2.5 px-4 py-2">
+              <span className={cn("mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full",
+                a.level === "critical" ? "bg-destructive" : a.level === "warn" ? "bg-warning" : "bg-primary")} />
+              <div className="min-w-0 flex-1">
+                <div className={cn("line-clamp-2 text-xs", a.acknowledged && "text-muted-foreground")}>{a.message}</div>
+                <div className="mono text-[10px] text-muted-foreground">{a.source} · {timeAgo(a.ts)}</div>
+              </div>
+            </li>
+          ))}
+        </ActivityPanel>
+      </div>
+
+      {/* Retention */}
+      <div className="grid gap-5 lg:grid-cols-2">
+        <ActivityPanel title="Expiring this week" to="/accounts" extra={`${expiringList.length}`} empty="Nothing expiring soon.">
+          {expiringList.map(({ a, left }) => (
+            <li key={a.id}>
+              <Link to="/accounts/$id" params={{ id: a.id }} className="flex items-center gap-3 px-4 py-2 hover:bg-accent/40">
+                <CalendarClock className="h-3.5 w-3.5 shrink-0 text-warning" />
+                <span className="min-w-0 flex-1 truncate text-xs font-medium">{a.username}</span>
+                <span className={cn("mono text-[11px]", left < DAY ? "text-destructive" : "text-warning")}>
+                  {left < DAY ? `${Math.max(1, Math.round(left / 3_600_000))}h` : `${Math.round(left / DAY)}d`} left
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ActivityPanel>
+        <ActivityPanel title="Near data limit" to="/accounts" extra={`${nearQuota.length}`} empty="No one is near their limit.">
+          {nearQuota.map(({ a, pct }) => (
+            <li key={a.id}>
+              <Link to="/accounts/$id" params={{ id: a.id }} className="block px-4 py-2 hover:bg-accent/40">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-medium">{a.username}</span>
+                  <span className="mono text-[11px] text-muted-foreground">{formatBytes(a.usedBytes)} / {a.quotaGb} GB</span>
+                </div>
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                  <div className={cn("h-full rounded-full", pct >= 95 ? "bg-destructive" : pct >= 85 ? "bg-warning" : "bg-primary")}
+                    style={{ width: `${pct}%` }} />
+                </div>
+              </Link>
+            </li>
+          ))}
+        </ActivityPanel>
+      </div>
+
+      {/* Live sessions */}
+      <section className="panel p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="card-title">Busiest sessions</h2>
+          <Link to="/connections" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+            View all <ArrowUpRight className="h-3 w-3" />
+          </Link>
+        </div>
+        {groupedLive.length === 0 ? (
+          <div className="py-6 text-center text-sm text-muted-foreground">No one is connected right now.</div>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {groupedLive.slice(0, 8).map((c) => <SessionCard key={c.id} c={c} />)}
+          </div>
+        )}
+      </section>
+    </PageBody>
+  );
+}
+
+function timeAgo(iso: string) {
+  const d = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (!Number.isFinite(d)) return "";
+  if (d < 60) return "just now";
+  if (d < 3600) return `${Math.floor(d / 60)}m ago`;
+  if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
+  return `${Math.floor(d / 86400)}d ago`;
+}
+
+function PayStatus({ status }: { status: string }) {
+  const tone = status === "approved" ? "text-success" : status === "pending" || status === "on_hold" ? "text-warning" : "text-destructive";
+  return <span className={cn("text-[10px] capitalize", tone)}>{status.replace("_", " ")}</span>;
+}
+
+function ActivityPanel({ title, to, extra, empty, children }: {
+  title: string; to: string; extra?: string; empty: string; children: ReactNode;
+}) {
+  const items = Array.isArray(children) ? children : [children];
+  return (
+    <section className="panel flex flex-col overflow-hidden">
+      <div className="flex items-center gap-2 px-4 py-3">
+        <h2 className="card-title whitespace-nowrap">{title}</h2>
+        {extra && <span className="mono truncate text-[11px] text-muted-foreground">{extra}</span>}
+        <Link to={to} className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-muted-foreground hover:text-foreground">
+          View all <ArrowUpRight className="h-3 w-3" />
+        </Link>
+      </div>
+      {items.length === 0 ? (
+        <div className="px-4 pb-6 pt-2 text-center text-xs text-muted-foreground">{empty}</div>
+      ) : (
+        <ul className="divide-y divide-border border-t border-border">{children}</ul>
+      )}
+    </section>
+  );
+}
+
+function Kpi({ icon: Icon, label, value, sub, to, tone = "primary" }: {
+  icon: typeof Users; label: string; value: ReactNode; sub: string; to?: string;
+  tone?: "primary" | "success" | "warning";
+}) {
+  const body = (
+    <div className={cn("stat-tile-tinted relative h-full overflow-hidden p-4 transition-transform hover:-translate-y-0.5", `tone-${tone}`, to && "card-interactive")}><div className="pointer-events-none absolute -right-8 -top-8 h-24 w-24 rounded-full bg-primary/10 blur-2xl" />
+      <div className="flex items-center justify-between">
+        <span className="stat-label">{label}</span>
+        <Icon className="h-4 w-4 text-muted-foreground" />
+      </div>
+      <div className="mono mt-2 text-2xl font-semibold tracking-tight">{value}</div>
+      <div className="mt-1 truncate text-[11px] text-muted-foreground">{sub}</div>
+    </div>
+  );
+  return to ? <Link to={to} className="block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{body}</Link> : body;
+}
+
+function HealthRow({ icon: Icon, label, value, tone }: {
+  icon: typeof Users; label: string; value: number; tone: "success" | "warning" | "destructive" | "muted";
+}) {
+  const color = { success: "text-success", warning: "text-warning", destructive: "text-destructive", muted: "text-muted-foreground" }[tone];
+  return (
+    <li>
+      <Link to="/accounts" className="group flex items-center gap-3 rounded-lg border border-transparent px-2 py-2 transition-colors hover:border-border hover:bg-accent/40">
+        <span className={cn("icon-chip", color)}><Icon className="h-3.5 w-3.5" /></span>
+        <span className="flex-1 text-sm text-muted-foreground group-hover:text-foreground">{label}</span>
+        <span className={cn("mono text-base font-semibold tabular-nums", value > 0 ? "text-foreground" : "text-muted-foreground/60")}>{value}</span>
+      </Link>
+    </li>
+  );
+}
+
+function fmtMb(mb: number) {
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+}
+
+function fmtUptime(sec: number) {
+  if (!sec || sec < 60) return "just started";
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+function Vital({ icon: Icon, label, pct, sev, detail }: { icon: typeof Users; label: string; pct: number; sev: Severity; detail?: string }) {
+  const bar = sev === "critical" ? "bg-destructive" : sev === "warning" ? "bg-warning" : "gradient-primary";
+  const tone = sev === "critical" ? "text-destructive" : sev === "warning" ? "text-warning" : "text-primary";
+  return (
+    <div className="mb-2.5 rounded-lg border border-border/60 bg-background/30 p-3">
+      <div className="mb-2 flex items-center gap-2.5 text-xs">
+        <span className={cn("icon-chip", tone)}><Icon className="h-3.5 w-3.5" /></span>
+        <span className="text-sm text-muted-foreground">{label}</span>
+        {detail ? <span className="mono truncate text-[11px] text-muted-foreground">{detail}</span> : null}
+        <span className="mono ml-auto text-base font-semibold tabular-nums">{pct.toFixed(0)}<span className="text-xs text-muted-foreground">%</span></span>
+      </div>
+      <div className="meter">
+        <div className={cn("h-full rounded-full transition-all duration-700", bar)} style={{ width: `${Math.min(100, pct)}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A single live session, boxed. Icon badge + user (with country flag),
+ * protocol / IP count, and a hairline-split down/up throughput footer. The
+ * pulse dot appears ONLY while bytes are actually moving, so an idle-but-open
+ * tunnel never masquerades as active traffic.
+ */
+function SessionCard({
+  c,
+}: {
+  c: {
+    username: string;
+    protocol: string;
+    rx: number;
+    tx: number;
+    ips: number;
+    upBps: number;
+    downBps: number;
+    country?: string;
+  };
+}) {
+  const liveNow = c.upBps + c.downBps > 0;
+  return (
+    <div className="stat-tile group flex flex-col gap-3 p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="relative shrink-0">
+            {liveNow && (
+              <span className="absolute -right-0.5 -top-0.5 z-10 h-2 w-2 rounded-full border-2 border-card bg-success text-success dot-pulse" />
+            )}
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-border/70 bg-background/40 text-primary">
+              <Users className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[13px] font-medium text-foreground">
+              {c.country && <span className="shrink-0">{flagFor(c.country)}</span>}
+              <span className="truncate" title={c.username}>
+                {c.username}
+              </span>
+            </div>
+            <div className="mono mt-0.5 text-[11px] text-muted-foreground">
+              {c.protocol} · {c.ips} IP{c.ips > 1 ? "s" : ""}
+            </div>
+          </div>
+        </div>
+        <span className="mono shrink-0 text-[10px] tabular-nums text-muted-foreground/70">
+          {formatBytes(c.tx + c.rx)}
+        </span>
+      </div>
+      <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3">
+        <span className="mono inline-flex items-center gap-1 text-[12px] font-semibold tabular-nums text-primary">
+          <ArrowDown className="h-3 w-3" /> {fmtBpsShort(c.downBps)}
+        </span>
+        <span className="mono inline-flex items-center gap-1 text-[12px] font-semibold tabular-nums text-success">
+          <ArrowUp className="h-3 w-3" /> {fmtBpsShort(c.upBps)}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function TrafficTooltip({ active, payload, label, unit }: any) {
+  if (!active || !payload?.length) return null;
+  const rx = payload.find((p: any) => p.dataKey === "rx")?.value ?? 0;
+  const tx = payload.find((p: any) => p.dataKey === "tx")?.value ?? 0;
+  return (
+    <div className="rounded-lg border border-border bg-popover/95 p-3 text-xs backdrop-blur">
+      <div className="mono mb-2 text-[10px] font-medium text-muted-foreground">{label}</div>
+      <div className="space-y-1.5">
+        <div className="flex items-center gap-2">
+          <span className="h-2 w-2 rounded-full bg-primary" />
+          <span className="font-medium text-muted-foreground">Download</span>
+          <span className="mono ml-auto font-semibold tabular-nums text-foreground">
+            {tx} {unit}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="h-2 w-2 rounded-full bg-success" />
+          <span className="font-medium text-muted-foreground">Upload</span>
+          <span className="mono ml-auto font-semibold tabular-nums text-foreground">
+            {rx} {unit}
+          </span>
+        </div>
+        <div className="flex items-center gap-2 border-t border-border/60 pt-1.5">
+          <span className="font-semibold text-muted-foreground">Total</span>
+          <span className="mono ml-auto font-semibold tabular-nums text-primary">
+            {(rx + tx).toFixed(2)} {unit}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,19 @@
+[Unit]
+Description=Autoscript Telegram Bot
+After=network-online.target autoscript-agent.service autoscript-web.service
+# The bot reads every account/usage figure through the panel (PANEL_URL),
+# which is the single source of truth, so the web service must be up too.
+Wants=network-online.target autoscript-web.service
+Requires=autoscript-agent.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/autoscript/agent.env
+WorkingDirectory=/opt/autoscript/backend/agent
+ExecStart=/opt/autoscript/backend/.venv/bin/python /opt/autoscript/backend/agent/bot.py
+Restart=on-failure
+RestartSec=5
+User=root
+
+[Install]
+WantedBy=multi-user.target

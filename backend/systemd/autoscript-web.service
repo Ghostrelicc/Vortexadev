@@ -1,0 +1,37 @@
+[Unit]
+Description=Autoscript Web (TanStack Start panel server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/autoscript/agent.env
+Environment=HOST=127.0.0.1
+Environment=NODE_ENV=production
+WorkingDirectory=/opt/autoscript
+ExecStart=/bin/sh -c 'PORT=${WEB_INTERNAL_PORT} exec /usr/bin/node /opt/autoscript/backend/web-server.mjs'
+# Restart=on-failure + RestartSec=3 also cover an OOM kill from MemoryMax
+# below, so the SSR server self-heals instead of staying down.
+Restart=on-failure
+RestartSec=3
+# Containment: SSR rendering of the public /sub/ page is CPU-heavy, and the
+# agent proxies to this process. Cap it so a render storm cannot pin both
+# vCPUs and make SSH unreachable. Observed RSS is well under 200MB.
+CPUQuota=150%
+MemoryMax=512M
+MemoryHigh=384M
+User=root
+NoNewPrivileges=false
+ProtectSystem=full
+# ProtectSystem=full mounts /etc read-only. The panel's durable fleet state
+# (per-user usage ledger, node pins, hourly buckets) lives in
+# /etc/autoscript/panel-state.json — without this the writes fail with EROFS,
+# the store silently falls back to memory, and every restart wipes usage.
+ReadWritePaths=/etc/autoscript /var/lib/autoscript
+StateDirectory=autoscript
+ProtectHome=true
+PrivateTmp=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

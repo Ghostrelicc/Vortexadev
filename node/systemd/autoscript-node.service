@@ -1,0 +1,70 @@
+[Unit]
+Description=GRVPN node agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/default/autoscript-node
+WorkingDirectory=/opt/autoscript-node
+ExecStart=/opt/autoscript-node/venv/bin/python -m agent --mode=node --port=${AGENT_PORT}
+Restart=always
+RestartSec=3
+# Telemetry must never outrank the data plane. The agent polls ss / xray api /
+# systemctl every few seconds; on a small node that competed with sshd and the
+# SSH-over-WebSocket bridge and showed up as slow SSH-through-proxy speeds.
+Nice=10
+CPUWeight=20
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+NoNewPrivileges=true
+ProtectSystem=strict
+# useradd/usermod/chpasswd need writable /etc (passwd, shadow, group) and real
+# home directories. With ProtectHome=true + a read-only /etc the agent silently
+# failed to create SSH accounts ("user grvpn-<x> does not exist in /etc/passwd").
+ProtectHome=false
+ReadWritePaths=/opt/autoscript-node /etc/autoscript /var/log/autoscript /etc
+ReadWritePaths=-/home
+ReadWritePaths=-/root
+# Service configs the agent rewrites when users/configs are pushed.
+# "-" makes the path optional so the unit still starts if a service is absent.
+ReadWritePaths=-/usr/local/etc/xray
+ReadWritePaths=-/etc/zivpn
+ReadWritePaths=-/etc/wireguard
+ReadWritePaths=-/etc/amnezia
+ReadWritePaths=-/etc/ssh
+ReadWritePaths=-/etc/nginx
+ReadWritePaths=-/usr/local/bin
+# Xray's official installer drops geoip/geosite data here; without it a
+# per-node Xray upgrade fails with "Read-only file system".
+ReadWritePaths=-/usr/local/share
+ReadWritePaths=-/usr/local/lib
+# The tunnel-only login shell wrapper (/usr/local/sbin/grvpn-motd) is written
+# here; without this the sandbox failed with "Read-only file system" and SSH
+# accounts got no working shell.
+ReadWritePaths=-/usr/local/sbin
+
+ReadWritePaths=-/etc/systemd/system
+ReadWritePaths=-/var/lib/autoscript
+ReadWritePaths=-/run
+ReadWritePaths=-/var/log/xray
+ReadWritePaths=-/var/lib/autoscript-node
+# nginx -t / reload writes its error log and cache dirs; without these the
+# sandbox makes every config test fail with "Read-only file system".
+ReadWritePaths=-/var/log/nginx
+ReadWritePaths=-/var/lib/nginx
+ReadWritePaths=-/var/cache/nginx
+ReadWritePaths=-/var/www
+ReadWritePaths=-/var/log/stunnel4
+# iptables / tc need raw network admin rights for per-user limits.
+# CAP_NET_BIND_SERVICE is required because `nginx -t` (and nginx reload) binds
+# privileged ports; without it the config test fails with
+# "bind() to 0.0.0.0:80 failed (13: Permission denied)".
+# CAP_SYS_PTRACE lets the root agent inspect sshd-session processes owned by
+# tunnel users when /proc is mounted with hidepid. Without it `ss -p` omits the
+# owning PID and both remote-node SSH presence and byte accounting stay empty.
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_PTRACE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_PTRACE CAP_SYS_ADMIN CAP_CHOWN CAP_KILL CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
+
+[Install]
+WantedBy=multi-user.target

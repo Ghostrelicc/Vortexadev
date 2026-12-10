@@ -1,0 +1,99 @@
+# Production stack: Postgres + Redis + web + worker.
+#
+# Postgres and Redis are REQUIRED here, not optional (PROMPT.md §7). The web
+# service answers 503 on /api/v2/* rather than silently degrading to
+# in-memory state, so a misconfigured stack fails loudly instead of quietly
+# losing usage counters on every restart.
+#
+# Node agents are NOT part of this compose file: they install onto remote
+# VPSes with ./node/install.sh and reach the panel over HTTPS.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-panel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-panel}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-panel}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [panel]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [panel]
+
+  # SCALING WARNING: `web` is NOT safe to run with replicas > 1 yet unless
+  # ROLE=web is set (it is, below). ROLE=web disables node-agent WebSocket
+  # ownership and the cron scheduler in that process; only the worker holds
+  # those. Do not change ROLE here to `all` and then scale web — every replica
+  # would open its own WS to every node agent and double-count deltas.
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      ROLE: web
+      NODE_ENV: production
+      PORT: 3000
+      PANEL_DB: postgres
+      PANEL_PG_URL: postgres://${POSTGRES_USER:-panel}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-panel}
+      PANEL_REDIS_URL: redis://redis:6379
+      PANEL_QUEUE: "1"
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      NODE_SHARED_SECRET: ${NODE_SHARED_SECRET:?set NODE_SHARED_SECRET}
+      # Trusted server-to-server hop (worker/web -> /api/public/node-rpc).
+      # Must be identical in web and worker or remote node pushes 401.
+      BOT_INTERNAL_TOKEN: ${BOT_INTERNAL_TOKEN:?set BOT_INTERNAL_TOKEN (openssl rand -hex 32)}
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    networks: [panel]
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      ROLE: worker
+      NODE_ENV: production
+      PANEL_DB: postgres
+      PANEL_PG_URL: postgres://${POSTGRES_USER:-panel}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-panel}
+      PANEL_REDIS_URL: redis://redis:6379
+      PANEL_QUEUE: "1"
+      PANEL_SCHEDULER: "1"
+      PANEL_QUEUE_CONCURRENCY: ${PANEL_QUEUE_CONCURRENCY:-8}
+      JWT_SECRET: ${JWT_SECRET}
+      NODE_SHARED_SECRET: ${NODE_SHARED_SECRET}
+      BOT_INTERNAL_TOKEN: ${BOT_INTERNAL_TOKEN}
+    networks: [panel]
+
+volumes:
+  pgdata:
+  redisdata:
+
+networks:
+  panel:
+    driver: bridge

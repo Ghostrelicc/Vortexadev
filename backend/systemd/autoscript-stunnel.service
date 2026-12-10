@@ -1,0 +1,14 @@
+[Unit]
+Description=GRVPN stunnel (SSH over pure TLS)
+After=network-online.target ssh.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/grvpn-stunnel-start
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

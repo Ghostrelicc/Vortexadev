@@ -1,0 +1,525 @@
+// Node Analytics — earnings + statistics per node.
+// Attribution is deterministic via nodeForKey() until the Phase-2 master
+// fan-out ships true per-node revenue. Only real money counts (excludes
+// gift/points). When a purchase is a "merged" split (real+gift), we still
+// only credit the real portion via invoice.amountCents which is the cash
+// component the invoice was raised for.
+
+import { createFileRoute } from "@tanstack/react-router";
+import { useMemo, useState, useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
+import * as XLSX from "xlsx";
+import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Coins, TrendingUp, Users, HardDrive, FileSpreadsheet, Activity } from "lucide-react";
+import { NicUsageSection } from "@/components/nic-usage-section";
+import { useNodeUserTotals, nodeTotalBytes } from "@/lib/node-user-usage-store";
+import { api, type Invoice, type Account } from "@/lib/api";
+import { useNodes, listNodes, flagFor, countryName, type NodeRow } from "@/lib/nodes-store";
+import { getScope, onScopesChanged } from "@/lib/account-node-scope-store";
+import { earningsAssignment } from "@/lib/node-earnings";
+import { regionForNode, listRegions } from "@/lib/regions-store";
+import { CardHeaderRow } from "@/components/patterns/card-header";
+import { EmptyState } from "@/components/patterns/empty-state";
+import { PageBody, PageHeader, GRID_3 } from "@/components/patterns/page";
+import { StatCard } from "@/components/patterns/stat-card";
+
+export const Route = createFileRoute("/_authed/node-analytics")({
+  head: () => ({
+    meta: [
+{ title: "Node earnings — ReignovaX VPN" },
+{ name: "description", content: "Per-node revenue attribution, active users, and bandwidth statistics with monthly/yearly/all-time drilldowns." },
+{ property: "og:title", content: "Node earnings — ReignovaX VPN" },
+{ property: "og:description", content: "Per-node revenue attribution, active users, and bandwidth statistics with monthly/yearly/all-time drilldowns." },
+{ property: "og:type", content: "website" },
+{ name: "twitter:card", content: "summary" }
+],
+  }),
+  component: NodeAnalyticsPage,
+});
+
+type Period = "month" | "year" | "all";
+type StatSpan = "day" | "week" | "month" | "year" | "all";
+type SortBy = "earnings" | "bandwidth" | "plans";
+
+// Only cash-in-hand payment channels count. Wallet-derived methods
+// (topup/prepaid) can be funded by gifted balances or points, so the
+// invoice.method value alone can't distinguish real vs gifted spend —
+// exclude the wallet-derived methods here to guarantee earnings only
+// reflect money that actually landed in a real payment channel.
+const REAL_METHODS = new Set(["bank", "crypto_usdt", "stripe"]);
+function isRealInvoice(inv: Invoice): boolean {
+  return REAL_METHODS.has(String(inv.method));
+}
+
+function monthKey(iso: string): string { return iso.slice(0, 7); }
+function yearKey(iso: string): string { return iso.slice(0, 4); }
+
+function fmtUsd(cents: number): string {
+  return `$${(cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+function fmtBytes(n: number): string {
+  if (!n) return "0 B";
+  const u = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0; let v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(v < 10 ? 2 : 1)} ${u[i]}`;
+}
+
+function spanCutoff(span: StatSpan): number {
+  const now = Date.now();
+  const d = 86400_000;
+  switch (span) {
+    case "day":   return now - d;
+    case "week":  return now - 7 * d;
+    case "month": return now - 30 * d;
+    case "year":  return now - 365 * d;
+    default:      return 0;
+  }
+}
+
+function NodeAnalyticsPage() {
+  const invoicesQ = useQuery({ queryKey: ["invoices"],  queryFn: () => api.invoices.list(), placeholderData: (prev) => prev });
+  const accountsQ = useQuery({ queryKey: ["accounts"],  queryFn: () => api.accounts.list(), placeholderData: (prev) => prev });
+  const nodes = useNodes();
+  const [scopeRevision, setScopeRevision] = useState(0);
+  useEffect(() => onScopesChanged(() => setScopeRevision((v) => v + 1)), []);
+  const regions = useMemo(() => listRegions(), []);
+
+  return (
+    <PageBody>
+      <PageHeader
+        title="Node earnings"
+        description="Revenue and traffic per node. Only real payments count toward earnings."
+      />
+
+
+      <Tabs defaultValue="earnings" className="space-y-4">
+        <TabsList className="h-auto flex-wrap">
+          <TabsTrigger value="earnings"><Coins className="mr-1.5 h-3.5 w-3.5" /> Earnings</TabsTrigger>
+          <TabsTrigger value="shared"><Users className="mr-1.5 h-3.5 w-3.5" /> Shared-node customers</TabsTrigger>
+          <TabsTrigger value="stats"><TrendingUp className="mr-1.5 h-3.5 w-3.5" /> Statistics</TabsTrigger>
+          <TabsTrigger value="nic"><Activity className="mr-1.5 h-3.5 w-3.5" /> NIC usage</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="earnings">
+          <EarningsTab key={`earnings-${scopeRevision}`} invoices={invoicesQ.data ?? []} accounts={accountsQ.data ?? []} nodes={nodes} loading={invoicesQ.isLoading} />
+        </TabsContent>
+
+        <TabsContent value="shared"><SharedCustomersTab key={`shared-${scopeRevision}`} accounts={accountsQ.data ?? []} invoices={invoicesQ.data ?? []} nodes={nodes} /></TabsContent>
+
+        <TabsContent value="stats">
+          <StatsTab key={`stats-${scopeRevision}`}
+            accounts={accountsQ.data ?? []}
+            invoices={invoicesQ.data ?? []}
+            nodes={nodes}
+            regionCount={regions.length}
+            loading={accountsQ.isLoading}
+          />
+        </TabsContent>
+
+        <TabsContent value="nic">
+          <NicUsageSection nodes={nodes} />
+        </TabsContent>
+      </Tabs>
+    </PageBody>
+  );
+}
+
+// ---------- Earnings ---------------------------------------------------------
+
+// Money is credited to the node the customer is actually assigned to (account
+// node scope, master for unscoped accounts) — never to a hash-picked node.
+function buildNodeResolver(accounts: Account[], nodes: NodeRow[]) {
+  return (key: string): string | null => {
+    const matches = accounts.filter((a) => [a.id, a.telegramId, a.username, a.accountUuid, a.uuid].some((value) => value && String(value) === String(key)));
+    if (!matches.length) return null;
+    const scopes = matches.map((a) => earningsAssignment(getScope(a.id), nodes));
+    if (scopes.some((scope) => scope.kind !== "node")) return null;
+    const ids = new Set(scopes.flatMap((scope) => scope.nodeIds));
+    return ids.size === 1 ? [...ids][0] : null;
+  };
+}
+
+function SharedCustomersTab({ accounts, invoices, nodes }: { accounts: Account[]; invoices: Invoice[]; nodes: NodeRow[] }) {
+  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const rows = useMemo(() => {
+    const grouped = new Map<string, { username: string; nodeIds: Set<string>; accountIds: Set<string>; cents: number }>();
+    for (const account of accounts) {
+      const scope = earningsAssignment(getScope(account.id), nodes);
+      const key = account.telegramId || account.accountUuid || account.username || account.id;
+      const row = grouped.get(key) ?? { username: account.username, nodeIds: new Set<string>(), accountIds: new Set<string>(), cents: 0 };
+      row.accountIds.add(account.id);
+      for (const id of scope.nodeIds) row.nodeIds.add(id);
+      grouped.set(key, row);
+    }
+    const shared = [...grouped.values()].filter((row) => row.nodeIds.size > 1);
+    for (const invoice of invoices) {
+      if (!isRealInvoice(invoice) || monthKey(invoice.issuedAt) !== month) continue;
+      const matches = shared.filter((row) => accounts.some((account) => row.accountIds.has(account.id) && (invoice.telegramId ? account.telegramId === invoice.telegramId : invoice.username && account.username === invoice.username)));
+      if (matches.length === 1) matches[0].cents += invoice.amountCents;
+    }
+    return shared.sort((a, b) => b.cents - a.cents);
+  }, [accounts, invoices, nodes, month]);
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border pb-4"><div><h2 className="font-display text-lg">Shared-node customers</h2><Badge variant="outline" className="mt-2">{rows.length} customers</Badge></div><div className="space-y-1"><label className="text-xs text-muted-foreground" htmlFor="shared-month">Month</label><Input id="shared-month" type="month" value={month} onChange={(e) => setMonth(e.target.value)} /></div></div>
+    <Card className="overflow-hidden p-0"><CardHeaderRow title="Customer earnings" meta={<span className="font-display text-success">{fmtUsd(rows.reduce((sum, row) => sum + row.cents, 0))}</span>} />
+      <div className="divide-y divide-border">{rows.map((row) => <div key={[...row.accountIds].join("|")} className="flex flex-wrap items-center justify-between gap-4 px-4 py-4"><div className="min-w-0"><div className="text-sm font-medium">{row.username}</div><div className="mt-1 flex flex-wrap gap-1">{[...row.nodeIds].map((id) => <Badge key={id} variant="outline">{nodes.find((node) => node.id === id)?.tag || id}</Badge>)}</div></div><span className="font-display text-lg text-success">{fmtUsd(row.cents)}</span></div>)}</div>
+      {!rows.length && <EmptyState inset title="No shared-node customers" />}
+    </Card>
+  </div>;
+}
+
+function EarningsTab({ invoices, accounts, nodes, loading }: { invoices: Invoice[]; accounts: Account[]; nodes: NodeRow[]; loading: boolean }) {
+  const [period, setPeriod] = useState<Period>("month");
+  const [month, setMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
+  const [year, setYear]   = useState<string>(() => new Date().toISOString().slice(0, 4));
+  const [planFilter, setPlanFilter] = useState<string>("");
+
+  const availableMonths = useMemo(() => {
+    const s = new Set<string>();
+    invoices.forEach((i) => s.add(monthKey(i.issuedAt)));
+    return Array.from(s).sort().reverse();
+  }, [invoices]);
+  const availableYears = useMemo(() => {
+    const s = new Set<string>();
+    invoices.forEach((i) => s.add(yearKey(i.issuedAt)));
+    return Array.from(s).sort().reverse();
+  }, [invoices]);
+  const availablePlans = useMemo(() => {
+    const s = new Set<string>();
+    invoices.forEach((i) => { if (i.planName) s.add(i.planName); });
+    return Array.from(s).sort();
+  }, [invoices]);
+
+  const filtered = useMemo(() => invoices.filter((i) => {
+    if (!isRealInvoice(i)) return false;
+    if (planFilter && i.planName !== planFilter) return false;
+    if (period === "month" && monthKey(i.issuedAt) !== month) return false;
+    if (period === "year"  && yearKey(i.issuedAt)  !== year)  return false;
+    return true;
+  }), [invoices, planFilter, period, month, year]);
+
+  const resolveNode = useMemo(() => buildNodeResolver(accounts, nodes), [accounts, nodes]);
+
+  const perNode = useMemo(() => {
+    const map = new Map<string, { node: NodeRow; totalCents: number; sold: number; plans: Map<string, number> }>();
+    nodes.forEach((n) => map.set(n.id, { node: n, totalCents: 0, sold: 0, plans: new Map() }));
+    for (const inv of filtered) {
+      const nodeId = resolveNode(inv.telegramId || inv.username || inv.id);
+      if (!nodeId) continue;
+      const row = map.get(nodeId);
+      if (!row) continue;
+      row.totalCents += inv.amountCents;
+      row.sold += 1;
+      row.plans.set(inv.planName, (row.plans.get(inv.planName) ?? 0) + inv.amountCents);
+    }
+    return Array.from(map.values()).sort((a, b) => b.totalCents - a.totalCents);
+  }, [filtered, nodes, resolveNode]);
+
+  const totals = useMemo(() => ({
+    real: perNode.reduce((a, r) => a + r.totalCents, 0),
+    sold: perNode.reduce((a, r) => a + r.sold, 0),
+  }), [perNode]);
+
+
+  function exportXlsx() {
+    const wb = XLSX.utils.book_new();
+    const rows = perNode.map((r, i) => {
+      const reg = regionForNode(r.node.id);
+      return {
+        Rank: i + 1,
+        Node: r.node.id,
+        Country: `${flagFor(r.node.country)} ${countryName(r.node.country)}`,
+        Region: reg?.name ?? "—",
+        "Total earnings ($)": (r.totalCents / 100).toFixed(2),
+        "Plans sold": r.sold,
+        "Top plan": Array.from(r.plans.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "—",
+      };
+    });
+    const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Status: "No earnings for the selected window." }]);
+    ws["!autofilter"] = { ref: ws["!ref"] || "A1:A1" };
+    ws["!cols"] = Object.keys(rows[0] ?? { Status: "" }).map((k) => ({ wch: Math.max(14, k.length + 2) }));
+    XLSX.utils.book_append_sheet(wb, ws, "Node earnings");
+    const label = period === "all" ? "all-time" : period === "year" ? year : month;
+    XLSX.writeFile(wb, `grvpn-node-earnings-${label}.xlsx`, { compression: true });
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card className="p-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[140px]">
+            <label className="text-[10px] font-medium text-muted-foreground">Period</label>
+            <Select value={period} onValueChange={(v) => setPeriod(v as Period)}>
+              <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="month">Monthly</SelectItem>
+                <SelectItem value="year">Yearly</SelectItem>
+                <SelectItem value="all">All-time</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {period === "month" && (
+            <div className="min-w-[160px]">
+              <label className="text-[10px] font-medium text-muted-foreground">Month</label>
+              <Input type="month" value={month} onChange={(e) => setMonth(e.target.value)} className="mt-1" list="node-earnings-months" />
+              <datalist id="node-earnings-months">{availableMonths.map((m) => <option key={m} value={m} />)}</datalist>
+            </div>
+          )}
+          {period === "year" && (
+            <div className="min-w-[120px]">
+              <label className="text-[10px] font-medium text-muted-foreground">Year</label>
+              <Select value={year} onValueChange={setYear}>
+                <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {(availableYears.length ? availableYears : [year]).map((y) => <SelectItem key={y} value={y}>{y}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+          <div className="min-w-[180px]">
+            <label className="text-[10px] font-medium text-muted-foreground">Plan filter</label>
+            <Select value={planFilter || "__all__"} onValueChange={(v) => setPlanFilter(v === "__all__" ? "" : v)}>
+              <SelectTrigger className="mt-1"><SelectValue placeholder="All plans" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">All plans</SelectItem>
+                {availablePlans.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="ml-auto">
+            <Button size="sm" variant="secondary" onClick={exportXlsx} disabled={perNode.every((r) => r.totalCents === 0)}>
+              <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5" /> Export XLSX
+            </Button>
+          </div>
+        </div>
+      </Card>
+
+      <div className={GRID_3}>
+        <StatCard label="Total real revenue" value={fmtUsd(totals.real)} icon={Coins} tone="success" />
+        <StatCard label="Plans sold"         value={String(totals.sold)} icon={Users} tone="primary" />
+        <StatCard label="Real invoices"      value={String(filtered.length)} icon={TrendingUp} tone="info" />
+      </div>
+
+      <Card className="p-0 overflow-hidden">
+        <CardHeaderRow title="Top nodes by earnings" />
+        <div className="divide-y divide-border/50">
+          {loading && <div className="p-6 text-sm text-muted-foreground">Loading invoices…</div>}
+          {!loading && perNode.length === 0 && <EmptyState inset title="No nodes registered" />}
+          {perNode.map((r, i) => {
+            const reg = regionForNode(r.node.id);
+            const topPlan = Array.from(r.plans.entries()).sort((a, b) => b[1] - a[1])[0];
+            return (
+              <div key={r.node.id} className="flex flex-wrap items-center gap-4 px-4 py-3">
+                <div className="w-8 text-center font-display text-sm text-muted-foreground">#{i + 1}</div>
+                <div className="flex items-center gap-2">
+                  <span className="text-lg">{flagFor(r.node.country)}</span>
+                  <div>
+                    <div className="mono text-[11px] text-foreground">{r.node.id}</div>
+                    <div className="text-xs text-foreground/60">{countryName(r.node.country)}{reg ? ` · ${reg.name}` : ""}</div>
+                  </div>
+                </div>
+                <Badge variant="outline" className="mono text-xs">{r.sold} sold</Badge>
+                {topPlan && <span className="text-xs text-foreground/70">Top plan: <b className="text-foreground">{topPlan[0]}</b></span>}
+                <div className="ml-auto flex flex-wrap items-center gap-2">
+                  <span className="min-w-[100px] text-right font-display text-lg text-success">{fmtUsd(r.totalCents)}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+
+// Revenue split planner removed — per-combo/per-node revenue attribution
+// is now configured on the plan itself (Plans → Pricing matrix).
+
+
+
+// ---------- Statistics -------------------------------------------------------
+
+function StatsTab({ accounts, invoices, nodes, regionCount, loading }: { accounts: Account[]; invoices: Invoice[]; nodes: NodeRow[]; regionCount: number; loading: boolean }) {
+  const [span, setSpan] = useState<StatSpan>("month");
+  const [sortBy, setSortBy] = useState<SortBy>("earnings");
+  const [planFilter, setPlanFilter] = useState<string>("");
+  // Statistics is VPN-only: per-user proxy accounting (Xray + SSH + ZIVPN).
+  // Physical NIC traffic and plan quotas live in the NIC usage tab.
+  const userTotals = useNodeUserTotals();
+
+
+
+  const availablePlans = useMemo(() => {
+    const s = new Set<string>();
+    invoices.forEach((i) => { if (i.planName) s.add(i.planName); });
+    return Array.from(s).sort();
+  }, [invoices]);
+
+  const cutoff = spanCutoff(span);
+  const resolveNode = useMemo(() => buildNodeResolver(accounts, nodes), [accounts, nodes]);
+
+  const perNode = useMemo(() => {
+    const map = new Map<string, { node: NodeRow; active: number; users: number; bytes: number; sold: number; earningsCents: number }>();
+    nodes.forEach((n) => map.set(n.id, { node: n, active: 0, users: 0, bytes: 0, sold: 0, earningsCents: 0 }));
+    for (const a of accounts) {
+      const nodeId = resolveNode(a.telegramId || a.username || a.id);
+      if (!nodeId) continue;
+      const row = map.get(nodeId);
+      if (!row) continue;
+      row.users += 1;
+      if (a.status === "active" || a.online > 0) row.active += 1;
+    }
+    // VPN payload only (per-user proxy ledger). Physical NIC wire traffic and
+    // plan quotas are shown in the NIC usage tab, never here.
+    map.forEach((row, id) => {
+      // ONE source: the alias-folded per-user ledger for this node. The old
+      // Math.max() against the derived hourly-bucket roll-up reported the
+      // larger of two views of the same bytes, so this table could disagree
+      // with the node page and the dashboard for identical traffic.
+      row.bytes = nodeTotalBytes(userTotals, id, accounts);
+    });
+
+
+    for (const inv of invoices) {
+      if (!isRealInvoice(inv)) continue;
+      if (planFilter && inv.planName !== planFilter) continue;
+      if (cutoff && new Date(inv.issuedAt).getTime() < cutoff) continue;
+      const nodeId = resolveNode(inv.telegramId || inv.username || inv.id);
+      if (!nodeId) continue;
+      const row = map.get(nodeId);
+      if (!row) continue;
+      row.sold += 1;
+      row.earningsCents += inv.amountCents;
+    }
+    const arr = Array.from(map.values());
+    arr.sort((a, b) => {
+      if (sortBy === "bandwidth") return b.bytes - a.bytes;
+      if (sortBy === "plans")     return b.sold  - a.sold;
+      return b.earningsCents - a.earningsCents;
+    });
+    return arr;
+  }, [accounts, invoices, nodes, cutoff, sortBy, planFilter, userTotals, resolveNode]);
+
+  const fleetBytes = perNode.reduce((s, r) => s + r.bytes, 0);
+  const fleetUsers = perNode.reduce((s, r) => s + r.users, 0);
+  const fleetActive = perNode.reduce((s, r) => s + r.active, 0);
+
+
+
+  return (
+    <div className="space-y-4">
+      <Card className="p-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-[140px]">
+            <label className="text-[10px] font-medium text-muted-foreground">Time span</label>
+            <Select value={span} onValueChange={(v) => setSpan(v as StatSpan)}>
+              <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="day">Last 24h</SelectItem>
+                <SelectItem value="week">Last 7d</SelectItem>
+                <SelectItem value="month">Last 30d</SelectItem>
+                <SelectItem value="year">Last 365d</SelectItem>
+                <SelectItem value="all">All-time</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-[160px]">
+            <label className="text-[10px] font-medium text-muted-foreground">Sort by</label>
+            <Select value={sortBy} onValueChange={(v) => setSortBy(v as SortBy)}>
+              <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="earnings">Earnings (top → bottom)</SelectItem>
+                <SelectItem value="bandwidth">Bandwidth used</SelectItem>
+                <SelectItem value="plans">Plans sold</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-[180px]">
+            <label className="text-[10px] font-medium text-muted-foreground">Plan filter</label>
+            <Select value={planFilter || "__all__"} onValueChange={(v) => setPlanFilter(v === "__all__" ? "" : v)}>
+              <SelectTrigger className="mt-1"><SelectValue placeholder="All plans" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">All plans</SelectItem>
+                {availablePlans.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="ml-auto text-xs text-muted-foreground">
+            {nodes.length} node{nodes.length === 1 ? "" : "s"} · {regionCount} region{regionCount === 1 ? "" : "s"}
+          </div>
+        </div>
+      </Card>
+
+      <div className={GRID_3}>
+        <StatCard label="Fleet VPN traffic" value={fmtBytes(fleetBytes)} icon={HardDrive} tone="info" />
+        <StatCard label="Users" value={String(fleetUsers)} icon={Users} tone="primary" />
+        <StatCard label="Active now" value={String(fleetActive)} icon={TrendingUp} tone="success" />
+      </div>
+
+      <Card className="p-0 overflow-hidden">
+        <div className="grid grid-cols-[minmax(170px,1.3fr)_minmax(110px,1fr)_78px_60px_minmax(110px,1fr)_minmax(96px,0.8fr)] items-center gap-4 border-b border-border/60 bg-muted/30 px-4 py-2 text-[11px] font-medium text-muted-foreground">
+          <span>Node</span>
+          <span>Region</span>
+          <span className="text-center">Active</span>
+          <span className="text-right">Users</span>
+          <span className="text-right">VPN used</span>
+          <span className="text-right">Earnings</span>
+        </div>
+        {loading && <div className="p-6 text-sm text-muted-foreground">Loading accounts…</div>}
+        <div className="divide-y divide-border/50">
+          {perNode.map((r) => {
+            const reg = regionForNode(r.node.id);
+            return (
+              <div key={r.node.id} className="grid grid-cols-[minmax(170px,1.3fr)_minmax(110px,1fr)_78px_60px_minmax(110px,1fr)_minmax(96px,0.8fr)] items-center gap-4 px-4 py-3">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="text-base leading-none">{flagFor(r.node.country)}</span>
+                  <div className="min-w-0">
+                    <div className="mono truncate text-[11px]">{r.node.id}</div>
+                    <div className="truncate text-xs text-muted-foreground">{countryName(r.node.country)}</div>
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  {reg
+                    ? <Badge variant="outline" className="mono max-w-full truncate text-xs">{reg.name}</Badge>
+                    : <span className="text-xs text-muted-foreground">—</span>}
+                </div>
+                <div className="flex justify-center">
+                  {/* variant="outline" clears the default primary fill — the
+                      emerald text was previously sitting on a purple pill. */}
+                  <Badge
+                    variant="outline"
+                    className={`mono tabular-nums ${r.active > 0
+                      ? "border-success/40 bg-success/10 text-success"
+                      : "border-border/60 bg-muted/40 text-muted-foreground"}`}
+                  >
+                    {r.active}
+                  </Badge>
+                </div>
+                <div className="mono text-right text-[11px] tabular-nums">{r.users}</div>
+                <div className="mono text-right text-[11px] tabular-nums" title="Attributed VPN traffic (proxy payload)">
+                  {fmtBytes(r.bytes)}
+                </div>
+                <div className="text-right font-display tabular-nums">{fmtUsd(r.earningsCents)}</div>
+              </div>
+            );
+          })}
+          {!loading && perNode.length === 0 && <EmptyState inset title="No nodes to display" />}
+        </div>
+      </Card>
+      <p className="text-xs text-muted-foreground">
+        VPN traffic only. Physical NIC traffic, plan caps and quota alerts live in the NIC usage tab.
+      </p>
+
+    </div>
+  );
+}
+
+
+

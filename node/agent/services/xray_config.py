@@ -1,0 +1,1380 @@
+"""Build the node's Xray config.
+
+The node terminates nothing itself: nginx owns every Cloudflare-supported
+port (TLS + plain) and reverse-proxies the transport paths to loopback Xray
+inbounds — exactly the same layout the panel host uses, so a client link
+works against a node without any change other than the address.
+
+Local inbound map (127.0.0.1):
+    10001 vmess-ws     10011 vmess-xh     10021 vmess-hu
+    10002 vless-ws     10012 vless-xh     10022 vless-hu
+    10003 trojan-ws    10013 trojan-xh    10023 trojan-hu
+    10085 api-in (stats)
+"""
+from __future__ import annotations
+
+import copy
+import json
+import pathlib
+import re
+
+
+CFG = pathlib.Path("/usr/local/etc/xray/config.json")
+
+PROTOS = ("vmess", "vless", "trojan")
+# transport suffix -> base port.
+#
+# xHTTP is NOT one inbound: Xray's `mode` is an inbound-level setting, so a
+# client asking for stream-one against a stream-up inbound simply fails to
+# connect. Every mode therefore gets its OWN inbound, port and path, and the
+# node always publishes all four so any client profile works out of the box.
+KINDS = {
+    "ws": 10000,
+    "xh": 10010,      # xhttp · stream-up   (legacy tag/port kept stable)
+    "hu": 10020,
+    "tcp": 10030,
+    "gr": 10040,
+    "xh1": 10050,     # xhttp · stream-one
+    "xhp": 10060,     # xhttp · packet-up
+    "xha": 10070,     # xhttp · auto
+    "rtcp": 10080,    # VLESS REALITY TCP (public front clients)
+    "rxh": 10090,     # VLESS REALITY xHTTP stream-one (public front clients)
+}
+PROTO_INDEX = {"vmess": 1, "vless": 2, "trojan": 3}
+
+# xHTTP kind <-> Xray mode.
+XHTTP_KIND_MODES = {
+    "xh": "stream-up",
+    "xh1": "stream-one",
+    "xhp": "packet-up",
+    "xha": "auto",
+}
+XHTTP_KINDS = tuple(XHTTP_KIND_MODES)
+
+# Panel transport names -> local inbound suffixes. A single grant can expand to
+# several inbounds (xhttp -> all four modes).
+ALIASES: dict[str, tuple[str, ...]] = {
+    "ws": ("ws",),
+    "xhttp": XHTTP_KINDS, "xh": XHTTP_KINDS,
+    "httpupgrade": ("hu",), "hu": ("hu",),
+    "tcp": ("tcp",), "raw": ("tcp",),
+    "grpc": ("gr",), "gr": ("gr",),
+    "reality-tcp": ("rtcp",), "rtcp": ("rtcp",),
+    "reality-xhttp": ("rxh",), "rxh": ("rxh",),
+}
+
+
+
+# TLS 1.2 suites limited to 256-bit AEAD (Go always uses its own TLS 1.3 set).
+TLS12_256_SUITES = (
+    "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:"
+    "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"
+)
+
+def local_port(proto: str, kind: str) -> int:
+    return KINDS[kind] + PROTO_INDEX[proto]
+
+
+# Website-looking front paths. These are the SAME strings nginx proxies and the
+# panel puts in client configs — Xray itself listens on them, so there is no
+# rewrite layer left that could drift (nginx rewrites used to turn /stream into
+# /vless and any mismatch silently broke the handshake).
+FRONT_PATHS: dict[str, dict[str, str]] = {
+    "ws":  {"vmess": "/assets",    "vless": "/stream",   "trojan": "/media"},
+    "xh":  {"vmess": "/upload",    "vless": "/download", "trojan": "/content"},
+    "xh1": {"vmess": "/video",     "vless": "/playback", "trojan": "/manifest"},
+    "xhp": {"vmess": "/telemetry", "vless": "/metrics",  "trojan": "/collect"},
+    "xha": {"vmess": "/edge",      "vless": "/gateway",  "trojan": "/relay"},
+    "hu":  {"vmess": "/live",      "vless": "/events",   "trojan": "/channel"},
+    "gr":  {"vmess": "cdn",        "vless": "rpc",       "trojan": "static"},
+}
+
+
+def path_for(proto: str, kind: str) -> str:
+    hit = FRONT_PATHS.get(kind, {}).get(proto)
+    if hit:
+        return hit
+    if kind == "gr":
+        return f"{proto}-gr"          # gRPC serviceName, no leading slash
+    return f"/{proto}" if kind == "ws" else f"/{proto}-{kind}"
+
+
+
+# ── Public raw-TCP / gRPC fronts ────────────────────────────────────────────
+# Raw TCP carries no HTTP framing and no path, so nginx CANNOT reverse-proxy
+# it. Xray therefore owns the two canonical public ports itself and hands
+# everything that is not one of its own handshakes to nginx on loopback:
+#
+#   client :443 ──▶ Xray front-tls (VLESS raw TCP + TLS)
+#                     ├─ ALPN h2      ──▶ nginx 127.0.0.1:8082 (h2c: gRPC)
+#                     └─ anything else ─▶ Xray trojan-tcp (loopback)
+#                                            └─ not trojan ─▶ nginx 127.0.0.1:8081
+#   client :80  ──▶ Xray front-plain (VLESS raw TCP, no TLS) ─ same chain
+#
+# VMess has no fallback support in Xray (its handshake is undetectable before
+# decryption), so raw-TCP VMess gets its own dedicated public ports.
+#
+# These values mirror src/lib/transport-ports.ts. render-config.sh removes the
+# claimed ports from nginx's listener list and writes
+# /etc/default/autoscript-node-front with a 0 for every port another vhost on
+# the box (the panel, on a local node) already owns.
+DEFAULT_FRONT_TLS_PORTS = (443, 2053, 2083, 2096, 8443)
+# Plain :80 is never a raw-TCP front; nginx keeps it.
+DEFAULT_FRONT_PLAIN_PORTS = (8080, 8880, 2052, 2082, 2095)
+DEFAULT_VMESS_TCP_TLS_PORT = 2087
+DEFAULT_VMESS_TCP_PLAIN_PORT = 2086
+NGINX_FALLBACK_HTTP = 8081
+NGINX_FALLBACK_H2C = 8082
+# REALITY owns public 443 then falls through two loopback-only hops.
+REALITY_XHTTP_LOOPBACK_PORT = 18445
+FRONT_TLS_LOOPBACK_PORT = 18443
+TRUSTED_PROXY_HEADER = "X-GRVPN-Proxy"
+NGINX_VHOST = pathlib.Path("/etc/nginx/conf.d/grvpn-node.conf")
+HTTP_KINDS = ("ws", "hu", "gr", "xh", "xh1", "xhp", "xha")
+
+
+def nginx_fallback_proxy() -> bool:
+    try:
+        text = NGINX_VHOST.read_text(encoding="utf-8")
+    except Exception:
+        return False
+    return (f"127.0.0.1:{NGINX_FALLBACK_HTTP} proxy_protocol" in text
+            and f"127.0.0.1:{NGINX_FALLBACK_H2C} proxy_protocol" in text)
+
+
+def _accept_proxy(stream: dict) -> dict:
+    stream.setdefault("sockopt", {})["acceptProxyProtocol"] = True
+    return stream
+
+
+DEFAULT_FULLCHAIN = "/etc/autoscript/tls/fullchain.pem"
+DEFAULT_CERTKEY = "/etc/autoscript/tls/privkey.pem"
+# Later file wins: the generated REALITY file comes first so values set by hand
+# in /etc/default/autoscript-node override it.
+ENV_FILES = ("/etc/default/autoscript-node-reality", "/etc/default/autoscript-node", "/etc/default/autoscript-node-front")
+
+
+def _env_values() -> dict:
+    """KEY=VALUE pairs from the installer env files (later file wins)."""
+    vals: dict[str, str] = {}
+    for path in ENV_FILES:
+        try:
+            text = pathlib.Path(path).read_text()
+        except Exception:
+            continue
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.strip()
+            if key.startswith("export "):
+                key = key[len("export "):].strip()
+
+            val = val.strip().strip('"').strip("'")
+            if key:
+                vals[key] = val
+    return vals
+
+
+def front_ports(env: dict | None = None) -> dict:
+    """Public ports Xray may bind directly; omitted ports stay with nginx."""
+    env = _env_values() if env is None else env
+
+    def nums(key: str, legacy_key: str, defaults: tuple[int, ...]) -> list[int]:
+        # An explicitly empty plural value is meaningful: render-config.sh
+        # writes it when nginx (for example the co-located panel) owns every
+        # candidate port. Do not turn that empty ownership set back into the
+        # defaults or Xray will steal nginx's 443/2096/8443 listeners.
+        if key in env:
+            raw = str(env.get(key) or "").strip()
+            values = raw.replace(",", " ").split()
+        elif legacy_key in env:
+            raw = str(env.get(legacy_key) or "").strip()
+            values = raw.replace(",", " ").split()
+        else:
+            values = [str(v) for v in defaults]
+        out: list[int] = []
+        for item in values:
+            try:
+                val = int(item)
+            except ValueError:
+                continue
+            if val > 0 and val not in out:
+                out.append(val)
+        return out
+
+    def num(key: str, dflt: int) -> int:
+        raw = str(env.get(key, "")).strip()
+        try:
+            val = int(raw) if raw else dflt
+        except ValueError:
+            val = dflt
+        return val if val > 0 else 0
+
+    return {
+        "tls": nums("XRAY_FRONT_TLS_PORTS", "XRAY_FRONT_TLS_PORT", DEFAULT_FRONT_TLS_PORTS),
+        "plain": nums("XRAY_FRONT_PLAIN_PORTS", "XRAY_FRONT_PLAIN_PORT", DEFAULT_FRONT_PLAIN_PORTS),
+        "vmessTls": num("XRAY_VMESS_TCP_TLS_PORT", DEFAULT_VMESS_TCP_TLS_PORT),
+        "vmessPlain": num("XRAY_VMESS_TCP_PLAIN_PORT", DEFAULT_VMESS_TCP_PLAIN_PORT),
+    }
+
+
+def cert_paths(env: dict | None = None) -> tuple[str, str]:
+    """Certificate + key for the TLS fronts, or ("","") when none exists yet."""
+    env = _env_values() if env is None else env
+    fullchain = str(env.get("FULLCHAIN") or "").strip() or DEFAULT_FULLCHAIN
+    key = str(env.get("CERTKEY") or "").strip() or DEFAULT_CERTKEY
+    try:
+        if pathlib.Path(fullchain).is_file() and pathlib.Path(key).is_file():
+            return fullchain, key
+    except Exception:
+        pass
+    return "", ""
+
+
+FAST_SOCKOPT = {
+
+    "tcpNoDelay": True,
+    "tcpFastOpen": True,
+    "tcpcongestion": "bbr",
+    "tcpKeepAliveIdle": 30,
+    "tcpKeepAliveInterval": 15,
+}
+
+
+VALID_XHTTP_MODES = {"auto", "packet-up", "stream-up", "stream-one"}
+PREFERRED_XHTTP_MODES = ("stream-up", "stream-one", "packet-up", "auto")
+
+
+def _normalize_xhttp_mode(raw) -> str:
+    """Pick one upload-safe xHTTP mode for the node inbound.
+
+    Xray's xHTTP mode is an inbound setting, while the panel can send either a
+    string or a list from node/account forms. Keep a single valid value and
+    prefer stream-up because packet-up/auto can create many small upload POSTs
+    through nginx/CDN edges and is the common cause of speedtest upload falling
+    to a few Mbps while direct server upload is fast.
+    """
+    values: list[str] = []
+    if isinstance(raw, (list, tuple, set)):
+        values = [str(v).strip().lower() for v in raw]
+    else:
+        values = [v.strip().lower() for v in str(raw or "").split(",")]
+    allowed = {v for v in values if v in VALID_XHTTP_MODES}
+    if not allowed or allowed == {"auto"}:
+        return "stream-up"
+    for mode in PREFERRED_XHTTP_MODES:
+        if mode in allowed:
+            return mode
+    return "stream-up"
+
+
+def _stream(kind: str, path: str, mode: str = "stream-up") -> dict:
+    if kind == "ws":
+        return {
+            "network": "ws",
+            "wsSettings": {"path": path, "headers": {}},
+            "sockopt": dict(FAST_SOCKOPT),
+        }
+    if kind == "hu":
+        return {
+            "network": "httpupgrade",
+            "httpupgradeSettings": {"path": path},
+            "sockopt": dict(FAST_SOCKOPT),
+        }
+    if kind == "tcp":
+        # Raw TCP behind nginx stream / direct port — HTTP-camouflage header
+        # so a plain-port listener still looks like web traffic.
+        return {
+            "network": "tcp",
+            "tcpSettings": {"header": {"type": "none"}},
+            "sockopt": dict(FAST_SOCKOPT),
+        }
+    if kind == "gr":
+        return {
+            "network": "grpc",
+            "grpcSettings": {"serviceName": path, "multiMode": True},
+            "sockopt": dict(FAST_SOCKOPT),
+        }
+    # Every xHTTP inbound pins the exact mode its kind stands for, so all four
+    # modes are always connectable side by side.
+    return {
+        "network": "xhttp",
+        "xhttpSettings": {
+            "path": path,
+            "mode": XHTTP_KIND_MODES.get(kind) or _normalize_xhttp_mode(mode),
+        },
+        "sockopt": dict(FAST_SOCKOPT),
+    }
+
+
+def _inbound(proto: str, kind: str, clients: list[dict], sniff: bool = False, xhttp_mode: str = "stream-up") -> dict:
+    settings: dict = {"clients": clients}
+    if proto == "vmess":
+        settings["disableInsecureEncryption"] = False
+    elif proto == "vless":
+        settings["decryption"] = "none"
+    if kind == "tcp" and proto == "trojan":
+        # Last hop of the raw-TCP chain: anything that is not a trojan
+        # handshake goes to nginx, so WS / xHTTP / gRPC keep working on the
+        # same public port Xray fronts for raw TCP.
+        settings["fallbacks"] = [{"dest": NGINX_FALLBACK_HTTP, "xver": 1 if nginx_fallback_proxy() else 0}]
+
+    stream = _stream(kind, path_for(proto, kind), XHTTP_KIND_MODES.get(kind, xhttp_mode))
+    if kind in HTTP_KINDS:
+        stream.setdefault("sockopt", {})["trustedXForwardedFor"] = [TRUSTED_PROXY_HEADER]
+    if kind == "tcp" and proto == "trojan":
+        _accept_proxy(stream)
+    return {
+        "tag": f"{proto}-{kind}",
+        "listen": "127.0.0.1",
+        "port": local_port(proto, kind),
+        "protocol": proto,
+        "settings": settings,
+        "streamSettings": stream,
+        "sniffing": {"enabled": sniff, "destOverride": ["http", "tls", "quic"]},
+    }
+
+
+def _tcp_stream(tls: tuple[str, str] | None, alpn: list[str] | None = None) -> dict:
+    """Raw TCP stream settings — never a path, never HTTP framing."""
+    stream: dict = {
+        "network": "tcp",
+        "tcpSettings": {"header": {"type": "none"}},
+        "sockopt": dict(FAST_SOCKOPT),
+    }
+    if tls and tls[0] and tls[1]:
+        stream["security"] = "tls"
+        stream["tlsSettings"] = {
+            "alpn": alpn or ["h2", "http/1.1"],
+            "minVersion": "1.2",
+            "cipherSuites": TLS12_256_SUITES,
+            "certificates": [{"certificateFile": tls[0], "keyFile": tls[1]}],
+        }
+    return stream
+
+
+def reality_settings(env: dict | None = None) -> dict[str, dict] | None:
+    """Return both REALITY hop settings only when the complete pair is safe.
+
+    Keys are deliberately supplied by the installer environment, never baked
+    into source.  A malformed/missing value disables *both* hops so the normal
+    TLS listener remains the last-known safe public :443 configuration.
+    """
+    env = _env_values() if env is None else env
+    hops: dict[str, dict] = {}
+    for name, prefix in (("tcp", "REALITY_TCP"), ("xhttp", "REALITY_XHTTP")):
+        private = str(env.get(f"{prefix}_PRIVATE_KEY") or "").strip()
+        public = str(env.get(f"{prefix}_PUBLIC_KEY") or "").strip()
+        short_ids = [x.strip() for x in str(env.get(f"{prefix}_SHORT_IDS") or "").split(",") if re.fullmatch(r"[0-9a-fA-F]{2,16}", x.strip())]
+        names = [x.strip() for x in str(env.get(f"{prefix}_SERVER_NAMES") or "").split(",") if re.fullmatch(r"[A-Za-z0-9.-]+", x.strip())]
+        fingerprint = str(env.get(f"{prefix}_FINGERPRINT") or "chrome").strip()
+        # Xray REALITY keys are url-safe base64-like curve25519 strings.
+        if not (re.fullmatch(r"[-_A-Za-z0-9]{20,128}", private) and re.fullmatch(r"[-_A-Za-z0-9]{20,128}", public) and short_ids and names):
+            return None
+        spx = str(env.get(f"{prefix}_SPIDER_X") or "").strip()
+        try:
+            mtd = int(str(env.get(f"{prefix}_MAX_TIME_DIFF") or "0").strip() or 0)
+        except ValueError:
+            mtd = 0
+        hops[name] = {"privateKey": private, "publicKey": public, "shortIds": short_ids, "serverNames": names, "fingerprint": fingerprint,
+                      "spiderX": spx if spx.startswith("/") else "", "maxTimeDiff": max(0, min(mtd, 600000))}
+    dest = str(env.get("REALITY_DEST") or "").strip().lower()
+    try:
+        xver = int(str(env.get("REALITY_XVER") or "0").strip() or 0)
+    except ValueError:
+        xver = 0
+    # A custom camouflage dest is NOT wired into the :443 chain. Every hop must
+    # end at the local TLS front (127.0.0.1:18443), otherwise TCP-TLS, WS/xHTTP
+    # TLS and gRPC clients on :443 were forwarded to the external site and
+    # silently broke whenever REALITY was enabled with a dest set. Same for
+    # xver: the loopback TLS front does not speak PROXY protocol.
+    del dest, xver
+    # Per-port camouflage destinations. Their SNI names are accepted by both
+    # hops. Only with REALITY_FORWARD=1 does the :443 destination replace the
+    # local TLS front as the end of the chain (plain TLS on 443 then stops).
+    forward_dest = ""
+    for entry in str(env.get("REALITY_DESTS") or "").split(","):
+        parts = entry.strip().split("|")
+        if len(parts) != 3:
+            continue
+        port, target, names = parts
+        if not re.fullmatch(r"[a-z0-9.-]+:\d{1,5}", target):
+            continue
+        for n in names.split(";"):
+            n = n.strip()
+            if re.fullmatch(r"[A-Za-z0-9.-]+", n):
+                for hop in hops.values():
+                    if n not in hop["serverNames"]:
+                        hop["serverNames"].append(n)
+        if port == "443" and target.rsplit(":", 1)[-1] != "80" and not forward_dest:
+            forward_dest = target
+            selected_names = [n.strip() for n in names.split(";") if re.fullmatch(r"[A-Za-z0-9.-]+", n.strip())]
+    if str(env.get("REALITY_FORWARD") or "").strip() == "1" and forward_dest:
+        hops["xhttp"]["forwardDest"] = forward_dest
+        for hop in hops.values():
+            hop["serverNames"] = selected_names + [n for n in hop["serverNames"] if n not in selected_names]
+    return hops
+
+
+def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
+    """Public inbounds, with an all-or-nothing REALITY chain on port 443."""
+    ports, cert, reality = front_ports(), cert_paths(), reality_settings()
+    sniffing = {"enabled": sniff, "destOverride": ["http", "tls", "quic"]}
+    trojan_dest, out = local_port("trojan", "tcp"), []
+
+    nginx_xver = 1 if nginx_fallback_proxy() else 0
+
+    def vless_front(tag: str, port: int, tls: bool, listen: str = "0.0.0.0") -> dict:
+        fallbacks = ([{"alpn": "h2", "dest": NGINX_FALLBACK_H2C, "xver": nginx_xver}] if tls else []) + [{"dest": trojan_dest, "xver": 1}]
+        clients = copy.deepcopy(buckets[("vless", "tcp")])
+        # XTLS Vision needs TLS (or REALITY); on a plaintext front it is invalid.
+        if not tls:
+            for client in clients: client["flow"] = ""
+        stream = _tcp_stream(cert if tls else None)
+        if listen == "127.0.0.1":
+            _accept_proxy(stream)
+        return {"tag": tag, "listen": listen, "port": port, "protocol": "vless", "settings": {"clients": clients, "decryption": "none", "fallbacks": fallbacks}, "streamSettings": stream, "sniffing": sniffing}
+
+    def reality_front(tag: str, port: int, kind: str, hop: dict, dest: int) -> dict:
+        target = hop.get("forwardDest") if kind == "rxh" and hop.get("forwardDest") else f"127.0.0.1:{dest}"
+        stream = {"network": "xhttp" if kind == "rxh" else "tcp", "security": "reality", "realitySettings": {"show": False, "dest": target, "xver": 1 if str(target).startswith("127.0.0.1:") else 0, "serverNames": hop["serverNames"], "privateKey": hop["privateKey"], "shortIds": hop["shortIds"]}, "sockopt": dict(FAST_SOCKOPT)}
+        if kind == "rxh":
+            _accept_proxy(stream)
+        if hop.get("maxTimeDiff"): stream["realitySettings"]["maxTimeDiff"] = int(hop["maxTimeDiff"])
+        if kind == "rxh": stream["xhttpSettings"] = {"mode": "stream-one", "path": path_for("vless", "xh1")}
+        else: stream["tcpSettings"] = {"header": {"type": "none"}}
+        clients = copy.deepcopy(buckets[("vless", kind)])
+        if kind == "rtcp":
+            # Honour the admin-selected flow; REALITY-TCP falls back to Vision.
+            for client in clients:
+                client["flow"] = client.get("flow") if client.get("flow") in ("xtls-rprx-vision", "xtls-rprx-vision-udp443") else "xtls-rprx-vision"
+        else:
+            for client in clients: client.pop("flow", None)
+        return {"tag": tag, "listen": "127.0.0.1" if kind == "rxh" else "0.0.0.0", "port": port, "protocol": "vless", "settings": {"clients": clients, "decryption": "none"}, "streamSettings": stream, "sniffing": sniffing}
+
+    if cert[0]:
+        for port in ports["tls"]:
+            # Only :443 is moved behind REALITY, and only when BOTH hop envs validate.
+            if port == 443 and reality:
+                if reality["tcp"]["privateKey"] == reality["xhttp"]["privateKey"]:
+                    # Shared fleet credentials authenticate at the first TLS hop.
+                    # Dispatch decrypted HTTP to XHTTP rather than asking a second
+                    # REALITY hop to authenticate the identical ClientHello.
+                    tcp = reality_front("reality-tcp", 443, "rtcp", reality["tcp"], FRONT_TLS_LOOPBACK_PORT)
+                    tcp["settings"]["fallbacks"] = [{"dest": REALITY_XHTTP_LOOPBACK_PORT, "xver": 1}]
+                    xh = reality_front("reality-xhttp", REALITY_XHTTP_LOOPBACK_PORT, "rxh", reality["xhttp"], FRONT_TLS_LOOPBACK_PORT)
+                    xh["streamSettings"]["security"] = "none"
+                    xh["streamSettings"].pop("realitySettings", None)
+                    if reality["xhttp"].get("forwardDest"):
+                        tcp["streamSettings"]["realitySettings"]["dest"] = reality["xhttp"]["forwardDest"]
+                        tcp["streamSettings"]["realitySettings"]["xver"] = 0
+                    out += [tcp, xh, vless_front("front-tls-443", FRONT_TLS_LOOPBACK_PORT, True, "127.0.0.1")]
+                else:
+                    out += [reality_front("reality-tcp", 443, "rtcp", reality["tcp"], REALITY_XHTTP_LOOPBACK_PORT), reality_front("reality-xhttp", REALITY_XHTTP_LOOPBACK_PORT, "rxh", reality["xhttp"], FRONT_TLS_LOOPBACK_PORT), vless_front("front-tls-443", FRONT_TLS_LOOPBACK_PORT, True, "127.0.0.1")]
+            else: out.append(vless_front(f"front-tls-{port}", port, True))
+    for port in ports["plain"]: out.append(vless_front(f"front-plain-{port}", port, False))
+    if ports["vmessTls"] and cert[0]: out.append({"tag":"vmess-tcp-tls","listen":"0.0.0.0","port":ports["vmessTls"],"protocol":"vmess","settings":{"clients":buckets[("vmess","tcp")],"disableInsecureEncryption":False},"streamSettings":_tcp_stream(cert,["http/1.1"]),"sniffing":sniffing})
+    if ports["vmessPlain"]: out.append({"tag":"vmess-tcp-plain","listen":"0.0.0.0","port":ports["vmessPlain"],"protocol":"vmess","settings":{"clients":buckets[("vmess","tcp")],"disableInsecureEncryption":False},"streamSettings":_tcp_stream(None),"sniffing":sniffing})
+    return out
+
+
+
+def _client(user: dict, proto: str) -> dict | None:
+    # Xray uses `email` as the stats/accounting identity. Usernames are display
+    # labels and may legitimately collide across protocol accounts, so expose
+    # the panel's stable account UUID to Xray instead.
+    email = str(user.get("accountId") or user.get("username") or "").strip()
+    if not email:
+        return None
+    if proto == "trojan":
+        pw = str(user.get("password") or user.get("uuid") or "").strip()
+        return {"password": pw, "email": email} if pw else None
+    uuid = str(user.get("uuid") or "").strip()
+    if not uuid:
+        return None
+    entry: dict = {"id": uuid, "email": email}
+    if proto == "vmess":
+        entry["alterId"] = 0
+    else:
+        # Baseline: no flow. build() re-stamps the admin-selected VLESS flow on
+        # the raw-TCP / REALITY-TCP buckets, where XTLS Vision is legal.
+        entry["flow"] = ""
+    return entry
+
+
+# VLESS flow values Xray accepts. Anything else is coerced to "" so a bad
+# payload can never make the whole config invalid.
+VALID_FLOWS = ("xtls-rprx-vision", "xtls-rprx-vision-udp443")
+
+
+def _wanted_flow(user: dict, proto: str) -> str:
+    if proto != "vless":
+        return ""
+    v = str(user.get("flow") or "").strip().lower()
+    return v if v in VALID_FLOWS else ""
+
+
+def _user_level(user: dict) -> int:
+    """Keep data-plane users on the fast default level unless a future native
+    Xray policy needs a separate level. IP limits and tc speed limits are
+    enforced outside Xray; moving those users to level 1 only applied extra
+    one-way idle timers inside Xray and made uploads oscillate under load.
+    """
+    return 0
+
+
+def _identity(user: dict) -> str:
+    """The value Xray sees as the client email for this account.
+
+    _client() emits `accountId` (falling back to username), and Xray matches
+    routing `user` entries against that email — so every routing rule that
+    targets an account MUST use this, never the display username.
+    """
+    u = user or {}
+    return str(u.get("accountId") or u.get("username") or "").strip()
+
+
+def _apply_fast_sockopt(entry: dict) -> dict:
+    """Return an outbound with upload-safe sockopt defaults merged in.
+
+    Admin-supplied custom outbounds may carry legacy tcpMptcp or no sockopt at
+    all; normalize them here without clobbering their protocol-specific fields.
+    """
+    out = dict(entry)
+    stream = dict(out.get("streamSettings") or {})
+    sockopt = {**FAST_SOCKOPT, **(stream.get("sockopt") or {})}
+    sockopt.pop("tcpMptcp", None)
+    sockopt["tcpcongestion"] = "bbr"
+    stream["sockopt"] = sockopt
+    out["streamSettings"] = stream
+    return out
+
+
+def _freedom_outbound(tag: str) -> dict:
+    return _apply_fast_sockopt({
+        "tag": tag,
+        "protocol": "freedom",
+        "settings": {"domainStrategy": "UseIPv4"},
+    })
+
+
+def _reserved_from_client_id(client_id: str) -> list[int]:
+    """Cloudflare's 3 `reserved` bytes are the base64 device id decoded.
+
+    wgcf writes the device/client id, not the reserved triplet, so a profile
+    that looked complete still produced a tunnel Cloudflare silently dropped —
+    "WARP assigned but no internet". Decoding it here fixes that.
+    """
+    try:
+        import base64
+        raw = base64.b64decode(str(client_id).strip() + "==", validate=False)
+        return [int(b) for b in raw[:3]] if len(raw) >= 3 else []
+    except Exception:
+        return []
+
+
+def _parse_wg_profile(text: str) -> dict:
+    """Parse a wg-quick / wgcf profile into the fields Xray's wireguard
+    outbound needs. Returns empty strings when a key is absent."""
+    out = {"private_key": "", "address": [], "peer_public_key": "",
+           "endpoint": "", "allowed_ips": [], "mtu": 0, "reserved": []}
+    for raw in (text or "").splitlines():
+        line = raw.strip().lstrip("#").strip()
+        if not line or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        key = key.strip().lower().replace("_", "")
+        val = val.strip()
+        if key == "privatekey":
+            out["private_key"] = val
+        elif key == "publickey":
+            out["peer_public_key"] = val
+        elif key == "endpoint":
+            out["endpoint"] = val
+        elif key == "mtu":
+            try:
+                out["mtu"] = int(val)
+            except ValueError:
+                pass
+        elif key == "address":
+            out["address"] = [a.strip() for a in val.split(",") if a.strip()]
+        elif key == "allowedips":
+            out["allowed_ips"] = [a.strip() for a in val.split(",") if a.strip()]
+        elif key == "reserved":
+            try:
+                out["reserved"] = [int(b) for b in re.split(r"[,\s\[\]]+", val) if b][:3]
+            except ValueError:
+                pass
+        elif key in ("clientid", "deviceid") and not out["reserved"]:
+            out["reserved"] = _reserved_from_client_id(val)
+    return out
+
+
+
+def _wireguard_outbound(tag: str, cfg: dict) -> dict | None:
+    """Build a WireGuard (Cloudflare WARP) outbound from a stored profile.
+
+    The panel provisions WARP with wgcf and stores the wg-quick profile plus
+    the three `reserved` bytes on the outbound. Earlier node builds assumed
+    WARP was a local SOCKS proxy on 127.0.0.1:40000 — nothing listens there on
+    a node, so every user assigned to WARP lost internet access entirely.
+
+    The panel may also send the fields directly (privateKey / publicKey /
+    endpoint / address / reserved) instead of a wg-quick blob; both shapes are
+    accepted so a node without `/etc/wireguard/*.conf` still gets a working
+    outbound from the pushed bundle.
+    """
+    prof = cfg.get("wg_profile") or cfg.get("profile") or ""
+    if not str(prof).strip():
+        for path in (
+            "/etc/wireguard/wgcf-profile.conf",
+            "/etc/wireguard/warp.conf",
+            "/etc/wireguard/wg0.conf",
+        ):
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    prof = fh.read()
+                    break
+            except Exception:
+                pass
+    wg = _parse_wg_profile(str(prof))
+    # Explicit panel fields override / fill in whatever the blob lacked.
+    direct_addr = cfg.get("address") or cfg.get("addresses")
+    if isinstance(direct_addr, str):
+        direct_addr = [a.strip() for a in direct_addr.split(",") if a.strip()]
+    for key, src in (("private_key", cfg.get("privateKey") or cfg.get("secretKey")),
+                     ("peer_public_key", cfg.get("publicKey") or cfg.get("peerPublicKey")),
+                     ("endpoint", cfg.get("endpoint"))):
+        if str(src or "").strip():
+            wg[key] = str(src).strip()
+    if direct_addr:
+        wg["address"] = list(direct_addr)
+    # A wgcf profile that omits Endpoint is still a valid WARP identity: the
+    # peer is always Cloudflare's anycast address. Refusing it here is what
+    # made "WARP installed" nodes silently egress direct.
+    if wg["private_key"] and wg["peer_public_key"] and not wg["endpoint"]:
+        wg["endpoint"] = "engage.cloudflareclient.com:2408"
+    if not (wg["private_key"] and wg["peer_public_key"] and wg["endpoint"]):
+        return None
+    reserved = (cfg.get("reserved")
+                or wg.get("reserved")
+                or _reserved_from_client_id(str(cfg.get("clientId") or cfg.get("client_id") or ""))
+                or [])
+
+    settings: dict = {
+        "secretKey": wg["private_key"],
+        "address": wg["address"] or ["172.16.0.2/32"],
+        "peers": [{
+            "publicKey": wg["peer_public_key"],
+            "endpoint": wg["endpoint"],
+            "allowedIPs": wg["allowed_ips"] or ["0.0.0.0/0", "::/0"],
+            "keepAlive": 25,
+        }],
+        "mtu": wg["mtu"] or 1280,
+        # ForceIP means Xray must resolve the destination itself before it can
+        # send the packet into the tunnel. That only works when the config has
+        # a `dns` section — without one, resolution inside the tunnel fails and
+        # the user sees "connected but no internet". build() guarantees a DNS
+        # block whenever a wireguard outbound is present.
+        "domainStrategy": "ForceIP",
+    }
+    if reserved:
+        # Cloudflare silently drops WARP packets without these bytes.
+        settings["reserved"] = [int(b) for b in reserved][:3]
+    return {"tag": tag, "protocol": "wireguard", "settings": settings}
+
+
+
+def _outbounds(policy: dict) -> list[dict]:
+    outs = [
+        {
+            "tag": "direct",
+            "protocol": "freedom",
+            "settings": {"domainStrategy": "UseIPv4"},
+            "streamSettings": {"sockopt": dict(FAST_SOCKOPT)},
+        },
+        {"tag": "blocked", "protocol": "blackhole", "settings": {}},
+    ]
+    for ob in policy.get("outbounds") or []:
+        oid = str(ob.get("id") or "").strip()
+        if not oid:
+            continue
+        kind = str(ob.get("kind") or "direct")
+        cfg = ob.get("config") or {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        tag = "ob-%s" % oid
+        if isinstance(cfg, dict) and cfg.get("protocol"):
+            entry = dict(cfg)
+            entry["tag"] = tag
+            outs.append(_apply_fast_sockopt(entry))
+        elif kind in ("warp", "warp_cf"):
+            wg = _wireguard_outbound(tag, cfg)
+            if wg is not None:
+                outs.append(wg)
+            elif cfg.get("socksPort") or cfg.get("port"):
+                # Some deployments front WARP with a local SOCKS proxy instead.
+                outs.append({
+                    "tag": tag,
+                    "protocol": "socks",
+                    "settings": {"servers": [{"address": "127.0.0.1",
+                                              "port": int(cfg.get("socksPort") or cfg.get("port"))}]},
+                })
+            else:
+                # Never silently turn an assigned WARP user into Direct egress.
+                # A missing profile is a provisioning error, not permission to
+                # leak the user's traffic through the node IP. Keep this tag
+                # blocked until the node receives a usable WARP profile.
+                print("[warn] xray: WARP outbound %s has no usable WireGuard "
+                      "profile on this node; blocking assigned traffic" % tag,
+                      flush=True)
+                outs.append({"tag": tag, "protocol": "blackhole", "settings": {}})
+
+        else:
+            outs.append({
+                "tag": tag,
+                "protocol": "freedom",
+                "settings": {"domainStrategy": "UseIPv4"},
+                "streamSettings": {"sockopt": dict(FAST_SOCKOPT)},
+            })
+    return outs
+
+
+def _speed_capped(u: dict) -> bool:
+    try:
+        return int(u.get("speedUpKbps") or 0) > 0 or int(u.get("speedDnKbps") or 0) > 0
+    except Exception:
+        return False
+
+
+def _user_rule_index(rules: list[dict]) -> int:
+    """Index of the first per-user/protocol OUTBOUND rule.
+
+    Everything before it is API + blocking policy, which must keep winning.
+    Our per-user marked rules go here so they override the plain outbound
+    assignment but never override a block.
+    """
+    for i, r in enumerate(rules):
+        if r.get("outboundTag") in (None, "blocked", "api"):
+            continue
+        return i
+    return len(rules)
+
+
+def _apply_speed_marks(users: list[dict], outs: list[dict], routing: dict, policy: dict) -> None:
+    """Give every speed-capped account its own SO_MARK-stamped outbound.
+
+    This is what makes the panel's Mbps limit actually bite. Shaping used to
+    be matched on the client's IP address, which fails whenever the client
+    arrives through a CDN/proxy hop, from IPv6, or simply before their first
+    packet has been logged — that is why a 10 Mbps account speed-tested at
+    line rate. The mark travels with the socket Xray opens on the user's
+    behalf, so `tc` can classify it with no knowledge of the client address.
+
+    Preserve the same account, protocol, and default outbound precedence
+    used by the ordinary routing rules.
+    """
+    try:
+        from . import marks
+    except Exception:
+        return
+    by_tag = {str(o.get("tag") or ""): o for o in outs}
+    rules = routing.get("rules") or []
+    insert_at = _user_rule_index(rules)
+    new_rules: list[dict] = []
+    defaults = policy.get("policy") or {}
+
+    for u in users or []:
+        name = str(u.get("username") or "").strip()
+        identity = _identity(u)
+        if not identity or not _speed_capped(u):
+            continue
+        mark = marks.mark_for(identity, marks.PLANE_XRAY)
+        if not mark:
+            continue
+        proto = str(u.get("protocol") or "").lower()
+        oid = str(u.get("outboundId") or (defaults.get("byProtocol") or {}).get(proto)
+                  or defaults.get("default") or "").strip()
+        src = by_tag.get("ob-%s" % oid) if oid else None
+        if src is None:
+            src = by_tag.get("direct")
+        if not isinstance(src, dict):
+            print("[warn] speed cap: no outbound for Xray user %s (outboundId=%s)"
+                  % (name, oid or "direct"), flush=True)
+            continue
+
+        # Xray's WireGuard outbound has no streamSettings/sockopt schema.
+        # Adding the TCP SO_MARK block below makes Xray reject the entire
+        # generated config, which leaves a WARP-assigned account disconnected
+        # whenever it also has a speed limit.  Keep the valid WARP outbound
+        # selected; tc cannot classify that encrypted UDP socket by this Xray
+        # TCP-mark mechanism, but working private egress is non-negotiable.
+        if src.get("protocol") in ("wireguard", "blackhole"):
+            new_rules.append({"type": "field", "user": [identity],
+                              "outboundTag": str(src.get("tag") or "direct")})
+            continue
+
+        tag = "mk-%d" % mark
+        if tag not in by_tag:
+            entry = copy.deepcopy(src)
+            entry["tag"] = tag
+            stream = dict(entry.get("streamSettings") or {})
+            sockopt = dict(stream.get("sockopt") or FAST_SOCKOPT)
+            sockopt["mark"] = int(mark)
+            stream["sockopt"] = sockopt
+            entry["streamSettings"] = stream
+            outs.append(entry)
+            by_tag[tag] = entry
+        # Xray matches routing `user` against the CLIENT EMAIL, and _client()
+        # sets that email to the account UUID (`identity`), not the display
+        # username. Emitting the username here meant the rule matched nothing:
+        # every capped user kept using the unmarked outbound, no packet ever
+        # carried SO_MARK, and `tc` had nothing to classify — which is exactly
+        # why a 5 Mbps account speed-tested at line rate in both directions.
+        new_rules.append({"type": "field", "user": [identity], "outboundTag": tag})
+
+    if new_rules:
+        routing["rules"] = rules[:insert_at] + new_rules + rules[insert_at:]
+
+
+
+def _ports_csv(values) -> str:
+    out = []
+    for v in values or []:
+        v = str(v).strip()
+        if v:
+            out.append(v.replace("-", "-"))
+    return ",".join(out)
+
+
+def _routing(users: list[dict], policy: dict) -> dict:
+    rules: list[dict] = [{"type": "field", "inboundTag": ["api-in"], "outboundTag": "api"}]
+    # Tags that actually exist in this config. Routing a user to a tag that was
+    # never built (outbound deleted panel-side, or not yet pushed to this node)
+    # black-holes their traffic, so unknown tags fall back to `direct`.
+    known = {"ob-%s" % str(o.get("id") or "").strip()
+             for o in (policy.get("outbounds") or []) if str(o.get("id") or "").strip()}
+
+    def ob_tag(oid) -> str:
+        tag = "ob-%s" % str(oid)
+        return tag if tag in known else "direct"
+
+    # 1. Blocked ports (per node override or global) — TCP and UDP.
+    tcp = _ports_csv((policy.get("ports") or {}).get("tcp"))
+    udp = _ports_csv((policy.get("ports") or {}).get("udp"))
+    if tcp:
+        rules.append({"type": "field", "network": "tcp", "port": tcp, "outboundTag": "blocked"})
+    if udp:
+        rules.append({"type": "field", "network": "udp", "port": udp, "outboundTag": "blocked"})
+
+    # 2. Blocked domains (global blocklist).
+    domains = [str(d).strip() for d in (policy.get("blockedDomains") or []) if str(d).strip()]
+    if domains:
+        rules.append({"type": "field", "domain": domains, "outboundTag": "blocked"})
+
+    # 3. DoH blocking — force clients onto the node resolver.
+    if (policy.get("dns") or {}).get("blockDoh"):
+        rules.append({
+            "type": "field",
+            "domain": ["domain:dns.google", "domain:cloudflare-dns.com", "domain:doh.opendns.com",
+                       "domain:dns.quad9.net", "domain:mozilla.cloudflare-dns.com", "domain:dns.adguard.com"],
+            "outboundTag": "blocked",
+        })
+        rules.append({"type": "field", "network": "udp", "port": "853", "outboundTag": "blocked"})
+
+    # 4. Torrent blocking — per user (only those flagged), else skipped.
+    # Xray matches `user` against the CLIENT EMAIL, which _client() sets to the
+    # account identity (accountId), not the display username — see the comment
+    # in _apply_speed_marks(). Emitting usernames here matched nothing.
+    from . import torrent_policy
+    torrent_users = [
+        _identity(u) for u in users
+        if torrent_policy.user_blocked(u, policy) and _identity(u)
+    ]
+    if torrent_users:
+        rules.append({"type": "field", "protocol": ["bittorrent"], "user": torrent_users, "outboundTag": "blocked"})
+
+    # 5. Per-user outbound assignment (bypass / WARP / custom).
+    # Same identity rule as above: key on accountId, username only as fallback.
+    by_outbound: dict[str, list[str]] = {}
+    for u in users:
+        oid = u.get("outboundId")
+        identity = _identity(u)
+        if oid and identity:
+            by_outbound.setdefault("ob-%s" % oid, []).append(identity)
+    for tag, emails in by_outbound.items():
+        rules.append({"type": "field", "user": emails,
+                      "outboundTag": tag if tag in known else "direct"})
+
+    # 6. Protocol-level default outbound, then the node default.
+    pol = policy.get("policy") or {}
+    for proto, oid in (pol.get("byProtocol") or {}).items():
+        if not oid:
+            continue
+        identities = [_identity(u) for u in users
+                      if str(u.get("protocol") or "").lower() == proto and _identity(u)]
+        if identities:
+            rules.append({"type": "field", "user": identities, "outboundTag": ob_tag(oid)})
+
+    return {"domainStrategy": "AsIs", "rules": rules}
+
+
+def _needs_sniffing(users: list[dict], policy: dict) -> bool:
+    """Sniff only when a feature needs L7 metadata.
+
+    Full-time sniffing makes every flow pay parsing overhead and can reduce
+    throughput on high-speed uploads/downloads. Port-only routing, per-user
+    outbounds and default routing do not require sniffing. Domain blocking, DoH
+    domain blocking and bittorrent protocol detection do.
+    """
+    if (policy.get("blockedDomains") or []):
+        return True
+    if (policy.get("dns") or {}).get("blockDoh"):
+        return True
+    from . import torrent_policy
+    return torrent_policy.any_blocked(users, policy)
+
+
+def _dns(policy: dict) -> dict | None:
+    d = policy.get("dns") or {}
+    servers = [s for s in (str(d.get("primary") or "").strip(), str(d.get("secondary") or "").strip()) if s]
+    if not servers:
+        return None
+    return {"servers": servers, "queryStrategy": "UseIPv4"}
+
+
+def build(users: list[dict] | None, policy: dict | None = None) -> dict:
+    """Full config with every managed inbound; users are placed only on the
+    protocol + transports the panel granted them."""
+    LAST_BUILD_ERRORS.clear()
+    buckets: dict[tuple[str, str], list[dict]] = {
+        (p, k): [] for p in PROTOS for k in KINDS
+    }
+
+    for user in users or []:
+        proto = str(user.get("protocol") or "").lower()
+        if proto not in PROTOS:
+            continue
+        raw = user.get("transports") or []
+        kinds: set[str] = set()
+        for t in (str(x).lower() for x in raw):
+            kinds.update(ALIASES.get(t, ()))
+        if not kinds:
+            kinds = set(KINDS)  # no explicit grant → all managed transports
+        entry = _client(user, proto)
+        if not entry:
+            continue
+        entry = dict(entry)
+        entry["level"] = _user_level(user)
+        flow = _wanted_flow(user, proto)
+        for kind in kinds:
+            # Each bucket gets its own copy: XTLS Vision is only legal on raw
+            # TCP + TLS / REALITY-TCP inbounds; WS / xHTTP / gRPC must stay
+            # flowless or Xray rejects the client.
+            per = dict(entry)
+            if proto == "vless":
+                # Server side is ALWAYS plain Vision: a server-side
+                # `-udp443` breaks UDP/443 for every client (tested on Xray
+                # 26.3.27). `-udp443` only lives in the client link.
+                if kind == "tcp":
+                    per["flow"] = "xtls-rprx-vision" if flow else ""
+                elif kind == "rtcp":
+                    per["flow"] = "xtls-rprx-vision"
+                else:
+                    per["flow"] = ""
+            buckets[(proto, kind)].append(per)
+
+    policy = policy or {}
+    pol = (policy.get("policy") or {})
+    default_ob = pol.get("default")
+    # Prefer the node-wide value when present; otherwise derive one from the
+    # accounts on this node. Default to stream-up to avoid packet-up/auto upload
+    # stalls through nginx on consumer ISPs.
+    raw_modes = policy.get("xhttpMode")
+    if raw_modes is None:
+        raw_modes = [
+            u.get("xhttpMode")
+            for u in (users or [])
+            if "xhttp" in [str(t).lower() for t in (u.get("transports") or [])]
+            and u.get("xhttpMode")
+        ]
+    xhttp_mode = _normalize_xhttp_mode(raw_modes)
+    sniff = _needs_sniffing(list(users or []), policy)
+
+    inbounds = [
+        {
+            "tag": "api-in",
+            "listen": "127.0.0.1",
+            "port": 10085,
+            "protocol": "dokodemo-door",
+            "settings": {"address": "127.0.0.1", "port": 10085, "network": "tcp"},
+        }
+    ]
+    for proto in PROTOS:
+        for kind in KINDS:
+            # REALITY is VLESS-only and is exposed by the chained public fronts.
+            if kind in ("rtcp", "rxh"):
+                continue
+            inbounds.append(_inbound(proto, kind, buckets[(proto, kind)], sniff, xhttp_mode))
+    # Public raw-TCP fronts (443 / 80 / dedicated VMess ports). Appended last so
+    # the loopback map above stays byte-stable for the path audit.
+    inbounds.extend(_front_inbounds(buckets, sniff))
+    inbounds.extend(custom_inbounds(users or [], policy, sniff, LAST_BUILD_ERRORS))
+    inbounds[:] = attach_shared_fallbacks(inbounds, LAST_BUILD_ERRORS)
+
+
+    routing = _routing(list(users or []), policy)
+    cfg_outbounds = _outbounds(policy)
+    if default_ob:
+        _tags = {o.get("tag") for o in cfg_outbounds}
+        _tag = "ob-%s" % default_ob
+        routing["rules"].append({"type": "field", "network": "tcp,udp",
+                                 "outboundTag": _tag if _tag in _tags else "direct"})
+    _apply_speed_marks(list(users or []), cfg_outbounds, routing, policy)
+
+
+    cfg: dict = {
+        # Logs are ephemeral on a node (services/logclean.py truncates the
+        # access log at ACCESS_CAP_BYTES). The error log is silenced outright.
+        # The access log has TWO consumers: limits.py (IP-limit enforcement)
+        # and sessions.py (`_xray_sessions()` — the primary "who's connected
+        # right now" feed powering panel session/presence). Enable it
+        # whenever the node has ANY Xray users, not just IP-limited ones —
+        # otherwise session tracking silently goes dark fleet-wide on any
+        # node without an opt-in IP-limited user.
+        "log": (
+            {"loglevel": "warning", "access": "/var/log/xray/access.log", "error": "none"}
+            if (users or [])
+            else {"loglevel": "none", "access": "none", "error": "none"}
+        ),
+
+        "api": {"tag": "api", "services": ["HandlerService", "StatsService"]},
+        "stats": {},
+        "policy": {
+            "levels": {
+                # 4 MiB per connection keeps WS/xHTTP/HTTPUpgrade upload and
+                # download windows open without the severe memory blow-up of
+                # older 16 MiB configs. Tiny buffers were a common cause of
+                # VLESS-WS uploads flattening at a few Mbps on fast clients.
+                "0": {"statsUserUplink": True, "statsUserDownlink": True, "bufferSize": 4096},
+                "1": {"statsUserUplink": True, "statsUserDownlink": True, "bufferSize": 4096},
+            },
+            "system": {
+                "statsInboundUplink": True,
+                "statsInboundDownlink": True,
+                "statsOutboundUplink": True,
+                "statsOutboundDownlink": True,
+            },
+        },
+        "inbounds": inbounds,
+        "outbounds": cfg_outbounds,
+        "routing": routing,
+    }
+    dns = _dns(policy)
+    if any(o.get("protocol") == "wireguard" for o in cfg_outbounds):
+        # A wireguard outbound resolves destinations itself (domainStrategy
+        # ForceIP). With no `dns` section Xray has no resolver to use inside
+        # the tunnel, every lookup fails and the user is "connected with no
+        # internet" — the exact WARP symptom. Guarantee a resolver, and send
+        # queries through the tunnel so they are not answered by the node's
+        # own (non-WARP) egress.
+        servers = list((dns or {}).get("servers") or ["1.1.1.1", "8.8.8.8"])
+        dns = {"servers": servers, "queryStrategy": "UseIPv4", "disableCache": False}
+    if dns:
+        cfg["dns"] = dns
+    return cfg
+
+
+
+CUSTOM_TRANSPORTS = {"ws", "grpc", "tcp", "httpupgrade", "xhttp"}
+LAST_BUILD_ERRORS: dict[str, str] = {}
+_CFG_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+
+def reserved_ports(env: dict | None = None) -> set[int]:
+    out = {22, 53, 80, 443, 5667, 10085, NGINX_FALLBACK_HTTP, NGINX_FALLBACK_H2C,
+           REALITY_XHTTP_LOOPBACK_PORT, FRONT_TLS_LOOPBACK_PORT,
+           DEFAULT_VMESS_TCP_TLS_PORT, DEFAULT_VMESS_TCP_PLAIN_PORT}
+    out.update(DEFAULT_FRONT_TLS_PORTS)
+    out.update(DEFAULT_FRONT_PLAIN_PORTS)
+    for base in KINDS.values():
+        for idx in PROTO_INDEX.values():
+            out.add(base + idx)
+    try:
+        fp = front_ports(env)
+        for v in fp.values():
+            for x in (v if isinstance(v, (list, tuple)) else [v]):
+                try:
+                    out.add(int(x))
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    try:
+        out.add(int((env or _env_values()).get("AGENT_PORT") or 0))
+    except Exception:
+        pass
+    out.discard(0)
+    return out
+
+
+SHARED_TRANSPORTS = {"ws", "httpupgrade", "xhttp"}
+REALITY_TRANSPORTS = {"tcp", "xhttp", "grpc"}
+SHARED_LOOPBACK_BASE = 32000
+_SID_RE = re.compile(r"^(?:[0-9a-f]{2}){4,8}$")
+_DEST_RE = re.compile(r"^[a-z0-9.-]{1,253}:\d{1,5}$")
+_SNI_RE = re.compile(r"^[a-z0-9.-]{1,253}$")
+
+
+def _builtin_paths() -> set[str]:
+    out: set[str] = set()
+    for per in FRONT_PATHS.values():
+        out.update(per.values())
+    for p in PROTOS:
+        out.add(f"/{p}")
+    return out
+
+
+def _shared_front(c: dict, fp: dict) -> bool:
+    if c.get("security") == "tls":
+        return c["port"] in [int(x) for x in fp.get("tls") or []]
+    if c.get("security") in ("ntls", "none", ""):
+        return c["port"] in [int(x) for x in fp.get("plain") or []]
+    return False
+
+
+def custom_configs_detailed(policy: dict | None, env: dict | None = None) -> tuple[list[dict], dict[str, str]]:
+    reserved = reserved_ports(env)
+    try:
+        fp = front_ports(env)
+    except Exception:
+        fp = {"tls": list(DEFAULT_FRONT_TLS_PORTS), "plain": list(DEFAULT_FRONT_PLAIN_PORTS)}
+    builtin = _builtin_paths()
+    dedicated: dict[int, str] = {}
+    shared_keys: dict[tuple[int, str], str] = {}
+    seen_ids: set[str] = set()
+    ok: list[dict] = []
+    errors: dict[str, str] = {}
+    for c in (policy or {}).get("customConfigs") or []:
+        if not isinstance(c, dict) or not c.get("enabled", True):
+            continue
+        cid = str(c.get("id") or "")
+        proto = str(c.get("protocol") or "").lower()
+        transport = str(c.get("transport") or "").lower()
+        security = str(c.get("security") or "tls").lower()
+        try:
+            port = int(c.get("port") or 0)
+        except Exception:
+            port = 0
+        name = str(c.get("name") or cid)
+        key = cid or name
+        if not _CFG_ID_RE.match(cid) or cid in seen_ids:
+            errors[key] = f"config {name!r}: invalid or duplicate id"
+            continue
+        if proto not in PROTOS or transport not in CUSTOM_TRANSPORTS:
+            errors[cid] = f"config {name!r}: unsupported {proto}/{transport}"
+            continue
+        if not (1 <= port <= 65535):
+            errors[cid] = f"config {name!r}: port {port} is out of range"
+            continue
+        entry = {**c, "id": cid, "protocol": proto, "transport": transport, "security": security, "port": port}
+        if security == "reality":
+            if proto != "vless" or transport not in REALITY_TRANSPORTS:
+                errors[cid] = f"config {name!r}: REALITY needs VLESS over TCP, xHTTP or gRPC"
+                continue
+            dest = str(c.get("realityDest") or "").strip().lower()
+            names = [str(x).strip().lower() for x in c.get("realityServerNames") or [] if _SNI_RE.match(str(x).strip().lower())]
+            if not _DEST_RE.match(dest) or not names:
+                errors[cid] = f"config {name!r}: REALITY needs a dest host:port and at least one serverName"
+                continue
+            sids = [str(x).strip().lower() for x in c.get("realityShortIds") or []]
+            bad = [x for x in sids if not _SID_RE.match(x)]
+            if bad:
+                errors[cid] = f"config {name!r}: invalid shortId {bad[0]!r}"
+                continue
+            entry.update(realityDest=dest, realityServerNames=names, realityShortIds=sids)
+        shared = security != "reality" and _shared_front(entry, fp)
+        if shared:
+            path = str(c.get("path") or "").strip()
+            if transport not in SHARED_TRANSPORTS:
+                errors[cid] = f"config {name!r}: port {port} is shared with the built-in front; only WS, HTTPUpgrade or xHTTP can share it by path"
+                continue
+            if not path.startswith("/") or path in builtin:
+                errors[cid] = f"config {name!r}: path {path or '(empty)'} is used by the built-in front on port {port}"
+                continue
+            other = shared_keys.get((port, path))
+            if other:
+                errors[cid] = f"config {name!r}: port {port} path {path} is already routed to config {other!r}"
+                continue
+            shared_keys[(port, path)] = name
+            entry["shared"] = True
+        else:
+            if port in reserved:
+                errors[cid] = f"config {name!r}: port {port} is used by the node's built-in services"
+                continue
+            if port in dedicated:
+                errors[cid] = f"config {name!r}: port {port} already used by config {dedicated[port]!r}"
+                continue
+            dedicated[port] = name
+            entry["shared"] = False
+        seen_ids.add(cid)
+        ok.append(entry)
+    nxt = SHARED_LOOPBACK_BASE
+    taken = reserved | set(dedicated)
+    for e in sorted((x for x in ok if x["shared"]), key=lambda x: x["id"]):
+        while nxt in taken:
+            nxt += 1
+        e["listenPort"] = nxt
+        taken.add(nxt)
+    return ok, errors
+
+
+def custom_configs(policy: dict | None, env: dict | None = None) -> tuple[list[dict], list[str]]:
+    ok, errors = custom_configs_detailed(policy, env)
+    return ok, list(errors.values())
+
+
+def _custom_stream(c: dict, tls: tuple[str, str] | None, reality_key: str = "") -> dict:
+    transport = c["transport"]
+    path = str(c.get("path") or "").strip()
+    if transport == "ws":
+        stream = {"network": "ws", "wsSettings": {"path": path or "/", "headers": {}}}
+    elif transport == "httpupgrade":
+        stream = {"network": "httpupgrade", "httpupgradeSettings": {"path": path or "/"}}
+    elif transport == "grpc":
+        stream = {"network": "grpc", "grpcSettings": {"serviceName": path.lstrip("/") or "grpc", "multiMode": True}}
+    elif transport == "xhttp":
+        stream = {"network": "xhttp", "xhttpSettings": {"path": path or "/", "mode": "auto"}}
+    else:
+        stream = {"network": "tcp", "tcpSettings": {"header": {"type": "none"}}}
+    stream["sockopt"] = dict(FAST_SOCKOPT)
+    if c.get("shared"):
+        return stream
+    if c.get("security") == "reality" and reality_key:
+        stream["security"] = "reality"
+        stream["realitySettings"] = {
+            "show": False,
+            "dest": c["realityDest"],
+            "xver": 0,
+            "serverNames": c["realityServerNames"],
+            "privateKey": reality_key,
+            "shortIds": c.get("realityShortIds") or [],
+        }
+        return stream
+    if c.get("security") == "tls" and tls and tls[0] and tls[1]:
+        alpn = ["h2"] if transport == "grpc" else (["http/1.1"] if transport in ("ws", "httpupgrade") else ["h2", "http/1.1"])
+        stream["security"] = "tls"
+        stream["tlsSettings"] = {
+            "alpn": alpn,
+            "minVersion": "1.2",
+            "cipherSuites": TLS12_256_SUITES,
+            "certificates": [{"certificateFile": tls[0], "keyFile": tls[1]}],
+        }
+    return stream
+
+
+def _reality_private(env: dict | None = None) -> tuple[str, list[str]]:
+    try:
+        hops = reality_settings(env)
+    except Exception:
+        hops = None
+    if not hops:
+        return "", []
+    return hops["tcp"]["privateKey"], list(hops["tcp"]["shortIds"])
+
+
+def custom_inbounds(users: list[dict], policy: dict | None, sniff: bool = False, errors: dict | None = None) -> list[dict]:
+    cfgs, _ = custom_configs_detailed(policy)
+    if not cfgs:
+        return []
+    tls = cert_paths()
+    rkey, rsids = ("", [])
+    if any(c["security"] == "reality" for c in cfgs):
+        rkey, rsids = _reality_private()
+    out: list[dict] = []
+    for c in cfgs:
+        if c["security"] == "reality":
+            if not rkey:
+                if errors is not None:
+                    errors[c["id"]] = f"config {c.get('name')!r}: REALITY keys are not generated on this node yet"
+                continue
+            if not c.get("realityShortIds"):
+                c = {**c, "realityShortIds": rsids}
+        elif c["security"] == "tls" and not c.get("shared") and not (tls and tls[0]):
+            if errors is not None:
+                errors[c["id"]] = f"config {c.get('name')!r}: the node has no TLS certificate yet"
+            continue
+        clients: list[dict] = []
+        for u in users:
+            if str(u.get("protocol") or "").lower() != c["protocol"]:
+                continue
+            if c["id"] not in [str(x) for x in (u.get("configIds") or [])]:
+                continue
+            entry = _client(u, c["protocol"])
+            if not entry:
+                continue
+            entry = dict(entry)
+            entry["level"] = _user_level(u)
+            if c["protocol"] == "vless":
+                flow = str(c.get("flow") or "")
+                entry["flow"] = flow if c["security"] == "reality" and c["transport"] == "tcp" and flow in ("xtls-rprx-vision", "xtls-rprx-vision-udp443") else ""
+            clients.append(entry)
+        settings: dict = {"clients": clients}
+        if c["protocol"] == "vless":
+            settings["decryption"] = "none"
+        elif c["protocol"] == "vmess":
+            settings["disableInsecureEncryption"] = False
+        shared = bool(c.get("shared"))
+        out.append({
+            "tag": f"cfg-{c['id']}",
+            "listen": "127.0.0.1" if shared else "0.0.0.0",
+            "port": c["listenPort"] if shared else c["port"],
+            "protocol": c["protocol"],
+            "settings": settings,
+            "streamSettings": _custom_stream(c, tls, rkey),
+            "sniffing": {"enabled": sniff, "destOverride": ["http", "tls", "quic"]},
+            "_shared": {"port": c["port"], "path": c.get("path"), "security": c["security"]} if shared else None,
+        })
+    return out
+
+
+def attach_shared_fallbacks(inbounds: list[dict], errors: dict | None = None) -> list[dict]:
+    fronts = {}
+    for i in inbounds:
+        tag = str(i.get("tag") or "")
+        if tag.startswith("front-tls-"):
+            fronts[("tls", int(tag.rsplit("-", 1)[-1]))] = i
+        elif tag.startswith("front-plain-"):
+            fronts[("ntls", int(tag.rsplit("-", 1)[-1]))] = i
+    keep: list[dict] = []
+    for i in inbounds:
+        meta = i.pop("_shared", None)
+        if not meta:
+            keep.append(i)
+            continue
+        front = fronts.get((meta["security"], meta["port"]))
+        if not front:
+            if errors is not None:
+                errors[i["tag"][4:]] = f"port {meta['port']} front is not active on this node"
+            continue
+        fb = front.setdefault("settings", {}).setdefault("fallbacks", [])
+        fb.insert(0, {"path": meta["path"], "dest": i["port"], "xver": 1})
+        _accept_proxy(i.setdefault("streamSettings", {}))
+        keep.append(i)
+    return keep
+
+
+def write(users: list[dict] | None, policy: dict | None = None) -> bool:
+    """Render the config to disk. Returns True when the file changed."""
+    cfg = build(users, policy)
+    CFG.parent.mkdir(parents=True, exist_ok=True)
+    new = json.dumps(cfg, indent=2)
+    try:
+        if CFG.is_file() and CFG.read_text() == new:
+            return False
+    except Exception:
+        pass
+    CFG.write_text(new)
+    return True

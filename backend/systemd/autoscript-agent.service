@@ -1,0 +1,48 @@
+[Unit]
+Description=Autoscript Panel Agent (FastAPI, behind nginx)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/autoscript/agent.env
+WorkingDirectory=/opt/autoscript/backend/agent
+ExecStartPre=/bin/mkdir -p /usr/local/etc/xray
+# nginx terminates TLS on :443 and proxies here over plain HTTP on loopback.
+# uvicorn does no TLS: a single Python worker doing handshakes was the source
+# of the uniform ~1.5s API latency on 2-vCPU boxes.
+#
+# DO NOT ADD --workers N HERE.
+# The public /sub/* protections in backend/agent/main.py are module-level,
+# per-process state: the _SUB_PUBLIC_SLOTS / _SubAsyncGate concurrency caps (8),
+# the _SUB_RATE per-IP limiter (60 req/60s) and the _SUB_DATA_CACHE payload
+# cache. With N workers those become 8*N concurrent public requests and 60*N
+# req/min per IP, and the cache hit rate drops to 1/N — which is exactly the
+# condition that saturated the 2-vCPU box until sshd could not be scheduled.
+# Multi-worker requires moving that state to a shared store (Redis or sqlite)
+# FIRST.
+ExecStart=/opt/autoscript/backend/.venv/bin/uvicorn main:app \
+    --host 127.0.0.1 --port ${PANEL_PORT} \
+    --proxy-headers --forwarded-allow-ips=127.0.0.1
+# Restart=on-failure + RestartSec=3 also cover an OOM kill from MemoryMax
+# below: the agent self-heals instead of staying down.
+Restart=on-failure
+RestartSec=3
+# Containment: even with the app-level guards, no panel bug may starve sshd or
+# the rest of the box again. 150% = 1.5 of 2 vCPUs, leaving a full core's worth
+# of headroom for sshd/system work. Observed steady-state RSS is ~110MB, so
+# 512M is generous headroom while still bounding a runaway.
+CPUQuota=150%
+MemoryMax=512M
+MemoryHigh=384M
+# The agent provisions local SSH users, updates xray/nginx, and applies tc rules.
+User=root
+NoNewPrivileges=false
+ProtectSystem=false
+ProtectHome=false
+PrivateTmp=true
+ReadWritePaths=/etc /home /opt/autoscript -/usr/local/etc/xray /var/log /tmp
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

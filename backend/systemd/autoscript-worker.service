@@ -1,0 +1,28 @@
+[Unit]
+Description=Autoscript Worker (queue consumer + scheduler)
+After=network-online.target autoscript-web.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/autoscript/agent.env
+Environment=HOST=127.0.0.1
+Environment=NODE_ENV=production
+Environment=PANEL_ROLE=worker
+WorkingDirectory=/opt/autoscript
+ExecStart=/bin/sh -c 'PORT=${WORKER_INTERNAL_PORT:-3010} exec /usr/bin/node /opt/autoscript/backend/worker.mjs'
+Restart=on-failure
+RestartSec=3
+User=root
+NoNewPrivileges=false
+ProtectSystem=full
+# Same durable-state paths as the web service: the worker owns checkpoints
+# and the usage journal, so it must be able to write panel state.
+ReadWritePaths=/etc/autoscript /var/lib/autoscript
+StateDirectory=autoscript
+ProtectHome=true
+PrivateTmp=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

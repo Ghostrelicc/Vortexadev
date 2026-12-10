@@ -1,0 +1,68 @@
+"""REALITY / Vision link rules for the panel backend (must match connection-profiles.ts)."""
+from __future__ import annotations
+
+import os
+import pathlib
+import sys
+from urllib.parse import parse_qs, urlsplit
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "agent"))
+os.environ.setdefault("AUTOSCRIPT_DB", "/tmp/grvpn-test-reality.db")
+
+import main as m  # noqa: E402
+
+UUID = "11111111-1111-4111-8111-111111111111"
+HOP = {"publicKey": "OuIYnViuKQCHZ7w3PvE5GqjPEHj755ltmSpZ0NRH2EI", "shortId": "a1b2c3d4e5f60718",
+       "serverName": "vpn.test", "fingerprint": "chrome"}
+
+
+def q(link: str) -> dict:
+    return {k: v[0] for k, v in parse_qs(urlsplit(link).query).items()}
+
+
+def test_allow_list_reality_vless_only():
+    assert {"tcp", "reality-tcp", "reality-xhttp"} <= m._valid_transports_for("vless")
+    for proto in ("vmess", "trojan"):
+        allowed = m._valid_transports_for(proto)
+        assert "reality-tcp" not in allowed and "reality-xhttp" not in allowed
+        assert "tcp" in allowed
+
+
+def test_reality_tcp_link():
+    link = m._reality_uri("alice", "vpn.test", UUID, "reality-tcp", HOP, flow="xtls-rprx-vision-udp443")
+    p = q(link)
+    assert link.startswith(f"vless://{UUID}@vpn.test:443?")
+    assert p["type"] == "tcp" and p["security"] == "reality"
+    assert p["pbk"] == HOP["publicKey"] and p["sid"] == HOP["shortId"] and p["sni"] == "vpn.test"
+    assert p["flow"] == "xtls-rprx-vision-udp443" and p["headerType"] == "none" and p["fp"] == "chrome"
+
+
+def test_reality_tcp_default_flow():
+    assert q(m._reality_uri("alice", "vpn.test", UUID, "reality-tcp", HOP))["flow"] == "xtls-rprx-vision"
+
+
+def test_reality_requires_full_strength_public_material():
+    assert m._clean_reality({"tcp": HOP})["tcp"]["shortId"] == "a1b2c3d4e5f60718"
+    assert m._clean_reality({"tcp": {**HOP, "shortId": "a1b2"}}) == {}
+    assert m._clean_reality({"tcp": {**HOP, "publicKey": "a" * 44}}) == {}
+
+
+def test_reality_xhttp_link_is_stream_one_without_flow():
+    p = q(m._reality_uri("alice", "vpn.test", UUID, "reality-xhttp", HOP, flow="xtls-rprx-vision"))
+    assert p["type"] == "xhttp" and p["security"] == "reality" and p["mode"] == "stream-one"
+    assert p["path"] == "/playback" and p["host"] == "vpn.test" and "flow" not in p
+
+
+def test_no_reality_without_reported_keys():
+    assert not m._reality_for_node("never-reported-node")
+
+
+def test_flow_only_on_vless_tcp_tls():
+    tcp = m._xray_uri("vless", "alice", "vpn.test", 443, UUID, tls=True, network="tcp", flow="xtls-rprx-vision")
+    assert q(tcp).get("flow") == "xtls-rprx-vision"
+    for net in ("ws", "grpc", "xhttp", "httpupgrade"):
+        link = m._xray_uri("vless", "alice", "vpn.test", 443, UUID, tls=True, network=net, flow="xtls-rprx-vision")
+        assert "flow=" not in link, net
+    # VMess TCP accepts flow= without crashing, and never emits it.
+    vm = m._xray_uri("vmess", "alice", "vpn.test", 2087, UUID, tls=True, network="tcp", flow="xtls-rprx-vision")
+    assert "flow" not in vm
