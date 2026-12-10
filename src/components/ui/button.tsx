@@ -9,10 +9,9 @@ const buttonVariants = cva(
   [
     "relative inline-flex items-center justify-center gap-2 whitespace-nowrap select-none",
     "rounded-md text-sm font-medium cursor-pointer",
-    "transition-all duration-200 ease-out",
-    "active:scale-[0.98] active:transition-transform active:duration-100",
+    "transition-[color,background-color,border-color,box-shadow,filter] duration-150 ease-out",
     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-    "disabled:pointer-events-none disabled:opacity-50 disabled:cursor-not-allowed",
+    "disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed",
     "[&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
   ].join(" "),
   {
@@ -52,24 +51,46 @@ export interface ButtonProps
 }
 
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild = false, loading, disabled, children, ...props }, ref) => {
-    const Comp = asChild ? Slot : "button";
+  ({ className, variant, size, asChild = false, loading, disabled, children, onClick, onClickCapture, ...props }, ref) => {
+    const unavailable = Boolean(disabled || loading);
+    const buttonClassName = cn(buttonVariants({ variant, size, className }));
+    if (asChild) {
+      return (
+        <Slot
+          {...props}
+          ref={ref}
+          className={buttonClassName}
+          aria-disabled={unavailable || undefined}
+          aria-busy={loading || undefined}
+          onClick={onClick}
+          onClickCapture={unavailable ? (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          } : onClickCapture}
+        >
+          {children}
+        </Slot>
+      );
+    }
     return (
-      <Comp
-        className={cn(buttonVariants({ variant, size, className }))}
-        ref={ref}
-        disabled={disabled || loading}
+      <button
         {...props}
+        className={buttonClassName}
+        ref={ref}
+        disabled={unavailable}
+        aria-busy={loading || undefined}
+        onClick={onClick}
+        onClickCapture={onClickCapture}
       >
         {loading ? (
           <>
-            <Loader2 className="h-4 w-4 animate-spin" />
+            <Loader2 aria-hidden className="h-4 w-4 motion-safe:animate-spin" />
             {children}
           </>
         ) : (
           children
         )}
-      </Comp>
+      </button>
     );
   },
 );

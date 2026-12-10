@@ -149,9 +149,9 @@ describe("SSH connection profiles", () => {
     Object.assign(node, { protocols: ["ssh"], sshPort: 2222, sshWsTlsPorts: [8443], sshWsPlainPorts: [8080] });
     const rows = await build("ssh");
     expect(rows).toEqual(expect.arrayContaining([
-      expect.objectContaining({ host: "vpn.example.com", port: 2222, network: "tcp", security: "none", link: "ssh://vortexa-u1:s3cret-pass@vpn.example.com:2222" }),
-      expect.objectContaining({ host: "vpn.example.com", port: 8443, network: "ws", security: "tls", link: "ssh-ws://vortexa-u1:s3cret-pass@vpn.example.com:8443/?security=tls" }),
-      expect.objectContaining({ host: "vpn.example.com", port: 8080, network: "ws", security: "none", link: "ssh-ws://vortexa-u1:s3cret-pass@vpn.example.com:8080/?security=none" }),
+      expect.objectContaining({ host: "vpn.example.com", port: 2222, network: "tcp", security: "none", link: "ssh://newbarnd-u1:s3cret-pass@vpn.example.com:2222" }),
+      expect.objectContaining({ host: "vpn.example.com", port: 8443, network: "ws", security: "tls", link: "ssh-ws://newbarnd-u1:s3cret-pass@vpn.example.com:8443/?security=tls" }),
+      expect.objectContaining({ host: "vpn.example.com", port: 8080, network: "ws", security: "none", link: "ssh-ws://newbarnd-u1:s3cret-pass@vpn.example.com:8080/?security=none" }),
     ]));
   });
 });

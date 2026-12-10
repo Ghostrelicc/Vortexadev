@@ -304,7 +304,7 @@ function hydrateFromServer(force = false): Promise<void> {
       // early 401/offline response as final, or a fresh browser stays empty
       // until a full reload even though the installer registered local-01.
       if (typeof window !== "undefined" && window === browser && !__serverHydrated && __hydrateAttempts < 12) {
-        __hydrateRetry = browser.setTimeout(() => {
+        __hydrateRetry = browser.setTimeout?.(() => {
           __hydrateRetry = undefined;
           void hydrateFromServer(true);
         }, Math.min(30_000, 1_000 * __hydrateAttempts));
@@ -820,8 +820,9 @@ export function upsertNode(row: NodeRow, opts?: { adminEdit?: boolean }) {
   // editors only own one field and may be holding a heartbeat-old snapshot;
   // replacing the whole object made those saves erase domains, limits and
   // other settings written by another card moments earlier.
+  const fields = Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined));
   let next: NodeRow = idx >= 0
-    ? { ...rows[idx], ...row, provisioned: row.provisioned ?? rows[idx].provisioned ?? true }
+    ? { ...rows[idx], ...fields, provisioned: row.provisioned ?? rows[idx].provisioned ?? true }
     : { ...row, provisioned: row.provisioned ?? !!row.isMaster };
   if (opts?.adminEdit) {
     const previous = rows[idx];

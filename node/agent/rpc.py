@@ -255,6 +255,35 @@ def build_app(cfg: Config) -> FastAPI:
 
 
 
+    @app.post("/rpc/sessions.kick")
+    def sessions_kick(raw: bytes = Depends(_verified_body)):
+        import ipaddress
+        from . import heartbeat, sessions
+        from .services import sshsess
+
+        try:
+            body = json.loads(raw or b"{}")
+            address = ipaddress.ip_address(str(body["ip"]))
+            address = getattr(address, "ipv4_mapped", None) or address
+            account_id = str(body["accountId"])
+            protocol = str(body["protocol"])
+            if address.is_loopback or address.is_unspecified or not account_id:
+                raise ValueError()
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(400, "Invalid session identity")
+        plane = "ssh" if protocol == "ssh" else "xray" if protocol in {"vless", "vmess", "trojan"} else ""
+        users = heartbeat._load_user_set().get(plane) or []
+        target = next((row for row in users if row.get("accountId") == account_id), None)
+        if not target:
+            raise HTTPException(404, "Account is not assigned to this node")
+        try:
+            count = (sshsess.kill(str(target.get("username") or ""), str(address))
+                     if plane == "ssh" else sessions.kick_xray(account_id, str(address)))
+        except (OSError, subprocess.SubprocessError):
+            raise HTTPException(503, "Could not inspect or close the client socket")
+        return {"ok": True, "disconnected": count}
+
+
     @app.post("/rpc/users.apply")
     def users_apply(raw: bytes = Depends(_verified_body)):
         from . import heartbeat as _hb

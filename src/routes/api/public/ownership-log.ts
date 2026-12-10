@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/panel-security";
 import { createFileRoute } from "@tanstack/react-router";
 
 /** Item #1b diagnostics endpoint.
@@ -11,6 +12,8 @@ export const Route = createFileRoute("/api/public/ownership-log")({
   server: {
     handlers: {
       GET: async ({ request }) => {
+        const denied = requireAdmin(request);
+        if (denied) return denied;
         const url = new URL(request.url);
         const nodeId = (url.searchParams.get("node") || "local-01").trim();
         const limit = Math.max(1, Math.min(400, Number(url.searchParams.get("limit") || 100)));

@@ -12,7 +12,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Account, Plan } from "@/lib/api";
 import { readBeats, readUserTotals } from "@/lib/heartbeat/feed-snapshot.server";
-import { upstreamGetOr } from "@/lib/panel-upstream.server";
+import { upstreamGetOr, upstreamRaw } from "@/lib/panel-upstream.server";
+import { internalAuthToken } from "@/lib/panel-security";
 
 function safeEq(a: string, b: string): boolean {
   const x = createHmac("sha256", "bot-api").update(a).digest();
@@ -122,8 +123,14 @@ export async function botAccountOwnedBy(
 
 /** Plans a user may buy or renew into. */
 export async function botPlans(request: Request): Promise<Plan[]> {
-  const plans = await upstreamGetOr<Plan[]>("/plans", request, []);
-  return (Array.isArray(plans) ? plans : []).filter((p) => p.active);
+  if (requireBotToken(request)) return [];
+  try {
+    const response = await upstreamRaw("/plans", { headers: { "x-internal-token": internalAuthToken() } });
+    const plans = response.status === 200 ? JSON.parse(response.body) as Plan[] : [];
+    return (Array.isArray(plans) ? plans : []).filter((plan) => plan.active);
+  } catch {
+    return [];
+  }
 }
 
 /**

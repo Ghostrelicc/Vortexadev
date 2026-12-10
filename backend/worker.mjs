@@ -12,19 +12,27 @@
 // that first boot, so the worker starts consuming without any external
 // traffic.
 
+import { createHmac } from "node:crypto";
+
 process.env.PANEL_ROLE = process.env.PANEL_ROLE || "worker";
 process.env.HOST = process.env.HOST || "127.0.0.1";
 process.env.PORT = process.env.WORKER_INTERNAL_PORT || process.env.PORT || "3010";
 
 const host = process.env.HOST;
 const port = Number(process.env.PORT);
+const jwtSecret = process.env.JWT_SECRET;
+const internalToken = process.env.BOT_INTERNAL_TOKEN?.trim() ||
+  (jwtSecret && jwtSecret !== "dev-secret-change-me"
+    ? createHmac("sha256", jwtSecret).update("panel-internal-rpc/v1").digest("hex")
+    : "");
 
 await import("./web-server.mjs");
 
 async function boot() {
   try {
     const res = await fetch(`http://${host}:${port}/api/status`, {
-      headers: { "x-panel-worker": "1" },
+      headers: { "x-panel-worker": "1", "x-internal-token": internalToken },
+      signal: AbortSignal.timeout(5_000),
     });
     await res.text();
     return res.ok;

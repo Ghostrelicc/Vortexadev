@@ -295,6 +295,22 @@ async function startServer() {
   server.headersTimeout = 66_000;
   server.requestTimeout = 0;
 
+  if (cluster.isPrimary) {
+    let draining = false;
+    const drain = () => {
+      if (draining) return;
+      draining = true;
+      server.close((error) => process.exit(error ? 1 : 0));
+      server.closeIdleConnections();
+      setTimeout(() => {
+        server.closeAllConnections();
+        process.exit(0);
+      }, 10_000).unref();
+    };
+    process.on("SIGTERM", drain);
+    process.on("SIGINT", drain);
+  }
+
   server.listen(port, host, () => {
     console.log(`Autoscript web server listening on http://${host}:${port} using ${entryPath}${procTag()}`);
     // Boot the panel's 24/7 workers (account quota/expiry enforcement, node

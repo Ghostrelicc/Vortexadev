@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/panel-security";
 import { createFileRoute } from '@tanstack/react-router';
 import { upstreamGetOr } from '@/lib/panel-upstream.server';
 import { flagSnapshot, role } from '@/lib/runtime-flags.server';
@@ -16,6 +17,8 @@ export const Route = createFileRoute('/api/status')({
   server: {
     handlers: {
       GET: async ({ request }) => {
+        const denied = requireAdmin(request);
+        if (denied) return denied;
         // Every health probe runs CONCURRENTLY and is timed individually, so a
         // single slow dependency (Redis, queue, upstream agent) is visible in
         // the panel-timing summary instead of silently adding to /api/status.
@@ -50,7 +53,7 @@ export const Route = createFileRoute('/api/status')({
               lastError: relationalDbError(),
             },
           },
-        });
+        }, { headers: { "cache-control": "no-store" } });
       }
     }
   }

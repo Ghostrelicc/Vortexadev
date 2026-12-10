@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { fleetSessionsFor, matchAccount } from "./node-sessions-store";
-import type { Account } from "./api";
+import { fleetSessionsFor, freshConnections, matchAccount } from "./node-sessions-store";
+import type { Account, LiveConnection } from "./api";
 
 const account = { id: "account-ssh", username: "alice", protocol: "ssh" } as Account;
 describe("UUID-keyed node devices", () => {
@@ -12,5 +12,18 @@ describe("UUID-keyed node devices", () => {
     } }, [account]);
     expect(rows).toHaveLength(2);
     expect(rows.every((row) => row.user === "alice" && row.accountId === account.id && row.service === "ssh")).toBe(true);
+  });
+});
+describe("fresh live sessions", () => {
+  const now = 100_000;
+  const live = { id: "alice:ip", at: now - 1000 } as LiveConnection;
+
+  it("uses last observation instead of connection start", () => {
+    expect(freshConnections([{ ...live, connectedAt: new Date(1).toISOString() }], now, now)).toHaveLength(1);
+  });
+
+  it("expires stale snapshots and individually stale rows", () => {
+    expect(freshConnections([live], now - 30_001, now)).toEqual([]);
+    expect(freshConnections([{ ...live, at: now - 30_001 }], now, now)).toEqual([]);
   });
 });

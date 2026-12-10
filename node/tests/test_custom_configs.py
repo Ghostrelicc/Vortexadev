@@ -63,8 +63,8 @@ def test_tls_configs_share_cloudflare_ports_by_path(monkeypatch):
     inb = {i["tag"]: i for i in cfg["inbounds"]}
     a, b = inb["cfg-cfgA1"], inb["cfg-cfgB2"]
     assert a["listen"] == "127.0.0.1" and "security" not in a["streamSettings"]
-    assert inb["front-tls-443"]["settings"]["fallbacks"][0] == {"path": "/cfgA1", "dest": a["port"], "xver": 1}
-    assert inb["front-tls-2053"]["settings"]["fallbacks"][0]["dest"] == b["port"]
+    assert inb["front-tls-443"]["settings"]["fallbacks"][0] == {"path": "/cfgA1", "dest": f'127.0.0.1:{a["port"]}', "xver": 1}
+    assert inb["front-tls-2053"]["settings"]["fallbacks"][0]["dest"] == f'127.0.0.1:{b["port"]}'
     assert not xray_config.LAST_BUILD_ERRORS
 
 

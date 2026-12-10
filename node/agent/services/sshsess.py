@@ -36,6 +36,8 @@ import threading
 import time
 import urllib.parse
 
+from ..ssh_namespace import LOGIN_PREFIX, PREVIOUS_LOGIN_PREFIX
+
 STATE_DIR = pathlib.Path("/var/lib/autoscript-node")
 REGISTRY = STATE_DIR / "ssh-logins.json"
 USAGE = STATE_DIR / "ssh-usage.json"
@@ -174,7 +176,7 @@ def _login_to_panel() -> dict[str, str]:
                 if panel_name:
                     out.setdefault(name, panel_name)
                     continue
-            _pre = next((x for x in ("vortexa-", "grvpn-") if name.startswith(x)), "")
+            _pre = next((x for x in (LOGIN_PREFIX, PREVIOUS_LOGIN_PREFIX, "grvpn-") if name.startswith(x)), "")
             if _pre:
                 guessed = name[len(_pre):]
                 # A hash-suffixed login is irreversible, so the truncated stem
@@ -551,20 +553,28 @@ def ips_by_user(rows: list[dict] | None = None) -> dict[str, list[str]]:
     return {k: sorted(v) for k, v in out.items()}
 
 
-def kill(panel_or_login: str, ip: str, rows: list[dict] | None = None) -> None:
+def kill(panel_or_login: str, ip: str, rows: list[dict] | None = None) -> int:
     """Drop every live SSH connection of this user coming from `ip`."""
     name = str(panel_or_login or "").strip()
     target = str(ip or "").strip()
-    for r in rows if rows is not None else sample():
-        if name and name not in (r.get("user"), r.get("login")):
+    if not name or not target:
+        return 0
+    owners = _sshd_pid_owner()
+    killed = set()
+    for r in rows if rows is not None else _sample_uncached():
+        if name not in (r.get("user"), r.get("login")):
             continue
         if target and r.get("ip") != target:
             continue
         for pid in r.get("pids") or []:
+            if owners.get(str(pid)) != r.get("login") or str(pid) in killed:
+                continue
             try:
                 os.kill(int(pid), 9)
-            except Exception:
+                killed.add(str(pid))
+            except OSError:
                 continue
+    return len(killed)
 
 
 # ── usage accounting (exact, no loss, no double count) ──────────────────

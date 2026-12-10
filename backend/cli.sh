@@ -9,6 +9,36 @@ ok()   { printf '%s\n' "${GRN}[ok]${RST} $*"; }
 warn() { printf '%s\n' "${YLW}[warn]${RST} $*"; }
 die()  { printf '%s\n' "${RED}[err]${RST} $*" >&2; exit 1; }
 
+usage() {
+  local command="${1:-}"
+  case "$command" in
+    account|accounts) printf 'Usage: vortexa %s list [limit]
+' "$command" ;;
+    node|nodes) printf 'Usage: vortexa %s status | vortexa %s update [comma-separated IDs]
+' "$command" "$command" ;;
+    doctor) printf 'Usage: vortexa doctor [--check|--repair]
+' ;;
+    maintenance) printf 'Usage: vortexa maintenance [status|on|off]
+' ;;
+    update-nodes) printf 'Usage: vortexa update-nodes [comma-separated IDs]
+' ;;
+    menu|status|version|release|reset-user|reset-pass|set-domain|set-port|set-path|set-token|update|restart|repair|repair-services|logs|backup|set-bot|health|uninstall|reinstall)
+      printf 'Usage: vortexa %s
+' "$command" ;;
+    *) printf '%s
+' 'Usage: vortexa [command]'       '  status, version, doctor, health, logs'       '  backup, update, restart, repair, maintenance'       '  node, account, update-nodes'       '  reset-user, reset-pass, set-domain, set-port, set-path, set-token, set-bot'       '  uninstall, reinstall, menu'       'Use vortexa <command> --help for command usage.' ;;
+  esac
+}
+
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" ]]; then
+  usage "${2:-}"
+  exit 0
+fi
+if [[ "${2:-}" == "--help" || "${2:-}" == "-h" ]]; then
+  usage "$1"
+  exit 0
+fi
+
 [[ $EUID -eq 0 ]] || die "Please run as root (sudo vortexa)."
 
 INSTALL_ROOT=/opt/autoscript
@@ -675,9 +705,9 @@ update_now() {
   fi
   # Discard any local edits before switching branches so the checkout cannot
   # abort with "local changes would be overwritten".
-  git reset --hard HEAD 2>/dev/null || true
-  git checkout -f -B "$REPO_BRANCH" "origin/${REPO_BRANCH}"
-  git reset --hard "origin/${REPO_BRANCH}"
+  backup_now || die "Update stopped because the backup failed."
+  git diff --quiet && git diff --cached --quiet || die "Commit or restore local changes before updating."
+  git checkout -B "$REPO_BRANCH" "origin/${REPO_BRANCH}"
   if [[ -f "$INSTALL_ROOT/backend/cli.sh" ]]; then
     install -m 755 "$INSTALL_ROOT/backend/cli.sh" /usr/local/bin/vortexa
     ln -sf /usr/local/bin/vortexa /usr/local/bin/autoscript 2>/dev/null || true
@@ -977,12 +1007,36 @@ EOF
 # Diagnose (and fix) a panel URL that refuses/closes connections.
 panel_doctor() {
   local script="$INSTALL_ROOT/backend/scripts/panel-health.sh"
-  [[ -f "$script" ]] || { warn "panel-health.sh not found — run 'vortexa update' first."; return 1; }
-  if [[ "${1:-}" == "--check" ]]; then
-    bash "$script"
-  else
-    bash "$script" --repair
-  fi
+  [[ -f "$script" ]] || die "Doctor is missing. Run 'vortexa update'."
+  case "${1:-}" in
+    ""|--check) bash "$script" ;;
+    --repair) bash "$script" --repair ;;
+    *) usage doctor >&2; return 2 ;;
+  esac
+}
+
+account_list() {
+  local limit="${1:-50}"
+  [[ "$limit" =~ ^[1-9][0-9]{0,2}$ ]] && (( limit <= 500 )) || die "Limit must be from 1 to 500."
+  "$VENV_PY" - "$DB_PATH" "$limit" <<'PY'
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+try:
+    uri = Path(sys.argv[1]).resolve().as_uri() + "?mode=ro"
+    with sqlite3.connect(uri, uri=True, timeout=3) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute(
+            "SELECT id, username, protocol, status, expires_at FROM accounts "
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            (int(sys.argv[2]),),
+        )
+        print(json.dumps([dict(row) for row in rows], indent=2))
+except sqlite3.Error as error:
+    sys.exit(f"Unable to read accounts: {error}")
+PY
 }
 
 set_token() {
@@ -1060,6 +1114,19 @@ case "${1:-}" in
   set-token)      set_token ;;
   update)         update_now ;;
   update-nodes)   update_all_nodes "${2:-}" ;;
+  node|nodes)
+    case "${2:-status}" in
+      status) show_status ;;
+      update) update_all_nodes "${3:-}" ;;
+      *) usage node >&2; exit 2 ;;
+    esac
+    ;;
+  account|accounts)
+    case "${2:-list}" in
+      list) account_list "${3:-}" ;;
+      *) usage account >&2; exit 2 ;;
+    esac
+    ;;
   restart)        restart_services ;;
   maintenance)
     case "${2:-status}" in
@@ -1078,5 +1145,5 @@ case "${1:-}" in
   uninstall)      uninstall_all ;;
   reinstall)      reinstall_panel ;;
   ""|menu)        menu ;;
-  *) echo "usage: vortexa [version|status|reset-user|reset-pass|set-domain|set-port|set-path|set-token|update|update-nodes [ids]|restart|repair|repair-services|logs|backup|set-bot|doctor|health|uninstall|reinstall]"; exit 1;;
+  *) usage >&2; die "Unknown command: $1" ;;
 esac

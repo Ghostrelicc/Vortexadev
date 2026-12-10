@@ -29,6 +29,8 @@ import json
 import pathlib
 import time
 
+from ..ssh_namespace import LOGIN_PREFIX
+
 STATE = pathlib.Path("/var/lib/autoscript-node/quota.json")
 GIB = 1024 ** 3
 
@@ -222,7 +224,7 @@ def _over_quota(user: dict) -> str:
         # quotas while the panel was unreachable.
         name = str(user.get("username") or "").strip()
         if name:
-            row = (_state.get(name) or _state.get(f"vortexa-{name}")
+            row = (_state.get(name) or _state.get(f"{LOGIN_PREFIX}{name}")
                    or _state.get(f"grvpn-{name}") or {})
     if row.get("day") != _today():
         row = {**row, "dayBytes": 0}

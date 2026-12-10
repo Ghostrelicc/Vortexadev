@@ -326,6 +326,7 @@ def test_reality_chain_uses_two_loopback_hops(monkeypatch):
     fronts = xray_config._front_inbounds(buckets, False)
     assert [(x["tag"], x["listen"], x["port"]) for x in fronts] == [("reality-tcp", "0.0.0.0", 443), ("reality-xhttp", "127.0.0.1", 18445), ("front-tls-443", "127.0.0.1", 18443)]
     assert fronts[0]["settings"]["clients"][0]["flow"] == "xtls-rprx-vision"
+    assert fronts[0]["streamSettings"]["realitySettings"]["serverNames"] == ["tcp.example.com", "xhttp.example.com"]
     assert "flow" not in fronts[1]["settings"]["clients"][0]
 
 
@@ -340,7 +341,9 @@ def test_reality_tcp_preserves_udp443_vision_and_xhttp_has_no_flow(monkeypatch):
     assert fronts[0]["settings"]["clients"][0]["flow"] == "xtls-rprx-vision-udp443"
     assert "flow" not in fronts[1]["settings"]["clients"][0]
     assert fronts[1]["streamSettings"]["xhttpSettings"] == {"mode": "stream-one", "path": "/playback"}
-    assert fronts[0]["settings"]["fallbacks"] == [{"dest": 18445, "xver": 1}]
+    tls_front = next(front for front in fronts if front["tag"] == "front-tls-443")
+    assert tls_front["settings"]["fallbacks"][0]["dest"] == "127.0.0.1:8082"
+    assert fronts[0]["settings"]["fallbacks"] == [{"dest": "127.0.0.1:18445", "xver": 1}]
     assert fronts[0]["streamSettings"]["realitySettings"]["dest"] == "127.0.0.1:18443"
     assert fronts[1]["streamSettings"]["security"] == "none"
 

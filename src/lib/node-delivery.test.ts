@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { sshLoginName } from "./ssh-login";
 import { accountDelivery, deliverySummary } from "./node-delivery";
 import type { AppliedNodeReport } from "./node-applied.functions";
 
@@ -16,8 +17,14 @@ describe("account delivery indicator", () => {
     expect(accountDelivery(next, { username: "new-user", protocol: "vless" })).toBe("pushed");
   });
   it("matches an SSH account by its node login handle", () => {
-    const ssh = { ...report, accountIds: [], users: { xray: [], ssh: ["vortexa-ibrahim"], zivpn: [] } };
+    const ssh = { ...report, accountIds: [], users: { xray: [], ssh: [sshLoginName("ibrahim")], zivpn: [] } };
     expect(accountDelivery(ssh, { username: "ibrahim", protocol: "ssh" })).toBe("pushed");
+  });
+  it("uses the current SSH login namespace for imported usernames", () => {
+    expect(sshLoginName("vortexa-username")).toBe("newbarnd-username");
+    const login = sshLoginName("a".repeat(80));
+    expect(login).toHaveLength(32);
+    expect(sshLoginName(login)).toBe(login);
   });
   it("counts a confirmed account id as delivered even if the name differs", () => {
     expect(accountDelivery(report, { id: "acct-a", username: "renamed", protocol: "vless" })).toBe("pushed");

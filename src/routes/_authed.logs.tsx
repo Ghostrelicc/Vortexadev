@@ -28,9 +28,9 @@ function LogsPage() {
   const navigate = useNavigate({ from: "/logs" });
   return (
     <PageBody>
-      <PageHeader title="Logs" />
+      <PageHeader title="Activity logs" />
       <Tabs value={tab} onValueChange={(v) => navigate({ search: { tab: v as Tab }, replace: true })}>
-        <TabsList>
+        <TabsList aria-label="Log category" className="grid h-auto w-full grid-cols-3 sm:inline-flex sm:w-auto">
           <TabsTrigger value="users" className="gap-1.5 text-xs"><Users className="h-3.5 w-3.5" />Users</TabsTrigger>
           <TabsTrigger value="wallet" className="gap-1.5 text-xs"><Wallet className="h-3.5 w-3.5" />Wallet</TabsTrigger>
           <TabsTrigger value="nodes" className="gap-1.5 text-xs"><Server className="h-3.5 w-3.5" />Nodes</TabsTrigger>

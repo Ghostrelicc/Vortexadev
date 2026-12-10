@@ -239,11 +239,11 @@ export function formatMoney(cents: number) {
 
 /** format bytes to human readable string (GB, MB, etc) */
 export function formatBytes(bytes: number, decimals = 2) {
-  if (!bytes) return "0 B";
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const k = 1024;
-  const dm = decimals < 0 ? 0 : decimals;
+  const dm = Number.isFinite(decimals) ? Math.min(100, Math.max(0, Math.trunc(decimals))) : 2;
   const sizes = ["B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  const i = Math.min(sizes.length - 1, Math.max(0, Math.floor(Math.log(bytes) / Math.log(k))));
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + " " + sizes[i];
 }
 
@@ -722,7 +722,7 @@ export interface BulkCreateJob {
   startedAt: string; finishedAt?: string | null;
 }
 
-export interface LiveConnection { id: string; username: string; protocol: Protocol; ip: string; connectedAt: string; rxBytes: number; txBytes: number; accountId?: string; country?: string; upBps?: number; downBps?: number; city?: string; sharedRate?: number; device?: string;
+export interface LiveConnection { nodeIds?: string[]; id: string; username: string; protocol: Protocol; ip: string; connectedAt: string; rxBytes: number; txBytes: number; accountId?: string; country?: string; upBps?: number; downBps?: number; city?: string; sharedRate?: number; device?: string;
   /** Last time the node actually observed this session (ISO). */
   lastSeenAt?: string;
   /** Same observation as epoch milliseconds; 0/undefined on legacy agents. */
@@ -1052,7 +1052,7 @@ export const api = {
   },
   connections: {
     async list() { return req<LiveConnection[]>("/connections"); },
-    async kick(id: string) { const res = await req<any>(`/connections/kick/${id}`, { method: "POST" }); invalidateFeed(); void getFeed(); return res; },
+    async kick(id: string) { const res = await req<{ ok: boolean; disconnected: number; failedNodes?: string[] }>(`/connections/${encodeURIComponent(id)}/kick`, { method: "POST" }); invalidateFeed(); void getFeed(); return res; },
     async kickAll(accountId?: string) { const res = await req<any>("/connections/kick-all", { method: "POST", body: JSON.stringify({ accountId }) }); invalidateFeed(); void getFeed(); return res; },
   },
   backups: {

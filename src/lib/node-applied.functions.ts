@@ -8,6 +8,7 @@
 // pushUsersToNode() at push time, so every surface can read the same number.
 
 import { createServerFn } from "@tanstack/react-start";
+import { getRequest } from "@tanstack/react-start/server";
 
 export interface AppliedNodeReport {
   nodeId: string;
@@ -53,6 +54,9 @@ export interface AppliedNodeReport {
 
 export const getNodeAppliedReport = createServerFn({ method: "GET" }).handler(
   async (): Promise<{ nodes: AppliedNodeReport[]; fleetPushed: number }> => {
+    const { requireAdmin } = await import("@/lib/panel-security");
+    const denied = requireAdmin(getRequest());
+    if (denied) throw denied;
     const { readAllNodeApplied, readNodeApplied, appliedAccountCount } = await import(
       "@/lib/node-applied-store.server"
     );

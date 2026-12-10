@@ -8,11 +8,13 @@ Type=simple
 EnvironmentFile=/etc/autoscript/agent.env
 Environment=HOST=127.0.0.1
 Environment=NODE_ENV=production
+Environment=SERVER_SHUTDOWN_TIMEOUT=10
 Environment=PANEL_ROLE=worker
 WorkingDirectory=/opt/autoscript
 ExecStart=/bin/sh -c 'PORT=${WORKER_INTERNAL_PORT:-3010} exec /usr/bin/node /opt/autoscript/backend/worker.mjs'
 Restart=on-failure
 RestartSec=3
+TimeoutStopSec=15
 User=root
 NoNewPrivileges=false
 ProtectSystem=full

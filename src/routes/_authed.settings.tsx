@@ -1,3 +1,4 @@
+import { ErrorState } from "@/components/error-state";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, Suspense } from "react";
@@ -71,7 +72,7 @@ const PROTOS: Protocol[] = ["ssh","vmess","vless","trojan"];
 
 function SettingsPage() {
   const { data: s } = useQuery({ queryKey: ["status"], queryFn: () => api.system.status(), staleTime: 30_000, placeholderData: (prev) => prev });
-  const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: () => api.settings.get(), staleTime: 30_000, placeholderData: (prev) => prev });
+  const { data: settings, isError: settingsFailed, refetch: refetchSettings } = useQuery({ queryKey: ["settings"], queryFn: () => api.settings.get(), staleTime: 30_000, placeholderData: (prev) => prev });
   const [f, setF] = useState<any>({});
   const [xrayReleases, setXrayReleases] = useState<string[]>([]);
   const [xrayTarget, setXrayTarget] = useState("");
@@ -248,7 +249,19 @@ function SettingsPage() {
   };
 
 
-  if (!settings) return <SettingsSkeleton />;
+  if (!settings) {
+    if (!settingsFailed) return <SettingsSkeleton />;
+    return (
+      <PageBody>
+        <PageHeader title="Settings" />
+        <ErrorState
+          title="Settings unavailable"
+          message="The panel could not load your settings."
+          onRetry={() => void refetchSettings()}
+        />
+      </PageBody>
+    );
+  }
   return (
 
     <PageBody>

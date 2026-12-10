@@ -319,7 +319,7 @@ def _inbound(proto: str, kind: str, clients: list[dict], sniff: bool = False, xh
         # Last hop of the raw-TCP chain: anything that is not a trojan
         # handshake goes to nginx, so WS / xHTTP / gRPC keep working on the
         # same public port Xray fronts for raw TCP.
-        settings["fallbacks"] = [{"dest": NGINX_FALLBACK_HTTP, "xver": 1 if nginx_fallback_proxy() else 0}]
+        settings["fallbacks"] = [{"dest": f"127.0.0.1:{NGINX_FALLBACK_HTTP}", "xver": 1 if nginx_fallback_proxy() else 0}]
 
     stream = _stream(kind, path_for(proto, kind), XHTTP_KIND_MODES.get(kind, xhttp_mode))
     if kind in HTTP_KINDS:
@@ -427,7 +427,7 @@ def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
     nginx_xver = 1 if nginx_fallback_proxy() else 0
 
     def vless_front(tag: str, port: int, tls: bool, listen: str = "0.0.0.0") -> dict:
-        fallbacks = ([{"alpn": "h2", "dest": NGINX_FALLBACK_H2C, "xver": nginx_xver}] if tls else []) + [{"dest": trojan_dest, "xver": 1}]
+        fallbacks = ([{"alpn": "h2", "dest": f"127.0.0.1:{NGINX_FALLBACK_H2C}", "xver": nginx_xver}] if tls else []) + [{"dest": f"127.0.0.1:{trojan_dest}", "xver": 1}]
         clients = copy.deepcopy(buckets[("vless", "tcp")])
         # XTLS Vision needs TLS (or REALITY); on a plaintext front it is invalid.
         if not tls:
@@ -463,7 +463,10 @@ def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
                     # Dispatch decrypted HTTP to XHTTP rather than asking a second
                     # REALITY hop to authenticate the identical ClientHello.
                     tcp = reality_front("reality-tcp", 443, "rtcp", reality["tcp"], FRONT_TLS_LOOPBACK_PORT)
-                    tcp["settings"]["fallbacks"] = [{"dest": REALITY_XHTTP_LOOPBACK_PORT, "xver": 1}]
+                    tcp["settings"]["fallbacks"] = [{"dest": f"127.0.0.1:{REALITY_XHTTP_LOOPBACK_PORT}", "xver": 1}]
+                    tls_settings = tcp["streamSettings"]["realitySettings"]
+                    for key in ("serverNames", "shortIds"):
+                        tls_settings[key] = list(dict.fromkeys(tls_settings[key] + reality["xhttp"][key]))
                     xh = reality_front("reality-xhttp", REALITY_XHTTP_LOOPBACK_PORT, "rxh", reality["xhttp"], FRONT_TLS_LOOPBACK_PORT)
                     xh["streamSettings"]["security"] = "none"
                     xh["streamSettings"].pop("realitySettings", None)
@@ -1360,7 +1363,7 @@ def attach_shared_fallbacks(inbounds: list[dict], errors: dict | None = None) ->
                 errors[i["tag"][4:]] = f"port {meta['port']} front is not active on this node"
             continue
         fb = front.setdefault("settings", {}).setdefault("fallbacks", [])
-        fb.insert(0, {"path": meta["path"], "dest": i["port"], "xver": 1})
+        fb.insert(0, {"path": meta["path"], "dest": "127.0.0.1:" + str(i["port"]), "xver": 1})
         _accept_proxy(i.setdefault("streamSettings", {}))
         keep.append(i)
     return keep

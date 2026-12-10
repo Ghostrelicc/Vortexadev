@@ -137,7 +137,7 @@ function BotPage() {
             }
           >
             <Field label="Bot token" hint="Get one from @BotFather.">
-              <Input placeholder="123456:ABC…" value={f.token ?? ""} onChange={(e) => patch({ token: e.target.value })} />
+              <Input type="password" autoComplete="off" placeholder="123456:ABC…" value={f.token ?? ""} onChange={(e) => patch({ token: e.target.value })} />
             </Field>
             <Field label="Admin chat ID" hint={<>Receives new-payment notifications. The first user who runs <code>/admin</code> when this is empty is auto-registered.</>}>
               <Input placeholder="e.g. 123456789" value={f.adminChatId ?? ""} onChange={(e) => patch({ adminChatId: e.target.value })} />

@@ -60,9 +60,7 @@ export function RouteError({ error, reset }: { error: unknown; reset?: () => voi
   // is exhausted. Be honest about which, and hand over real controls.
   const message = stale
     ? "This page was updated on the server, but it couldn't refresh automatically. Reload to load the latest version."
-    : (error as Error)?.message ||
-      (typeof error === "string" ? error : "") ||
-      "Something went wrong while rendering this page.";
+    : "This page could not finish loading. Retry or return to the dashboard.";
 
   return (
     <div className="p-4">

@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/panel-security";
 import { createFileRoute } from '@tanstack/react-router';
 import { upstreamGetOr } from '@/lib/panel-upstream.server';
 
@@ -5,6 +6,8 @@ export const Route = createFileRoute('/api/admin/users')({
   server: {
     handlers: {
       GET: async ({ request }) => {
+        const denied = requireAdmin(request);
+        if (denied) return denied;
         // Bot users come from the bot_users table (/admin/bot-users), NOT from
         // /accounts. Reading /accounts returned VPN accounts with no linked
         // Telegram identity, which rendered as "User null" / "Invalid Date".

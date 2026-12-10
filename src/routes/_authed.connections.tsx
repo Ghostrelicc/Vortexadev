@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, Suspense, lazy } from "react";
+import { useEffect, useMemo, useState, Suspense, lazy } from "react";
 
 import { CountryFlag } from "@/components/ui/country-flag";
 import { Activity, Server, X, Users, ArrowDown, ArrowUp } from "lucide-react";
@@ -21,7 +21,7 @@ import { api, formatBytes, PROTOCOL_LABELS, type LiveConnection } from "@/lib/ap
 const SpeedHistoryCard = lazy(() =>
   import("@/components/speed-history-card").then((m) => ({ default: m.SpeedHistoryCard })),
 );
-import { useFleetSessions, type NodeSessionRow } from "@/lib/node-sessions-store";
+import { freshConnections, useFleetSessions, type NodeSessionRow } from "@/lib/node-sessions-store";
 import { countryName, flagFor, listNodes, nodeForKey, type NodeRow } from "@/lib/nodes-store";
 import { toast } from "sonner";
 import { SmoothBytes, SmoothText } from "@/components/smooth-value";
@@ -44,23 +44,31 @@ export const Route = createFileRoute("/_authed/connections")({
 
 function LivePage() {
   const qc = useQueryClient();
-  const { data } = useQuery({
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 4000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const { data, dataUpdatedAt } = useQuery({
     queryKey: ["connections"],
     queryFn: () => api.connections.list(),
-    staleTime: 30_000,
-    refetchInterval: 12000,
-    placeholderData: (prev) => prev,
+    staleTime: 4000,
+    refetchInterval: 8000,
   });
   const kick = useMutation({
     onError: (e: Error) => toast.error(e?.message || "Action failed"),
     mutationFn: (id: string) => api.connections.kick(id),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["connections"] });
-      toast.success("Connection dropped");
+    onSuccess: (result, id) => {
+      if (!result.failedNodes?.length) {
+        qc.setQueryData<LiveConnection[]>(["connections"], (rows) => rows?.filter((row) => row.id !== id));
+      }
+      void qc.invalidateQueries({ queryKey: ["connections"] });
+      if (result.failedNodes?.length) toast.warning("Disconnected on some nodes. Other nodes could not confirm.");
+      else toast.success("Connection dropped");
     },
   });
 
-  const rows = data ?? [];
+  const rows = useMemo(() => freshConnections(data ?? [], dataUpdatedAt, now), [data, dataUpdatedAt, now]);
   const activeUsers = new Set(rows.map((r) => r.accountId ?? r.username)).size;
   const perUser = new Map<string, { up: number; down: number }>();
   for (const r of rows) {
@@ -377,6 +385,7 @@ function LivePage() {
                         variant="ghost"
                         size="sm"
                         className="text-destructive hover:bg-destructive/10"
+                        disabled={kick.isPending || !["ssh", "vless", "vmess", "trojan"].includes(r.protocol) || !r.ip || r.ip.startsWith("via ")}
                         onClick={() => kick.mutate(r.id)}
                       >
                         <X className="mr-1 h-3.5 w-3.5" /> Kick
@@ -434,7 +443,19 @@ function LivePage() {
                     measured on node
                   </TableCell>
                   <TableCell className="mono text-xs">—</TableCell>
-                  <TableCell className="text-right text-xs text-muted-foreground">—</TableCell>
+                  <TableCell className="text-right text-xs text-muted-foreground">
+                    {s.accountId && s.ip && ["ssh", "vless", "vmess", "trojan"].includes(s.protocol) ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-destructive hover:bg-destructive/10"
+                        disabled={kick.isPending || s.ip.startsWith("via ")}
+                        onClick={() => kick.mutate(`${s.accountId}:${s.ip}`)}
+                      >
+                        <X className="mr-1 h-3.5 w-3.5" /> Kick
+                      </Button>
+                    ) : "—"}
+                  </TableCell>
                 </TableRow>
               ));
             })()}

@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
  * sites keep working unchanged.
  */
 const badgeVariants = cva(
-  "inline-flex items-center gap-1.5 rounded-md border font-semibold tracking-tight whitespace-nowrap transition-[color,background-color,border-color,box-shadow] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+  "inline-flex items-center gap-1.5 rounded-full border font-semibold tracking-tight whitespace-nowrap transition-[color,background-color,border-color,box-shadow] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
   {
     variants: {
       variant: {
@@ -96,11 +96,9 @@ export interface StatusChipProps extends Omit<BadgeProps, "variant"> {
   label?: string;
 }
 
-/** Status-first chip: dot always on, pulse automatic for live-positive states. */
 function StatusChip({ status, label, dot = true, pulse, children, ...props }: StatusChipProps) {
-  const isLive = status === "online" || status === "active";
   return (
-    <Badge variant={STATUS_VARIANT[status]} dot={dot} pulse={pulse ?? isLive} {...props}>
+    <Badge variant={STATUS_VARIANT[status]} dot={dot} pulse={pulse} {...props}>
       {children ?? label ?? status}
     </Badge>
   );

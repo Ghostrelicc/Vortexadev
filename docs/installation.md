@@ -84,8 +84,10 @@ empty per-process views.
 **Verify the stack is wired correctly** (all four should be `true` / `"shared"`):
 
 ```bash
-curl -s http://127.0.0.1:"$(grep -oP "WEB_INTERNAL_PORT='\K[0-9]+" /etc/autoscript/agent.env)"/api/status \
-  | jq '.runtime | {postgres:.flags.postgres, redis:.redis.connected, queue:.queue.consuming, feed:.feed.source}'
+source /etc/autoscript/agent.env
+printf 'header = "X-Internal-Token: %s"\n' "$BOT_INTERNAL_TOKEN" |
+  curl --fail --silent --show-error --config - "http://127.0.0.1:${WEB_INTERNAL_PORT}/api/status" |
+  jq '.runtime | {postgres:.flags.postgres, redis:.redis.connected, queue:.queue.consuming, feed:.feed.source}'
 ```
 
 **Multi-box** (documented, not automated by the profile): point `PANEL_PG_URL` and

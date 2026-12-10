@@ -123,7 +123,7 @@ export async function fetchMasterBeat(): Promise<Record<string, MasterBeat>> {
     const [status, totals, live, accounts, settings, ver] = await Promise.all([
       api.system.status(),
       api.system.totals().catch(() => null),
-      api.connections.list().catch(() => [] as Array<{ username: string; ip?: string; protocol?: string; connectedAt?: string }>),
+      api.connections.list().catch(() => []),
       // This must be a complete authoritative snapshot. Never turn a failed
       // account read into []: posting that fallback would erase master-node
       // usage until the next successful refresh.
@@ -212,7 +212,11 @@ export async function fetchMasterBeat(): Promise<Record<string, MasterBeat>> {
 
     // Online = a user that actually moved bytes this beat, or holds a live
     // session on the panel. Zero traffic + no session ⇒ not online (no fakes).
-    const sessionUsers = (Array.isArray(live) ? live : [])
+    const localSessions = live.filter((connection) =>
+      !connection.nodeIds?.length || connection.nodeIds.includes(master.id) ||
+      connection.nodeIds.includes("local-01"),
+    );
+    const sessionUsers = localSessions
       .map((c) => String(c.username ?? "").trim())
       .filter(Boolean);
     const onlineUsers = Array.from(new Set([...sessionUsers, ...Object.keys(userDelta)]));
@@ -264,7 +268,7 @@ export async function fetchMasterBeat(): Promise<Record<string, MasterBeat>> {
       onlineUsers,
       userDelta,
       // Full session detail for the master, exactly like a remote node reports.
-      sessions: (Array.isArray(live) ? live : []).map((c) => ({
+      sessions: localSessions.map((c) => ({
         user: String(c.username ?? ""),
         ip: String(c.ip ?? ""),
         protocol: String(c.protocol ?? "xray"),

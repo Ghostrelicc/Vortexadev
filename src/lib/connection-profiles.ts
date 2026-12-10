@@ -222,6 +222,7 @@ function xrayLink(
       ...(serviceName ? { path: serviceName } : path ? { path } : {}),
       tls: sec === "tls" ? "tls" : "",
       sni: sec === "tls" ? serverName : "",
+      ...(sec === "tls" && net === "grpc" ? { alpn: "h2" } : {}),
       ...(insecure ? { allowInsecure: true, verify_cert: false } : {}),
       ...(net === "xhttp" && opts.xhttpMode ? { mode: opts.xhttpMode } : {}),
     };

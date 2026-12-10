@@ -157,28 +157,8 @@ async function handleTrafficTotalsFallback(request: Request): Promise<Response |
   if (request.method !== "GET") return undefined;
   if (stripMountPrefix(url.pathname) !== "/api/traffic/totals") return undefined;
 
-  const { panelTrafficBuckets } = await import("./routes/api/traffic");
-  const nodeId = url.searchParams.get("nodeId");
-  const buckets = panelTrafficBuckets("100y", nodeId);
-  let rxBytes = 0;
-  let txBytes = 0;
-  let nicRxBytes = 0;
-  let nicTxBytes = 0;
-  for (const b of buckets) {
-    rxBytes += b.rxBytes || 0;
-    txBytes += b.txBytes || 0;
-    nicRxBytes += b.nicRxBytes ?? 0;
-    nicTxBytes += b.nicTxBytes ?? 0;
-  }
-  return Response.json(
-    {
-      rxBytes: nicRxBytes > 0 ? nicRxBytes : rxBytes,
-      txBytes: nicTxBytes > 0 ? nicTxBytes : txBytes,
-      vpnRxBytes: rxBytes,
-      vpnTxBytes: txBytes,
-    },
-    { headers: { "cache-control": "no-store" } },
-  );
+  const { getTrafficTotals } = await import("./routes/api/traffic.totals");
+  return getTrafficTotals(request);
 }
 
 // nginx strips the /dash prefix before proxying, so SSR would render with no

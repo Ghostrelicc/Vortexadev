@@ -1268,7 +1268,6 @@ def _kill_ssh(user: str, ip: str) -> None:
         sshsess.kill(user, ip)
     except Exception:
         pass
-    _sh(["bash", "-c", "pkill -f 'sshd:.*%s.*%s' || true" % (user, ip)])
 
 
 # ── main loop ────────────────────────────────────────────────────────────

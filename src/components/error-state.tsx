@@ -21,7 +21,7 @@ export function ErrorState({
   children?: React.ReactNode;
 }) {
   return (
-    <Card className={cn("mx-auto max-w-xl border-border/60 bg-card/60 p-6 backdrop-blur", className)}>
+    <Card role="alert" className={cn("mx-auto max-w-xl border-border bg-card p-4 sm:p-6", className)}>
       <div className="flex items-center gap-2 text-warning">
         <AlertTriangle className="h-4 w-4" />
         <span className="text-sm font-semibold">{title}</span>

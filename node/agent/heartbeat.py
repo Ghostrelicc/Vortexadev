@@ -19,6 +19,7 @@ from .handshake import handshake, cert_fingerprint
 from .http_client import async_client
 from . import xray_stats
 from . import nodecrypto
+from .ssh_namespace import LOGIN_PREFIX, PREVIOUS_LOGIN_PREFIX
 
 # Capabilities advertised on every beat (signature + sealing algorithms).
 _CAPS = nodecrypto.caps()
@@ -803,12 +804,13 @@ def _ledger_name_variants(name: str) -> set[str]:
     # Both login prefixes: `vortexa-` is current, `grvpn-` is the legacy
     # spelling still present on nodes that have not renamed their users yet.
     stem = n
-    for pre in ("vortexa-", "grvpn-"):
+    for pre in (LOGIN_PREFIX, PREVIOUS_LOGIN_PREFIX, "grvpn-"):
         if stem.startswith(pre):
             stem = stem[len(pre):]
             break
     out.add(stem)
-    out.add(f"vortexa-{stem}")
+    out.add(f"{LOGIN_PREFIX}{stem}")
+    out.add(f"{PREVIOUS_LOGIN_PREFIX}{stem}")
     out.add(f"grvpn-{stem}")
     return out
 

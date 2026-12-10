@@ -13,6 +13,7 @@
 
 import { createFileRoute } from "@tanstack/react-router";
 import { kvGet, kvPut } from "@/lib/panel-store.server";
+import { requireAdmin } from "@/lib/panel-security";
 import { listTombstones } from "@/lib/node-tombstone.server";
 
 const KEY = "panelInstallId.v1";
@@ -48,12 +49,12 @@ function installId(): string {
 export const Route = createFileRoute("/api/public/panel-identity")({
   server: {
     handlers: {
-      GET: async () =>
+      GET: async ({ request }) =>
         Response.json(
           {
             ok: true,
             installId: installId(),
-            deletedNodes: Object.keys(listTombstones()),
+            ...(requireAdmin(request) ? {} : { deletedNodes: Object.keys(listTombstones()) }),
           },
           { headers: { "cache-control": "no-store" } },
         ),

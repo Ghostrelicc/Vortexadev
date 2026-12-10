@@ -1011,6 +1011,7 @@ def _migrate(con: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_accounts_proto_created_id "
         "ON accounts(protocol, created_at DESC, id DESC)"
     )
+    con.execute("CREATE INDEX IF NOT EXISTS idx_accounts_username_lower ON accounts(lower(username))")
     # Backfill sub_token for legacy accounts so every account has a working /sub/{tok} link.
     try:
         missing = con.execute("SELECT id FROM accounts WHERE COALESCE(sub_token,'') = ''").fetchall()
@@ -1250,6 +1251,19 @@ def make_token(sub: str) -> str:
                       JWT_SECRET, algorithm=JWT_ALG)
 
 
+def _verified_admin_subject(token: str) -> str:
+    if not token or len(token) > 4096:
+        raise JWTError("Invalid token")
+    claims = jwt.decode(
+        token, JWT_SECRET, algorithms=[JWT_ALG],
+        options={"require_exp": True, "require_sub": True},
+    )
+    subject = claims.get("sub")
+    if not isinstance(subject, str) or not subject.strip():
+        raise JWTError("Invalid subject")
+    return subject
+
+
 def require_auth(request: Request, creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)) -> str:
     # Accept the internal bot token as a synthetic caller so the Telegram bot
     # can reach admin endpoints without a panel JWT.
@@ -1260,7 +1274,7 @@ def require_auth(request: Request, creds: Optional[HTTPAuthorizationCredentials]
     if not token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing token")
     try:
-        sub = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])["sub"]
+        sub = _verified_admin_subject(token)
     except JWTError:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Bad token")
     # Remember where the administrator is working from: IP-limit strikes must
@@ -1287,7 +1301,7 @@ def _proxy_caller_is_admin(request: Request) -> bool:
     if not token:
         return False
     try:
-        return bool(jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG]).get("sub"))
+        return bool(_verified_admin_subject(token))
     except Exception:
         return False
 
@@ -1802,10 +1816,16 @@ def username_owner(username: str, *, allow_uuid: str = "", protocol: str = "") -
     if not u:
         return None
     plane = account_plane(protocol) if protocol else ""
+    names = {u}
+    if plane == "ssh":
+        stem = ssh_login_stem(u)
+        names.update(_prefixed_login(stem, prefix).lower() for prefix in SSH_LEGACY_LOGIN_PREFIXES)
+        names.add(stem)
+    marks = ", ".join("?" for _ in names)
     with db() as c:
         rows = c.execute(
-            "SELECT id, protocol, username, uuid FROM accounts WHERE lower(username) = ?",
-            (u,),
+            f"SELECT id, protocol, username, uuid FROM accounts WHERE lower(username) IN ({marks})",
+            tuple(sorted(names)),
         ).fetchall()
     allow = (allow_uuid or "").strip().lower()
     for r in rows:
@@ -1830,23 +1850,21 @@ def username_conflict_detail(row: sqlite3.Row) -> str:
 
 
 
-# The Linux login every SSH account gets on a node. Changed from "grvpn-" so
-# admins get a login they can predict and type: panel account `ibrahim` is
-# `vortexa-ibrahim` on the box. "grvpn-" stays readable forever as a LEGACY
-# spelling — nodes installed before this build still have grvpn-* users, and
-# usage/session/quota lookups must keep matching them until they are renamed.
-SSH_LOGIN_PREFIX = "vortexa-"
-SSH_LEGACY_LOGIN_PREFIXES = ("grvpn-",)
+_SSH_NAMESPACE = json.loads(
+    (Path(__file__).resolve().parents[2] / "node" / "agent" / "ssh-namespace.json").read_text(encoding="utf-8")
+)
+SSH_LOGIN_PREFIX = _SSH_NAMESPACE["loginPrefix"]
+SSH_LEGACY_LOGIN_PREFIXES = (_SSH_NAMESPACE["previousPrefix"], "grvpn-")
 
 
 def ssh_login_stem(name: str) -> str:
-    """Strip any known login prefix, so applying the prefix is idempotent and
-    never produces `vortexa-grvpn-bob`."""
     n = str(name or "").strip()
-    for pre in (SSH_LOGIN_PREFIX, *SSH_LEGACY_LOGIN_PREFIXES):
-        if n.lower().startswith(pre):
-            return n[len(pre):]
-    return n
+    prefixes = (SSH_LOGIN_PREFIX, *SSH_LEGACY_LOGIN_PREFIXES)
+    while True:
+        prefix = next((pre for pre in prefixes if n.lower().startswith(pre)), None)
+        if not prefix:
+            return n.lstrip("-")
+        n = n[len(prefix):]
 
 
 def _prefixed_login(stem: str, prefix: str) -> str:
@@ -1891,7 +1909,7 @@ def ssh_login_names(username: str, account_id: object = None) -> list[str]:
     out: list[str] = []
     stem = ssh_login_stem(username)
     for name in (ssh_login_username(username),
-                 _prefixed_login(stem, "grvpn-"),
+                 *(_prefixed_login(stem, prefix) for prefix in SSH_LEGACY_LOGIN_PREFIXES),
                  legacy_ssh_id_login(account_id),
                  legacy_ssh_login_username(username)):
         if name and name not in out:
@@ -3988,7 +4006,13 @@ def active_ips_for_account(a: dict) -> list[dict[str, str]]:
     if proto in {"vless", "vmess", "trojan"}:
         try:
             emap = _xray_active_ips_map()
-            hits = emap.get(a.get("username") or "", {})
+            hits = {}
+            for value in (a.get("username"), a.get("id"), a.get("account_uuid"), a.get("uuid")):
+                if not value:
+                    continue
+                for ip, info in emap.get(str(value), {}).items():
+                    if ip not in hits or info["ts"] > hits[ip]["ts"]:
+                        hits[ip] = info
             if not hits:
                 return []
             from datetime import datetime as _dt, timezone as _tz
@@ -4029,7 +4053,9 @@ def active_ips_for_account(a: dict) -> list[dict[str, str]]:
 
 
 
-def _ssh_active_ips_by_account(accounts: Iterable[dict]) -> dict[str, list[dict[str, str]]]:
+def _ssh_active_ips_by_account(
+    accounts: Iterable[dict], *, kick_ip: str = "", terminated: set[str] | None = None,
+) -> dict[str, list[dict[str, str]]]:
     """Read every managed SSH account's live peers from one system-wide scan.
 
     ``/connections`` is polled frequently.  Its old per-account path spawned
@@ -4093,11 +4119,24 @@ def _ssh_active_ips_by_account(accounts: Iterable[dict]) -> dict[str, list[dict[
         if local_port not in listen_ports:
             continue
         ip = peer.rsplit(":", 1)[0].strip("[]").replace("::ffff:", "")
+        if terminated is not None:
+            if ip == kick_ip:
+                for pid in hits:
+                    if pid in terminated or pid_to_login.get(pid) != login:
+                        continue
+                    try:
+                        os.kill(int(pid), 9)
+                        terminated.add(pid)
+                    except OSError:
+                        continue
+            continue
         if ip in {"127.0.0.1", "0.0.0.0", "::1"}:
             loopback_ports.setdefault(aid, []).append(local_port)
         elif ip:
             peers.setdefault(aid, {}).setdefault(ip, local_port)
 
+    if terminated is not None:
+        return {}
     software_by_ip = _ssh_client_software_map()
     now_iso = datetime.now(timezone.utc).isoformat()
     result: dict[str, list[dict[str, str]]] = {}
@@ -6340,7 +6379,7 @@ def _account_identity(username: object, plane: str) -> tuple[str, str]:
             ).fetchall()
             if not rows and plane == "ssh":
                 # Older SSH agents report the Linux login (vortexa-/grvpn-<name>).
-                for prefix in (SSH_LOGIN_PREFIX, "vortexa-", "grvpn-"):
+                for prefix in (SSH_LOGIN_PREFIX, *SSH_LEGACY_LOGIN_PREFIXES):
                     if prefix and name.lower().startswith(prefix.lower()):
                         rows = c.execute(
                             "SELECT id, protocol, account_uuid, uuid FROM accounts "
@@ -8574,6 +8613,8 @@ def _rewrite_account_ref(scope) -> None:
 # different usernames from the same host still counts.
 LOGIN_MAX_FAILS = 5
 LOGIN_BAN_SECONDS = 30 * 60
+LOGIN_TRACKED_IPS = 8192
+_login_verify_slots = _thr.BoundedSemaphore(4)
 # ip -> [fail_count, first_fail_monotonic, banned_until_monotonic]
 _login_fails: dict[str, list[float]] = {}
 
@@ -8597,6 +8638,12 @@ def _login_note_fail(ip: str) -> int:
     import time as _t
     now = _t.monotonic()
     rec = _login_fails.get(ip)
+    if rec is None and len(_login_fails) >= LOGIN_TRACKED_IPS:
+        expired = [key for key, value in _login_fails.items() if now >= max(value[1] + LOGIN_BAN_SECONDS, value[2])]
+        for key in expired:
+            _login_fails.pop(key, None)
+        if len(_login_fails) >= LOGIN_TRACKED_IPS:
+            return LOGIN_BAN_SECONDS
     # A stale window (older than the ban length) restarts the counter.
     if not rec or (rec[1] and now - rec[1] > LOGIN_BAN_SECONDS):
         rec = [0.0, now, 0.0]
@@ -8621,6 +8668,8 @@ def auth_login(inp: LoginIn, request: Request, response: Response):
     hops = [h.strip() for h in (request.headers.get("x-forwarded-for") or "").split(",") if h.strip()]
     fwd = hops[-1] if hops else ""
     client_ip = fwd or (request.client.host if request.client else "-")
+    if len(inp.username) > 128 or len(inp.password) > 1024:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid credentials")
     banned = _login_ban_remaining(client_ip)
     if banned:
         mins = max(1, banned // 60)
@@ -8631,7 +8680,15 @@ def auth_login(inp: LoginIn, request: Request, response: Response):
             status.HTTP_429_TOO_MANY_REQUESTS,
             f"Too many failed attempts. This IP is blocked for {mins} more minute(s).",
         )
-    ok = inp.username == ADMIN_USER and verify_admin_password(inp.password)
+    if not _login_verify_slots.acquire(blocking=False):
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS, "Login is busy. Try again shortly.",
+            headers={"Retry-After": "2"},
+        )
+    try:
+        ok = inp.username == ADMIN_USER and verify_admin_password(inp.password)
+    finally:
+        _login_verify_slots.release()
     if not ok:
         ban = _login_note_fail(client_ip)
         if _panel_ip_trusted(client_ip):
@@ -8652,7 +8709,7 @@ def auth_login(inp: LoginIn, request: Request, response: Response):
     token = make_token(inp.username)
     response.set_cookie("token", token, httponly=True, secure=True, samesite="lax", max_age=JWT_TTL)
     log("auth", "auth.login", f"{inp.username} signed in", actor=inp.username)
-    return {"ok": True, "token": token}
+    return {"ok": True}
 
 
 @app.get("/auth/ws-ticket")
@@ -10024,7 +10081,9 @@ def accounts_create(inp: AccountIn, user: str = Depends(require_auth)):
             existing = c.execute("SELECT id FROM accounts WHERE protocol='ssh' AND username = ?", (username,)).fetchone()
         if not existing and run(["id", "-u", login_user]).returncode == 0:
             # Orphan Linux user (a prefix namespace we own) — clean up and retry.
-            if login_user.startswith((SSH_LOGIN_PREFIX, *SSH_LEGACY_LOGIN_PREFIXES)):
+            entry = run(["getent", "passwd", login_user])
+            fields = (entry.stdout or "").split(":")
+            if entry.returncode == 0 and len(fields) >= 7 and fields[0] == login_user and "GRVPN panel" in fields[4]:
                 run(["pkill", "-KILL", "-u", login_user])
                 run(["userdel", "-r", "-f", login_user])
                 if run(["id", "-u", login_user]).returncode == 0:
@@ -16214,7 +16273,7 @@ def accounts_rotate_token(aid: str, user: str = Depends(require_auth)):
 
 # ---- Plans -----------------------------------------------------------------
 @app.get("/plans")
-def plans_list(_: Optional[str] = None):
+def plans_list(_: str = Depends(require_auth)):
     # Also readable by bot via internal token; we allow both auth methods.
     with db() as c:
         rows = c.execute("SELECT * FROM plans ORDER BY price_cents ASC").fetchall()
@@ -17048,7 +17107,7 @@ def payments_approve(pid: str, user: str = Depends(require_auth)):
             # SSH accounts always live under the "grvpn-<name>" namespace so the
             # Linux login, panel record and Telegram receipt all match.
             if proto == "ssh":
-                _uname = f"grvpn-{ssh_login_stem(username)}"[:32]
+                _uname = ssh_login_username(username)
             else:
                 _uname = username
             accounts_create(AccountIn(protocol=proto, username=_uname, password=password,
@@ -17216,7 +17275,7 @@ def payments_revoke(pid: str, inp: Optional[RevokeIn] = None, user: str = Depend
         # provisioner uses custom_username (or "tg{telegram_id}") for VLESS/
         # VMess/Trojan, and "grvpn-<stem>" for SSH.
         stem = (_col(p, "custom_username") or f"tg{p['telegram_id']}").strip()
-        ssh_uname = f"grvpn-{ssh_login_stem(stem)}"[:32]
+        ssh_uname = ssh_login_username(stem)
         candidates = c.execute(
             "SELECT * FROM accounts WHERE plan_id = ? AND telegram_id = ? "
             "AND username IN (?, ?)",
@@ -17289,10 +17348,10 @@ def connections_list(_: str = Depends(require_auth)):
     out: list[dict] = []
     try:
         with db() as c:
-            rows = c.execute("SELECT id, username, protocol FROM accounts").fetchall()
-        cutoff = datetime.now(timezone.utc) - timedelta(seconds=180)
+            rows = c.execute("SELECT id, username, protocol, account_uuid, uuid FROM accounts").fetchall()
         ssh_accounts = [dict(r) for r in rows if r["protocol"] == "ssh"]
-        ssh_ips = _ssh_active_ips_by_account(ssh_accounts)
+        local_agent = _local_agent_active()
+        ssh_ips = {} if local_agent else _ssh_active_ips_by_account(ssh_accounts)
         for r in rows:
             aid = r["id"]; uname = r["username"]; proto = r["protocol"]
             if proto == "ssh":
@@ -17310,12 +17369,12 @@ def connections_list(_: str = Depends(require_auth)):
                         "upBps": rate["upBps"], "downBps": rate["downBps"],
                         "sharedRate": shared,
                     })
-            else:
+            elif not local_agent:
                 # Only report Xray sessions when the access log shows a recent
                 # peer IP for this email. `_LAST_ACTIVITY` alone stays "warm"
                 # for minutes after the client disconnects and produced a
                 # false-green status dot.
-                ips = active_ips_for_account({"id": aid, "username": uname, "protocol": proto})
+                ips = active_ips_for_account(dict(r))
                 if not ips:
                     continue
                 rate = live_rate_for(uname)
@@ -17349,9 +17408,12 @@ def _remote_connections(rows, seen: set) -> list[dict]:
     found: list[dict] = []
     for r in rows:
         aid = r["id"]; uname = r["username"]; proto = r["protocol"]
-        keys = {str(aid), str(uname or "")}
+        account = dict(r)
+        keys = {str(aid), str(uname or ""), str(account.get("account_uuid") or ""), str(account.get("uuid") or "")}
+        keys.discard("")
         try:
-            keys.update(ssh_login_names(str(uname or ""), aid))
+            if proto == "ssh":
+                keys.update(ssh_login_names(str(uname or ""), aid))
         except Exception:
             pass
         devices: dict[str, dict] = {}
@@ -17359,7 +17421,14 @@ def _remote_connections(rows, seen: set) -> list[dict]:
             for d in ((view.get(k) or {}).get("devices") or []):
                 ip = str(d.get("ip") or "")
                 if ip and (aid, ip) not in seen:
-                    devices[ip] = d
+                    previous = devices.get(ip)
+                    if previous:
+                        current_at = _num(d.get("at"), 0)
+                        previous_at = _num(previous.get("at"), 0)
+                        newest = d if current_at >= previous_at else previous
+                        devices[ip] = {**newest, "nodes": sorted(set(d.get("nodes") or []) | set(previous.get("nodes") or []))}
+                    else:
+                        devices[ip] = d
         if not devices:
             continue
         try:
@@ -17373,7 +17442,7 @@ def _remote_connections(rows, seen: set) -> list[dict]:
             # can linger after the client left. `/connections` is a LIVE view:
             # never return proof older than the presence window, otherwise a
             # browser re-creates an online presence row from it.
-            if at and now_ms - at > ONLINE_WINDOW_SEC * 1000:
+            if not at or now_ms - at > ONLINE_WINDOW_SEC * 1000:
                 continue
             seen_iso = (datetime.fromtimestamp(at / 1000, timezone.utc).isoformat() if at else "")
             found.append({
@@ -17390,21 +17459,82 @@ def _remote_connections(rows, seen: set) -> list[dict]:
     return found
 
 
-@app.post("/connections/{cid}/kick")
-def connections_kick(cid: str, user: str = Depends(require_auth)):
-    log("audit", "connection.kick", f"Kick requested for {cid}", actor=user)
-    # For SSH we can drop the actual TCP flows by killing the user's sshd session.
-    try:
-        aid = cid.split(":")[0]
-        with db() as c:
-            r = c.execute("SELECT * FROM accounts WHERE id = ?", (aid,)).fetchone()
-        if r and r["protocol"] == "ssh":
-            sysuser = ssh_login_username(r["username"])
-            subprocess.run(["pkill", "-KILL", "-u", sysuser], check=False)
-    except Exception as exc:
-        print(f"connections-kick-failed: {exc}", flush=True)
-    return {"ok": True}
+def _kick_connection_targets(account: dict, ip: str) -> set[str]:
+    rows = _remote_connections([account], set())
+    targets = {
+        node_id
+        for row in rows if row["ip"] == ip
+        for node_id in row.get("nodeIds") or []
+    }
+    ids = {account.get(key) for key in ("id", "uuid", "account_uuid")} - {None, ""}
+    cutoff = time.time() * 1000 - 30_000
+    for node_id, beat in list(_NODE_BEATS.items()):
+        if _num(beat.get("lastSeenAt"), 0) < cutoff:
+            continue
+        if any(row.get("ip") == ip and row.get("accountId") in ids
+               for row in beat.get("sessions") or [] if isinstance(row, dict)):
+            targets.add(node_id)
+    return targets
 
+
+@app.post("/connections/{cid}/kick")
+async def connections_kick(cid: str, user: str = Depends(require_auth)):
+    import ipaddress
+
+    aid, sep, raw_ip = cid.partition(":")
+    try:
+        address = ipaddress.ip_address(raw_ip)
+        ip = str(getattr(address, "ipv4_mapped", None) or address)
+        if not sep or address.is_loopback or address.is_unspecified:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(400, "This session has no individually addressable client IP")
+    with db() as c:
+        row = c.execute(
+            "SELECT id, username, protocol, account_uuid, uuid FROM accounts "
+            "WHERE id = ? OR account_uuid = ? OR uuid = ? ORDER BY (id = ?) DESC LIMIT 1",
+            (aid, aid, aid, aid),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Account no longer exists")
+    account = dict(row)
+    aid = account["id"]
+    protocol = account["protocol"]
+    if protocol not in ("ssh", "vless", "vmess", "trojan"):
+        raise HTTPException(409, "This protocol does not expose an individually disconnectable session")
+
+    targets = _kick_connection_targets(account, ip)
+    terminated: set[str] = set()
+    if protocol == "ssh" and not _local_agent_active():
+        await asyncio.to_thread(_ssh_active_ips_by_account, [account], kick_ip=ip, terminated=terminated)
+        targets.discard(LOCAL_NODE_ID)
+    limit = asyncio.Semaphore(4)
+
+    async def disconnect(node_id: str) -> tuple[str, int]:
+        beat = _NODE_BEATS.get(node_id) or {}
+        host = str(beat.get("publicIp") or beat.get("ip") or "")
+        port = int(_num(beat.get("agentPort"), 0))
+        if not host or not port:
+            return node_id, 0
+        async with limit:
+            try:
+                result = await _call_node_rpc({
+                    "nodeId": node_id, "host": host, "fallbackHost": beat.get("ip"), "port": port,
+                    "method": "sessions.kick", "timeoutMs": 3500,
+                    "payload": {"accountId": account["account_uuid"] or aid, "ip": ip, "protocol": protocol},
+                })
+            except (HTTPException, OSError, ValueError):
+                return node_id, 0
+        response = result.get("node")
+        count = response.get("disconnected") if isinstance(response, dict) and result.get("ok") else 0
+        return node_id, int(_num(count, 0))
+
+    results = await asyncio.gather(*(disconnect(node_id) for node_id in sorted(targets)))
+    total = len(terminated) + sum(count for _, count in results)
+    if not total:
+        raise HTTPException(409, "No matching connection could be disconnected. It may have ended, be proxied, or require a node update.")
+    log("audit", "connection.kick", f"Disconnected {total} connection(s) for {aid}", actor=user)
+    return {"ok": True, "disconnected": total, "failedNodes": [node for node, count in results if not count]}
 
 
 @app.get("/backups")
@@ -18564,10 +18694,11 @@ def bot_settings_read(*, internal: bool = False) -> dict:
     stored_token = (s.get("token") or "").strip()
     token_is_secret = bool(_SECRET_REF_RE.match(stored_token))
     s["tokenIsSecret"] = token_is_secret
+    s["tokenConfigured"] = bool(stored_token)
     if internal:
         s["token"] = _resolve_bot_token_value(stored_token, strict=False)
     else:
-        s["token"] = stored_token
+        s["token"] = "***" if stored_token else ""
     s["enabled"] = s.get("enabled") == "1"
     try:
         s["autoDeleteMinutes"] = int(s.get("autoDeleteMinutes") or 10)
@@ -18742,6 +18873,8 @@ def bot_save(inp: BotIn, user: str = Depends(require_auth)):
     try:
         # Clean/validate token before persisting so the bot doesn't launch
         # with garbage credentials.
+        if inp.token == "***":
+            inp.token = None
         if inp.token is not None:
             inp.token = _clean_bot_token_input(inp.token)
         if inp.adminChatId is not None:
@@ -19652,7 +19785,7 @@ def bot_trial_create(inp: BotTrialIn, _: None = Depends(require_internal)):
     raw = (inp.username or f"t{str(inp.telegramId)[-6:]}").lower()
     raw = re.sub(r"[^a-z0-9_-]", "", raw)[:16] or f"t{_uuid.uuid4().hex[:6]}"
     if proto == "ssh":
-        base = f"grvpn-{ssh_login_stem(raw)}"[:32]
+        base = ssh_login_username(raw)
     else:
         base = raw
     username = base
@@ -23207,7 +23340,7 @@ async def public_node_heartbeat_purge(request: Request, _: str = Depends(require
 
 
 @app.get("/public/node-handshake")
-def public_node_handshake_status(nodeId: str = ""):
+def public_node_handshake_status(nodeId: str = "", _: str = Depends(require_auth)):
     """Return pairing status for the node detail UI without requiring a POST body."""
     node_id = _node_slug(nodeId)
     pin = _get_node_pin(node_id) if node_id else ""
@@ -23298,14 +23431,20 @@ async def public_node_rpc(request: Request, _: str = Depends(require_auth)):
     Without this endpoint the panel's service-log / control calls returned
     HTTP 404 and every remote node looked dead while master kept working.
     """
-    import ssl as _ssl
-    import http.client as _http
-
     try:
         body = json.loads((await request.body()).decode("utf-8", "replace"))
     except Exception:
         raise HTTPException(400, "invalid json")
 
+    return await _call_node_rpc(body)
+
+
+async def _call_node_rpc(body: dict) -> dict:
+    import http.client as _http
+    import ssl as _ssl
+
+    if not isinstance(body, dict):
+        raise HTTPException(400, "invalid json")
     node_id = _node_slug(body.get("nodeId") or body.get("node_id"))
     host = str(body.get("host") or "").strip()
     method = str(body.get("method") or "").strip()
@@ -26267,7 +26406,7 @@ def wallet_gift(inp: WalletGiftIn, user: str = Depends(require_auth)):
                 try:
                     # Pick a unique username for this protocol.
                     if _proto == "ssh":
-                        _base = f"grvpn-{_stem_base}"[:32]
+                        _base = ssh_login_username(_stem_base)
                     else:
                         _base = _stem_base
                     _uname = _base

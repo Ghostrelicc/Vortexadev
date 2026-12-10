@@ -10,16 +10,13 @@ import { cn } from "@/lib/utils";
  */
 
 const Wrap = ({ children, className }: { children: React.ReactNode; className?: string }) => (
-  <div className={cn("space-y-5 animate-in fade-in-0 duration-75 fill-mode-both", className)} style={{ animationDelay: '0ms' }}>{children}</div>
+  <div className={cn("min-w-0 space-y-5", className)} role="status"><span className="sr-only">Loading page</span>{children}</div>
 );
 
-const Head = ({ actions = 2 }: { actions?: number }) => (
-  <div className="flex flex-wrap items-end justify-between gap-3">
-    <div className="space-y-2">
-      <Skeleton className="h-6 w-56" />
-      <Skeleton className="h-3.5 w-80" />
-    </div>
-    <div className="flex items-center gap-2">
+export const SkeletonHeader = ({ actions = 2 }: { actions?: number }) => (
+  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+    <Skeleton className="h-7 w-48 max-w-full" />
+    <div className="flex flex-wrap items-center gap-2">
       {Array.from({ length: actions }).map((_, i) => (
         <Skeleton key={i} className="h-9 w-24 rounded-lg" />
       ))}
@@ -27,10 +24,10 @@ const Head = ({ actions = 2 }: { actions?: number }) => (
   </div>
 );
 
-const StatCards = ({ n = 4 }: { n?: number }) => (
+export const StatCards = ({ n = 4 }: { n?: number }) => (
   <div className={cn("grid gap-3", n <= 2 ? "sm:grid-cols-2" : n === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2 xl:grid-cols-4")}>
     {Array.from({ length: n }).map((_, i) => (
-      <Card key={i} className="border-border/60 bg-card/70 p-4 backdrop-blur">
+      <Card key={i} className="border-border/60 bg-card/70 p-4">
         <Skeleton className="h-2.5 w-20" />
         <Skeleton className="mt-3 h-6 w-24" />
         <Skeleton className="mt-2 h-3 w-14" />
@@ -39,8 +36,8 @@ const StatCards = ({ n = 4 }: { n?: number }) => (
   </div>
 );
 
-const TableCard = ({ rows = 8, cols = 4 }: { rows?: number; cols?: number }) => (
-  <Card className="overflow-hidden border-border/60 bg-card/70 backdrop-blur">
+export const TableCard = ({ rows = 8, cols = 4 }: { rows?: number; cols?: number }) => (
+  <Card className="overflow-hidden border-border/60 bg-card/70">
     <div className="flex items-center gap-3 border-b border-border/60 px-4 py-3">
       <Skeleton className="h-4 w-4 rounded" />
       <Skeleton className="h-3.5 w-40" />
@@ -65,7 +62,7 @@ const TableCard = ({ rows = 8, cols = 4 }: { rows?: number; cols?: number }) => 
 );
 
 const FormCard = ({ fields = 6 }: { fields?: number }) => (
-  <Card className="border-border/60 bg-card/70 p-6 backdrop-blur">
+  <Card className="border-border/60 bg-card/70 p-6">
     <div className="grid gap-4 md:grid-cols-2">
       {Array.from({ length: fields }).map((_, i) => (
         <div key={i} className="space-y-2">
@@ -90,7 +87,7 @@ const Tabs = ({ n = 3 }: { n?: number }) => (
 );
 
 const Chart = ({ h = 220 }: { h?: number }) => (
-  <Card className="border-border/60 bg-card/70 p-5 backdrop-blur">
+  <Card className="border-border/60 bg-card/70 p-5">
     <Skeleton className="h-3.5 w-40" />
     <Skeleton className="mt-4 w-full rounded-md" style={{ height: h }} />
   </Card>
@@ -101,7 +98,7 @@ const Chart = ({ h = 220 }: { h?: number }) => (
 export function DashboardSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <StatCards n={4} />
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="lg:col-span-2"><Chart h={260} /></div>
@@ -115,7 +112,7 @@ export function DashboardSkeleton() {
 export function AccountsSkeleton() {
   return (
     <Wrap>
-      <Head actions={3} />
+      <SkeletonHeader actions={3} />
       <div className="flex flex-wrap gap-2">
         {Array.from({ length: 5 }).map((_, i) => (
           <Skeleton key={i} className="h-8 w-24 rounded-full" />
@@ -133,9 +130,9 @@ export function AccountDetailSkeleton() {
         <Skeleton className="h-9 w-9 rounded-lg" />
         <div className="space-y-2">
           <Skeleton className="h-5 w-48" />
-          <Skeleton className="h-3 w-64" />
+          <Skeleton className="h-3 w-32 sm:w-64" />
         </div>
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto hidden gap-2 sm:flex">
           <Skeleton className="h-9 w-24 rounded-md" />
           <Skeleton className="h-9 w-24 rounded-md" />
         </div>
@@ -144,7 +141,7 @@ export function AccountDetailSkeleton() {
       <Tabs n={4} />
       <div className="grid gap-4 md:grid-cols-2">
         {Array.from({ length: 4 }).map((_, i) => (
-          <Card key={i} className="border-border/60 bg-card/70 p-4 backdrop-blur">
+          <Card key={i} className="border-border/60 bg-card/70 p-4">
             <Skeleton className="h-3.5 w-40" />
             <Skeleton className="mt-3 h-24 w-full rounded-md" />
             <div className="mt-3 flex gap-2">
@@ -161,12 +158,12 @@ export function AccountDetailSkeleton() {
 export function AlertsSkeleton() {
   return (
     <Wrap>
-      <Card className="flex items-center gap-3 border-border/60 bg-card/70 p-5 backdrop-blur">
+      <Card className="flex items-center gap-3 border-border/60 bg-card/70 p-5">
         <Skeleton className="h-5 w-5 rounded" />
         <div className="space-y-2"><Skeleton className="h-3.5 w-72" /><Skeleton className="h-3 w-96 max-w-full" /></div>
       </Card>
       {Array.from({ length: 5 }).map((_, i) => (
-        <Card key={i} className="border-border/60 bg-card/70 p-4 backdrop-blur">
+        <Card key={i} className="border-border/60 bg-card/70 p-4">
           <div className="flex items-start gap-3">
             <Skeleton className="h-4 w-4" />
             <div className="flex-1 space-y-2">
@@ -184,7 +181,7 @@ export function AlertsSkeleton() {
 export function BackupsSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <StatCards n={3} />
       <FormCard fields={4} />
       <TableCard rows={6} cols={3} />
@@ -195,7 +192,7 @@ export function BackupsSkeleton() {
 export function BlocklistSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <div className="flex gap-2"><Skeleton className="h-10 flex-1 rounded-md" /><Skeleton className="h-10 w-28 rounded-md" /></div>
       <TableCard rows={10} cols={3} />
     </Wrap>
@@ -205,7 +202,7 @@ export function BlocklistSkeleton() {
 export function BotSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <Tabs n={5} />
       <FormCard fields={8} />
     </Wrap>
@@ -215,10 +212,10 @@ export function BotSkeleton() {
 export function CdnsSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {Array.from({ length: 6 }).map((_, i) => (
-          <Card key={i} className="border-border/60 bg-card/70 p-4 backdrop-blur">
+          <Card key={i} className="border-border/60 bg-card/70 p-4">
             <div className="flex items-center gap-3">
               <Skeleton className="h-10 w-10 rounded-lg" />
               <div className="flex-1 space-y-2"><Skeleton className="h-4 w-32" /><Skeleton className="h-3 w-48" /></div>
@@ -237,7 +234,7 @@ export function CdnsSkeleton() {
 export function ConnectionsSkeleton() {
   return (
     <Wrap>
-      <Head actions={1} />
+      <SkeletonHeader actions={1} />
       <StatCards n={4} />
       <TableCard rows={12} cols={5} />
     </Wrap>
@@ -247,7 +244,7 @@ export function ConnectionsSkeleton() {
 export function GiftsSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <div className="grid gap-4 lg:grid-cols-2">
         <FormCard fields={4} />
         <FormCard fields={4} />
@@ -260,8 +257,8 @@ export function GiftsSkeleton() {
 export function HostsSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
-      <Card className="overflow-hidden border-border/60 bg-card/70 backdrop-blur">
+      <SkeletonHeader actions={2} />
+      <Card className="overflow-hidden border-border/60 bg-card/70">
         <div className="grid grid-cols-[160px_repeat(3,1fr)] gap-2 border-b border-border/60 p-3">
           {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-4" />)}
         </div>
@@ -279,7 +276,7 @@ export function HostsSkeleton() {
 export function InvoicesSkeleton() {
   return (
     <Wrap>
-      <Head actions={3} />
+      <SkeletonHeader actions={3} />
       <div className="flex flex-wrap gap-2">
         {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-9 w-32 rounded-md" />)}
       </div>
@@ -292,9 +289,9 @@ export function InvoicesSkeleton() {
 export function LogsSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <Tabs n={4} />
-      <Card className="border-border/60 bg-card/70 p-3 backdrop-blur">
+      <Card className="border-border/60 bg-card/70 p-3">
         <div className="space-y-1.5 font-mono">
           {Array.from({ length: 24 }).map((_, i) => (
             <Skeleton key={i} className="h-3" style={{ width: `${40 + ((i * 37) % 55)}%` }} />
@@ -308,7 +305,7 @@ export function LogsSkeleton() {
 export function PaymentsSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <StatCards n={3} />
       <FormCard fields={4} />
       <TableCard rows={8} cols={4} />
@@ -319,10 +316,10 @@ export function PaymentsSkeleton() {
 export function PlansSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {Array.from({ length: 6 }).map((_, i) => (
-          <Card key={i} className="border-border/60 bg-card/70 p-5 backdrop-blur">
+          <Card key={i} className="border-border/60 bg-card/70 p-5">
             <Skeleton className="h-5 w-32" />
             <Skeleton className="mt-2 h-3 w-48" />
             <Skeleton className="mt-4 h-8 w-24" />
@@ -340,7 +337,7 @@ export function PlansSkeleton() {
 export function ReferralsSkeleton() {
   return (
     <Wrap>
-      <Head actions={1} />
+      <SkeletonHeader actions={1} />
       <StatCards n={4} />
       <div className="grid gap-4 lg:grid-cols-2">
         <FormCard fields={4} />
@@ -353,10 +350,10 @@ export function ReferralsSkeleton() {
 export function RoutingSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <Tabs n={3} />
       {Array.from({ length: 5 }).map((_, i) => (
-        <Card key={i} className="border-border/60 bg-card/70 p-4 backdrop-blur">
+        <Card key={i} className="border-border/60 bg-card/70 p-4">
           <div className="flex items-center gap-3">
             <Skeleton className="h-4 w-4" />
             <Skeleton className="h-4 w-40" />
@@ -372,7 +369,7 @@ export function RoutingSkeleton() {
 export function SettingsSkeleton() {
   return (
     <Wrap>
-      <Head actions={1} />
+      <SkeletonHeader actions={1} />
       <Tabs n={5} />
       <div className="grid gap-4 lg:grid-cols-2">
         <FormCard fields={6} />
@@ -385,9 +382,9 @@ export function SettingsSkeleton() {
 export function SupportSkeleton() {
   return (
     <Wrap>
-      <Head actions={1} />
+      <SkeletonHeader actions={1} />
       <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
-        <Card className="border-border/60 bg-card/70 p-3 backdrop-blur">
+        <Card className="border-border/60 bg-card/70 p-3">
           {Array.from({ length: 8 }).map((_, i) => (
             <div key={i} className="flex items-center gap-2 border-b border-border/60 py-3 last:border-0">
               <Skeleton className="h-9 w-9 rounded-full" />
@@ -395,7 +392,7 @@ export function SupportSkeleton() {
             </div>
           ))}
         </Card>
-        <Card className="flex min-h-[520px] flex-col border-border/60 bg-card/70 p-4 backdrop-blur">
+        <Card className="flex min-h-[520px] flex-col border-border/60 bg-card/70 p-4">
           <div className="flex-1 space-y-3">
             {Array.from({ length: 6 }).map((_, i) => (
               <div key={i} className={cn("flex", i % 2 ? "justify-end" : "")}>
@@ -413,7 +410,7 @@ export function SupportSkeleton() {
 export function TunnelsSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <StatCards n={3} />
       <TableCard rows={8} cols={4} />
     </Wrap>
@@ -423,7 +420,7 @@ export function TunnelsSkeleton() {
 export function UsersSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <Tabs n={2} />
       <StatCards n={4} />
       <TableCard rows={10} cols={5} />
@@ -434,7 +431,7 @@ export function UsersSkeleton() {
 export function WalletTracksSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <TableCard rows={12} cols={5} />
     </Wrap>
   );
@@ -443,10 +440,10 @@ export function WalletTracksSkeleton() {
 export function WalletSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
         {Array.from({ length: 5 }).map((_, i) => (
-          <Card key={i} className="border-border/60 bg-card/70 p-4 backdrop-blur">
+          <Card key={i} className="border-border/60 bg-card/70 p-4">
             <Skeleton className="h-2.5 w-20" />
             <Skeleton className="mt-3 h-6 w-24" />
             <Skeleton className="mt-2 h-3 w-16" />
@@ -465,11 +462,11 @@ export function WalletSkeleton() {
 export function XraySkeleton() {
   return (
     <div className="mx-auto max-w-4xl space-y-4">
-      <Card className="border-border/60 bg-card/70 p-6 backdrop-blur">
+      <Card className="border-border/60 bg-card/70 p-6">
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-3">
             <Skeleton className="h-6 w-6" />
-            <div className="space-y-2"><Skeleton className="h-4 w-32" /><Skeleton className="h-3 w-64" /></div>
+            <div className="space-y-2"><Skeleton className="h-4 w-32" /><Skeleton className="h-3 w-32 sm:w-64" /></div>
           </div>
           <div className="flex gap-2"><Skeleton className="h-6 w-16" /><Skeleton className="h-6 w-20" /></div>
         </div>
@@ -480,7 +477,7 @@ export function XraySkeleton() {
         </div>
       </Card>
       <Tabs n={3} />
-      <Card className="border-border/60 bg-card/70 p-3 backdrop-blur">
+      <Card className="border-border/60 bg-card/70 p-3">
         <div className="space-y-1.5 font-mono">
           {Array.from({ length: 20 }).map((_, i) => (
             <Skeleton key={i} className="h-3" style={{ width: `${45 + ((i * 29) % 50)}%` }} />
@@ -494,7 +491,7 @@ export function XraySkeleton() {
 export function NodesSkeleton() {
   return (
     <Wrap>
-      <Head actions={3} />
+      <SkeletonHeader actions={3} />
       {/* Fleet status summary — online / offline / pending / installing / degraded */}
       <StatCards n={4} />
       <div className="flex flex-wrap gap-2">
@@ -504,11 +501,11 @@ export function NodesSkeleton() {
       </div>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {Array.from({ length: 6 }).map((_, i) => (
-          <Card key={i} className="border-border/60 bg-card/70 p-4 backdrop-blur">
+          <Card key={i} className="border-border/60 bg-card/70 p-4">
             <div className="flex items-start gap-3">
               <Skeleton className="h-10 w-10 rounded-lg" />
               <div className="min-w-0 flex-1 space-y-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Skeleton className="h-4 w-32" />
                   <Skeleton className="h-5 w-14 rounded-full" />
                 </div>
@@ -543,11 +540,11 @@ export function NodeDetailSkeleton() {
         <Skeleton className="h-9 w-24 rounded-md" />
         <Skeleton className="h-9 w-9 rounded-lg" />
         <div className="space-y-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Skeleton className="h-6 w-48" />
             <Skeleton className="h-5 w-16 rounded-full" />
           </div>
-          <Skeleton className="h-3 w-64" />
+          <Skeleton className="h-3 w-32 sm:w-64" />
         </div>
         <div className="ml-auto flex flex-wrap gap-2">
           <Skeleton className="h-9 w-24 rounded-md" />
@@ -566,8 +563,8 @@ export function NodeDetailSkeleton() {
       {/* Sessions · CPU · RAM · Disk · Traffic · NIC speed · NIC traffic */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         {Array.from({ length: 5 }).map((_, i) => (
-          <Card key={i} className="border-border/60 bg-card/70 p-4 backdrop-blur">
-            <div className="flex items-center gap-2">
+          <Card key={i} className="border-border/60 bg-card/70 p-4">
+            <div className="flex flex-wrap items-center gap-2">
               <Skeleton className="h-3.5 w-3.5 rounded" />
               <Skeleton className="h-2.5 w-20" />
             </div>
@@ -590,7 +587,7 @@ export function NodeDetailSkeleton() {
       {/* Usage-by-period card grid (last hour / today / yesterday / 7d / 30d / 12mo) */}
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {Array.from({ length: 6 }).map((_, i) => (
-          <Card key={i} className="border-border/60 bg-card/70 p-4 backdrop-blur">
+          <Card key={i} className="border-border/60 bg-card/70 p-4">
             <Skeleton className="h-3 w-24" />
             <Skeleton className="mt-2 h-6 w-28" />
             <Skeleton className="mt-3 h-3 w-full" />
@@ -605,7 +602,7 @@ export function NodeDetailSkeleton() {
 export function MinimalSkeleton() {
   return (
     <Wrap>
-      <Head actions={2} />
+      <SkeletonHeader actions={2} />
       <StatCards n={3} />
     </Wrap>
   );
@@ -618,7 +615,7 @@ export function MinimalSkeleton() {
 
 export function ListSkeleton({ rows = 8, className }: { rows?: number; className?: string }) {
   return (
-    <Card className={cn("overflow-hidden border-border/60 bg-card/70 backdrop-blur", className)}>
+    <Card className={cn("overflow-hidden border-border/60 bg-card/70", className)}>
       <div className="divide-y divide-border/60">
         {Array.from({ length: rows }).map((_, i) => (
           <div key={i} className="flex items-center gap-3 px-4 py-3">
@@ -637,7 +634,7 @@ export function ListSkeleton({ rows = 8, className }: { rows?: number; className
 
 export function TableSkeleton({ rows = 8, cols = 5, className }: { rows?: number; cols?: number; className?: string }) {
   return (
-    <Card className={cn("overflow-hidden border-border/60 bg-card/70 backdrop-blur", className)}>
+    <Card className={cn("overflow-hidden border-border/60 bg-card/70", className)}>
       <div className="flex items-center gap-3 border-b border-border/60 px-4 py-3">
         {Array.from({ length: cols }).map((_, i) => (
           <Skeleton key={i} className={cn("h-3", i === 0 ? "w-32" : "hidden w-16 md:block")} />
@@ -663,7 +660,7 @@ export function CardGridSkeleton({ n = 6, className }: { n?: number; className?:
   return (
     <div className={cn("grid gap-4 md:grid-cols-2 xl:grid-cols-3", className)}>
       {Array.from({ length: n }).map((_, i) => (
-        <Card key={i} className="border-border/60 bg-card/70 p-4 backdrop-blur">
+        <Card key={i} className="border-border/60 bg-card/70 p-4">
           <div className="flex items-center gap-3">
             <Skeleton className="h-10 w-10 shrink-0 rounded-lg" />
             <div className="min-w-0 flex-1 space-y-2">
@@ -689,7 +686,7 @@ export function DetailSkeleton({ className }: { className?: string }) {
         <Skeleton className="h-9 w-9 shrink-0 rounded-lg" />
         <div className="min-w-0 space-y-2">
           <Skeleton className="h-5 w-48" />
-          <Skeleton className="h-3 w-64" />
+          <Skeleton className="h-3 w-32 sm:w-64" />
         </div>
         <div className="ml-auto flex shrink-0 gap-2">
           <Skeleton className="h-9 w-24 rounded-md" />
@@ -699,7 +696,7 @@ export function DetailSkeleton({ className }: { className?: string }) {
       <StatCards n={4} />
       <div className="grid gap-4 md:grid-cols-2">
         {Array.from({ length: 4 }).map((_, i) => (
-          <Card key={i} className="border-border/60 bg-card/70 p-4 backdrop-blur">
+          <Card key={i} className="border-border/60 bg-card/70 p-4">
             <Skeleton className="h-3.5 w-32" />
             <Skeleton className="mt-3 h-20 w-full rounded-md" />
           </Card>
@@ -711,7 +708,7 @@ export function DetailSkeleton({ className }: { className?: string }) {
 
 export function MapSkeleton({ h = 360, className }: { h?: number; className?: string }) {
   return (
-    <Card className={cn("relative overflow-hidden border-border/60 bg-card/70 p-4 backdrop-blur", className)}>
+    <Card className={cn("relative overflow-hidden border-border/60 bg-card/70 p-4", className)}>
       <Skeleton className="h-3.5 w-40" />
       <div className="relative mt-3 w-full overflow-hidden rounded-lg" style={{ height: h }}>
         <Skeleton className="absolute inset-0 h-full w-full rounded-lg" />

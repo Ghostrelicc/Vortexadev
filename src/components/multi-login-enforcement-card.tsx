@@ -68,9 +68,7 @@ export function MultiLoginEnforcementCard() {
   const notify = async (row: StrikeRow, text: string) => {
     if (!row.telegramId) return;
     try {
-      const bot = await api.bot.get();
-      if (!bot?.enabled || !bot.token) return;
-      await sendAdminTelegram({ data: { token: bot.token, chatId: row.telegramId, text } });
+      await sendAdminTelegram({ data: { chatId: row.telegramId, text } });
     } catch {
       /* bot off — the panel action still applied */
     }

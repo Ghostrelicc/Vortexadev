@@ -5,19 +5,30 @@
 // place a bot token is ever used.
 
 import { createServerFn } from "@tanstack/react-start";
+import { getRequest } from "@tanstack/react-start/server";
 
-type Input = { token: string; chatId: string; text: string };
+type Input = { chatId: string; text: string };
 
 export const sendAdminTelegram = createServerFn({ method: "POST" })
-  .inputValidator((data: Input) => {
-    const token = String(data?.token ?? "").trim();
+  .validator((data: Input) => {
     const chatId = String(data?.chatId ?? "").trim();
     const text = String(data?.text ?? "").trim().slice(0, 3500);
-    if (!token || !chatId || !text) throw new Error("token, chatId and text are required");
-    return { token, chatId, text };
+    if (!/^-?\d{1,20}$/.test(chatId) || !text) throw new Error("Valid chat ID and message are required");
+    return { chatId, text };
   })
   .handler(async ({ data }) => {
-    const res = await fetch(`https://api.telegram.org/bot${data.token}/sendMessage`, {
+    const { requireAdmin, internalAuthToken } = await import("@/lib/panel-security");
+    const denied = requireAdmin(getRequest());
+    if (denied) throw denied;
+    const { upstreamRaw } = await import("@/lib/panel-upstream.server");
+    const settings = await upstreamRaw("/bot", { headers: { "x-internal-token": internalAuthToken() } });
+    if (settings.status !== 200) return { ok: false, error: "Bot settings unavailable" };
+    const bot = JSON.parse(settings.body) as { enabled?: boolean; token?: string };
+    if (!bot.enabled || !bot.token || !/^\d+:[a-zA-Z0-9_-]+$/.test(bot.token)) {
+      return { ok: false, error: "Bot is not configured" };
+    }
+    const res = await fetch(`https://api.telegram.org/bot${bot.token}/sendMessage`, {
+      signal: AbortSignal.timeout(5000),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

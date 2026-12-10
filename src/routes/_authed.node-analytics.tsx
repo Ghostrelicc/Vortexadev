@@ -1,3 +1,4 @@
+import { ErrorState } from "@/components/error-state";
 // Node Analytics — earnings + statistics per node.
 // Attribution is deterministic via nodeForKey() until the Phase-2 master
 // fan-out ships true per-node revenue. Only real money counts (excludes
@@ -90,10 +91,24 @@ function NodeAnalyticsPage() {
   useEffect(() => onScopesChanged(() => setScopeRevision((v) => v + 1)), []);
   const regions = useMemo(() => listRegions(), []);
 
+  const errors = [invoicesQ, accountsQ].filter((query) => query.isError && query.data === undefined);
+  if (errors.length) {
+    return (
+      <PageBody>
+        <PageHeader title="Node earnings and usage" />
+        <ErrorState
+          title="Analytics unavailable"
+          message="The panel could not load the account or billing data."
+          onRetry={() => { for (const query of errors) void query.refetch(); }}
+        />
+      </PageBody>
+    );
+  }
+
   return (
     <PageBody>
       <PageHeader
-        title="Node earnings"
+        title="Node earnings and usage"
         description="Revenue and traffic per node. Only real payments count toward earnings."
       />
 

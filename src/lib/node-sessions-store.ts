@@ -11,8 +11,7 @@ import { useEffect, useState } from "react";
 import { startStaggeredPoll } from "@/lib/use-staggered-poll";
 import { withMasterBeat } from "./master-beat";
 import { api, type Account, type LiveConnection } from "./api";
-import { listNodes, liveStatus, isNodeUp, nodeServesProtocol } from "./nodes-store";
-import { homeNodesFor } from "./account-node-scope-store";
+import { listNodes, liveStatus, isNodeUp } from "./nodes-store";
 import { getBeats, getFeed, type FleetIps } from "@/lib/node-feed";
 import { sshLoginNames } from "./ssh-login";
 
@@ -56,7 +55,15 @@ export function isSystemLogin(user: string | undefined | null): boolean {
 /** A disconnected client must disappear from the node view. The backend already
  *  evicts fleet IPs within ~15s; this is the panel-side guard for the other two
  *  sources (a node's own `sessions` array and a node that went silent). */
-export const SESSION_STALE_MS = 15_000;
+export const SESSION_STALE_MS = 30_000;
+
+export function freshConnections(rows: LiveConnection[], observedAt: number, now: number): LiveConnection[] {
+  if (now - observedAt > SESSION_STALE_MS) return [];
+  return rows.filter((row) => {
+    const lastSeen = row.at ?? (row.lastSeenAt ? Date.parse(row.lastSeenAt) : observedAt);
+    return Number.isFinite(lastSeen) && lastSeen > 0 && now - lastSeen <= SESSION_STALE_MS;
+  });
+}
 
 /** Node session rows carry the LOGIN name, which for SSH is `vortexa-<user>`
  *  and for Xray can be the client email. Match all of those shapes so every
@@ -65,7 +72,7 @@ export function matchAccount(accounts: Account[], user: string): Account | undef
   const raw = String(user ?? "").trim();
   if (!raw) return undefined;
   const lc = raw.toLowerCase();
-  const stripped = lc.replace(/^vortexa-/, "").split("@")[0];
+  const stripped = lc.split("@")[0];
   return accounts.find((a) => {
     const u = String(a.username ?? "").toLowerCase();
     if (!u) return false;
@@ -101,20 +108,15 @@ export function deriveSessions(
   const nodes = listNodes();
   if (!nodes.length) return [];
   const masterId = nodes.find((n) => n.isMaster)?.id ?? nodes[0].id;
-  const ids = new Set(nodes.map((n) => n.id));
   const node = nodes.find((n) => n.id === nodeId);
   if (!node || !isNodeUp(liveStatus(node))) return [];
 
-  const homeOf = (accountId: string): string[] =>
-    homeNodesFor(accountId, ids, masterId);
-
   const out: NodeSessionRow[] = [];
   for (const c of live) {
+    const targets = c.nodeIds?.length ? c.nodeIds : [masterId];
+    if (!targets.includes(nodeId) && !(node.uuid && targets.includes(node.uuid))) continue;
     const svc = c.protocol === "ssh" ? "ssh" : c.protocol === "zivpn" ? "zivpn" : "xray";
-    const acct = accounts.find((a) => a.id === c.accountId || a.username === c.username);
-    const targets = homeOf(String(acct?.id ?? c.accountId ?? c.username))
-      .filter((n) => nodeServesProtocol(n, svc as "ssh" | "zivpn" | "xray"));
-    if (!targets.includes(nodeId)) continue;
+    const acct = accounts.find((a) => a.id === c.accountId || a.accountUuid === c.accountId);
     out.push({
       user: c.username,
       ip: c.ip,
@@ -122,7 +124,7 @@ export function deriveSessions(
       transport: "",
       service: svc,
       since: c.connectedAt ? Math.floor(new Date(c.connectedAt).getTime() / 1000) : 0,
-      accountId: String(c.accountId ?? ""),
+      accountId: String(acct?.id ?? c.accountId ?? ""),
       country: c.country,
     });
   }
@@ -144,7 +146,7 @@ export function fleetSessionsFor(
       if (!d.nodes?.includes(nodeId)) continue;
       // A device the node stopped reporting is a disconnected client: never
       // keep showing its IP on the node.
-      if (d.at && now - d.at > SESSION_STALE_MS) continue;
+      if (!d.at || now - d.at > SESSION_STALE_MS) continue;
       const acct = matchAccount(accounts, user);
       const service = acct?.protocol === "ssh" ? "ssh" : acct?.protocol === "zivpn" ? "zivpn" : d.svc?.[0] || "xray";
       out.push({
@@ -177,9 +179,9 @@ export function useNodeSessions(nodeId: string | null | undefined) {
         const feed = await getFeed();
         const raw = await getBeats<RawBeat>();
         const merged = await withMasterBeat(raw);
-        const beat = merged[nodeId] as RawBeat | undefined;
+        const node = listNodes().find((row) => row.id === nodeId || row.uuid === nodeId);
+        const beat = (merged[nodeId] ?? (node?.uuid ? merged[node.uuid] : undefined)) as RawBeat | undefined;
         if (!alive) return;
-        const node = listNodes().find((row) => row.id === nodeId);
         const unavailable = !beat || !node || !isNodeUp(liveStatus(node));
         if (unavailable) {
           setVps({ rxBytes: 0, txBytes: 0, nicIn: 0, nicOut: 0 });
@@ -193,70 +195,22 @@ export function useNodeSessions(nodeId: string | null | undefined) {
           nicIn: Number(beat?.vpsNicIn ?? 0),
           nicOut: Number(beat?.vpsNicOut ?? 0),
         });
-        // Bug 5: `sessions` present but empty is AUTHORITATIVE (node just told
-        // us nobody is connected). `sessions` absent means the agent didn't
-        // report the field at all — only then may we reconstruct from panel
-        // state. Previously both cases collapsed to `reported.length === 0`
-        // and the panel-derived list masked a node's real "0 users" answer.
-        const nodeReportedSessions = Array.isArray(beat?.sessions);
-        // A node that stopped heart-beating is not proof that its last-known
-        // clients are still connected — its whole session snapshot expires.
-        const beatAt = Number(beat?.lastSeenAt ?? 0);
-        const beatStale = beatAt > 0 && Date.now() - beatAt > SESSION_STALE_MS;
-        if (beatStale) {
+        const beatAt = Number(beat.lastSeenAt ?? 0);
+        if (!beatAt || Date.now() - beatAt > SESSION_STALE_MS) {
           setSessions([]);
           setSource("node");
           return;
         }
-        const reported = clean(beat?.sessions ?? []);
+        if (Array.isArray(beat.sessions)) {
+          setSessions(clean(beat.sessions));
+          setSource("node");
+          return;
+        }
         const [accounts, live] = await Promise.all([
           api.accounts.list().catch(() => [] as Account[]),
           api.connections.list().catch(() => [] as LiveConnection[]),
         ]);
         if (!alive) return;
-        if (nodeReportedSessions) {
-          // A session with no `ip` is useless in the UI. Backfill from the
-          // panel's live table first, then from the fleet device registry the
-          // nodes themselves populate (userIps in every heartbeat).
-          const fleet = feed.fleetIps ?? {};
-          const fleetIpFor = (user: string): string => {
-            const row = fleet[user];
-            if (!row) return "";
-            const onNode = (row.devices ?? []).filter((d) => d.nodes?.includes(nodeId));
-            const pick = (onNode.length ? onNode : row.devices ?? [])
-              .slice()
-              .sort((a, b) => (b.at || 0) - (a.at || 0))[0];
-            return pick?.ip || row.ips?.[0] || "";
-          };
-          const enriched = reported.map((r) => {
-            const acct = accounts.find((a) => a.id === r.accountId) ?? matchAccount(accounts, r.user);
-            const known = live.find((c) => c.username === r.user || c.username === acct?.username);
-            return {
-              ...r,
-              user: acct?.username || r.user || known?.username || "—",
-              ip: r.ip || known?.ip || fleetIpFor(r.user) || "",
-              accountId: r.accountId || acct?.id,
-              country: known?.country,
-            };
-          });
-          // The node's session list can miss the client IP entirely (older
-          // agents, UDP services). Union in the fleet device registry rows for
-          // this node so every online user still shows an address, deduped by
-          // user+ip.
-          const extra = fleetSessionsFor(nodeId, fleet, accounts);
-          const seen = new Set(enriched.map((r) => `${r.user}|${r.ip}`));
-          const ipLess = new Set(enriched.filter((r) => !r.ip).map((r) => r.user));
-          const merged2 = [
-            ...enriched.filter((r) => r.ip || !extra.some((e) => e.user === r.user)),
-            ...extra.filter((e) => {
-              if (seen.has(`${e.user}|${e.ip}`)) return false;
-              return true;
-            }),
-          ];
-          setSessions(merged2);
-          setSource("node");
-          return;
-        }
         const derived = deriveSessions(nodeId, accounts, live);
         if (derived.length) {
           setSessions(derived);
@@ -267,7 +221,7 @@ export function useNodeSessions(nodeId: string | null | undefined) {
         // fall back to the combined device registry so online IPs still show.
         setSessions(fleetSessionsFor(nodeId, feed.fleetIps ?? {}, accounts));
         setSource("panel");
-      } catch { /* keep last snapshot */ }
+      } catch { if (alive) setSessions([]); }
       finally { if (alive) setLoading(false); }
     };
     const stop = startStaggeredPoll(pull, 4000);
@@ -305,15 +259,16 @@ export function useFleetSessions(): {
         const out: Record<string, NodeSessionRow[]> = {};
         for (const node of listNodes()) {
           if (node.status === "disabled") continue;
-          const beat = merged[node.id] as RawBeat | undefined;
+          const beat = (merged[node.id] ?? (node.uuid ? merged[node.uuid] : undefined)) as RawBeat | undefined;
           const beatAt = Number(beat?.lastSeenAt ?? 0);
-          const stale = beatAt > 0 && now - beatAt > SESSION_STALE_MS;
-          const reported = !stale ? clean(beat?.sessions ?? []) : [];
-          const fromFleet = stale ? [] : fleetSessionsFor(node.id, feed.fleetIps ?? {}, accounts);
+          const stale = !beatAt || now - beatAt > SESSION_STALE_MS;
+          const reported = stale ? [] : Array.isArray(beat?.sessions)
+            ? clean(beat.sessions)
+            : fleetSessionsFor(node.id, feed.fleetIps ?? {}, accounts);
           const rows: NodeSessionRow[] = [];
           const seen = new Set<string>();
-          for (const r of [...reported, ...fromFleet]) {
-            const acct = accounts.find((a) => a.id === r.accountId) ?? matchAccount(accounts, r.user);
+          for (const r of reported) {
+            const acct = accounts.find((a) => a.id === r.accountId || a.accountUuid === r.accountId) ?? matchAccount(accounts, r.user);
             const row: NodeSessionRow = {
               ...r,
               user: acct?.username || r.user,
@@ -327,7 +282,7 @@ export function useFleetSessions(): {
           out[node.id] = rows;
         }
         setByNode(out);
-      } catch { /* keep last snapshot */ }
+      } catch { if (alive) setByNode({}); }
       finally { if (alive) setLoading(false); }
     };
     const stop = startStaggeredPoll(pull, 5000);

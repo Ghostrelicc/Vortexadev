@@ -1,16 +1,6 @@
-/* Panel-side mirror of the node agent's `_login_name()` (node/agent/services/ssh.py).
- *
- * `vortexa-<username>` is the ONLY Linux login the node creates — the old plain
- * username alias was dropped — so every profile / QR / bot message the panel
- * hands to a client MUST carry this exact name or the client app fails
- * authentication even with the correct password.
- *
- * Long names are truncated the same way the agent does it (Linux caps logins at
- * 32 chars): `vortexa-<first 15 chars>-<first 8 hex of sha256(base)>`. A tiny
- * synchronous SHA-256 lives here because the browser's WebCrypto digest is
- * async and profile rendering is not. */
+import sshNamespace from "../../node/agent/ssh-namespace.json";
 
-const LOGIN_PREFIX = "vortexa-";
+const LOGIN_PREFIX = sshNamespace.loginPrefix;
 
 function sha256Hex(input: string): string {
   const K = [
@@ -62,13 +52,15 @@ function sha256Hex(input: string): string {
   return H.map((x) => x.toString(16).padStart(8, "0")).join("");
 }
 
-/** Drop any number of leading `vortexa-` prefixes so every helper here is
- *  idempotent: accounts are STORED already prefixed, so naive re-prefixing
- *  would produce `vortexa-vortexa-ibrahim`. Mirrors the agent's
- *  `_strip_login_prefix()`. */
 function stripPrefix(value: string): string {
   let v = String(value ?? "").trim();
-  while (v.toLowerCase().startsWith(LOGIN_PREFIX)) v = v.slice(LOGIN_PREFIX.length);
+  while (true) {
+    const prefix = [LOGIN_PREFIX, sshNamespace.previousPrefix].find((candidate) =>
+      v.toLowerCase().startsWith(candidate),
+    );
+    if (!prefix) break;
+    v = v.slice(prefix.length);
+  }
   return v.replace(/^-+/, "");
 }
 
@@ -83,32 +75,14 @@ function capped(base: string): string {
   return `${LOGIN_PREFIX}${base.slice(0, keep)}-${sha256Hex(base).slice(0, 8)}`;
 }
 
-/** The Linux login the node creates for an account: `vortexa-<username>`.
- *
- * LOGIN vs IDENTITY. The login is the only string a client ever types, so it
- * stays human-readable and username-derived. Identity is a different thing: the
- * account's stable UUID keys every byte counter, session row and quota ledger,
- * on the panel and on every node. Recreating a deleted username reuses the
- * login string but gets a brand-new UUID, so it can never inherit the old
- * account's usage or sessions. `accountId` is accepted for call-site
- * compatibility and deliberately ignored.
- *
- * Linux caps logins at 32 chars, so long names become
- * `vortexa-<first 15 chars>-<first 8 hex of sha256(name)>`, matching the agent. */
 export function sshLoginName(username: string, _accountId?: string): string {
   return capped(sanitize(username));
 }
 
-/** The only login spelling an account can own: `vortexa-<username>`. Kept as a
- *  plural helper because purge/reset call sites fan names out into a list. */
 export function sshLoginNames(username?: string, _accountId?: string): string[] {
   return username ? [capped(sanitize(username))] : [];
 }
 
-/** The spelling an SSH account is STORED under, exactly like `zivpnUsername()`
- *  namespaces ZIVPN names. Typing `ibrahim` saves `vortexa-ibrahim`, so the
- *  panel username IS the Linux login and no call site has to append anything
- *  at login/lookup time. Idempotent. */
 export function sshUsername(username: string): string {
   const base = stripPrefix(username);
   return base ? capped(sanitize(base)) : "";

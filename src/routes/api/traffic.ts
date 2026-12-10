@@ -1,3 +1,4 @@
+import { requireAdmin } from "@/lib/panel-security";
 import { createFileRoute } from '@tanstack/react-router';
 import { iterateNodeHourly } from '@/lib/heartbeat/usage-hourly.server';
 import type { NodeHourlyBucket } from '@/lib/heartbeat/types';
@@ -68,6 +69,8 @@ export const Route = createFileRoute('/api/traffic')({
   server: {
     handlers: {
       GET: async ({ request }) => {
+        const denied = requireAdmin(request);
+        if (denied) return denied;
         const url = new URL(request.url);
         const range = url.searchParams.get('range') || '24h';
         const nodeId = url.searchParams.get('nodeId');

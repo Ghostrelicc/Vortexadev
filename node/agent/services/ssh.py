@@ -189,11 +189,9 @@ def _expiry_date(raw) -> str:
         return ""
 
 
-# The login prefix. `vortexa-<username>` is the ONLY Linux login this agent
-# creates or recognises as panel-managed. There is no legacy spelling: older
-# `grvpn-*` accounts are treated as stale and deleted by the sweep below.
-LOGIN_PREFIX = "vortexa-"
-STALE_PREFIXES = ("grvpn-",)
+from ..ssh_namespace import LOGIN_PREFIX, PREVIOUS_LOGIN_PREFIX
+
+STALE_PREFIXES = (PREVIOUS_LOGIN_PREFIX, "grvpn-")
 # System users other node services run as. They share the old `grvpn-` prefix,
 # so the stale sweep used to delete them — deleting `grvpn-mtproto` made the
 # Telegram proxy unit fail with 217/USER ("Failed to determine user
@@ -226,9 +224,12 @@ def _sweepable(name: str, uid: int, keep: set[str], uid_min: int | None = None) 
 
 def _strip_login_prefix(name: str) -> str:
     n = str(name or "").strip()
-    if n.lower().startswith(LOGIN_PREFIX):
-        return n[len(LOGIN_PREFIX):]
-    return n
+    prefixes = (LOGIN_PREFIX, *STALE_PREFIXES)
+    while True:
+        prefix = next((pre for pre in prefixes if n.lower().startswith(pre)), None)
+        if not prefix:
+            return n.lstrip("-")
+        n = n[len(prefix):]
 
 
 def _prefixed(stem: str, prefix: str) -> str:
@@ -593,6 +594,8 @@ def apply_users(users: list[dict], blocked: dict[str, str] | None = None) -> lis
         uid_min = _uid_min()
         for entry in pwd.getpwall():
             name = entry.pw_name
+            if name.startswith(PREVIOUS_LOGIN_PREFIX) and (failures or "GRVPN panel" not in entry.pw_gecos):
+                continue
             if not _sweepable(name, entry.pw_uid, keep, uid_min):
                 continue
             subprocess.run(["pkill", "-KILL", "-u", name], check=False, capture_output=True)

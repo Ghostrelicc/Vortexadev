@@ -173,7 +173,7 @@ export function jwtSecretConfigured(): boolean {
  * Anything else — unset, "0", "true", empty — enforces auth and fails closed.
  */
 function devBypassAllowed(): boolean {
-  return process.env.GRVPN_ALLOW_INSECURE_DEV === "1";
+  return process.env.NODE_ENV !== "production" && process.env.GRVPN_ALLOW_INSECURE_DEV === "1";
 }
 
 /** Never let the bypass be silent: log loudly, once per process per gate. */
@@ -322,12 +322,14 @@ export function requireAdmin(request: Request): Response | null {
   }
 
   const cookie = request.headers.get("cookie") || "";
-  const token = cookie
+  const cookieToken = cookie
     .split(";")
     .map((p) => p.trim())
     .find((p) => p.startsWith("token="))
     ?.slice("token=".length);
-  if (!token) return new Response(JSON.stringify({ ok: false, error: "unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });
+  const authorization = request.headers.get("authorization");
+  const token = authorization === null ? cookieToken : /^Bearer ([^\s]+)$/i.exec(authorization)?.[1];
+  if (!token || token.length > 4096) return new Response(JSON.stringify({ ok: false, error: "unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });
   const parts = token.split(".");
   if (parts.length !== 3) return new Response(JSON.stringify({ ok: false, error: "unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });
   const [headerPart, payloadPart, sigPart] = parts;
@@ -338,8 +340,14 @@ export function requireAdmin(request: Request): Response | null {
       .update(`${headerPart}.${payloadPart}`)
       .digest("base64url");
     if (!safeEqStr(sigPart, expected)) return new Response(JSON.stringify({ ok: false, error: "unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } });
-    const payload = JSON.parse(b64UrlDecode(payloadPart).toString("utf8")) as { exp?: number };
-    if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
+    const payload = JSON.parse(b64UrlDecode(payloadPart).toString("utf8")) as { exp?: number; sub?: string };
+    if (
+      typeof payload.sub !== "string" ||
+      !payload.sub.trim() ||
+      typeof payload.exp !== "number" ||
+      !Number.isFinite(payload.exp) ||
+      payload.exp <= Math.floor(Date.now() / 1000)
+    ) {
       return new Response(JSON.stringify({ ok: false, error: "session expired" }), { status: 401, headers: { "Content-Type": "application/json" } });
     }
     // Never let a device-limit ban firewall the address the admin works from.

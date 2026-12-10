@@ -19,6 +19,7 @@ exception.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import subprocess
@@ -66,9 +67,13 @@ def _parse_ts(raw: str) -> float:
         return 0.0
 
 
+def _inbound_tag(tag: str) -> str:
+    return re.split(r"\s*(?:>>|->)\s*", tag or "", maxsplit=1)[0].strip().lower()
+
+
 def _split_tag(tag: str) -> tuple[str, str]:
     """`vless-ws >> direct` / `inbound-vmess-tcp` → (protocol, transport)."""
-    t = (tag or "").split(">>")[0].strip().lower()
+    t = _inbound_tag(tag)
     t = t.replace("inbound-", "").replace("_", "-")
     parts = [p for p in t.split("-") if p]
     proto = parts[0] if parts else "xray"
@@ -76,6 +81,74 @@ def _split_tag(tag: str) -> tuple[str, str]:
     if proto not in {"vless", "vmess", "trojan", "shadowsocks", "ss"}:
         return "xray", t
     return proto, transport
+
+
+def _socket_address(value: str) -> tuple[str, int]:
+    host, port = value.rsplit(":", 1)
+    address = ipaddress.ip_address(host.strip("[]"))
+    return str(getattr(address, "ipv4_mapped", None) or address), int(port)
+
+
+def kick_xray(account_id: str, ip: str) -> int:
+    from .services.xray_config import front_ports
+
+    now = time.time()
+    peers: dict[int, tuple[float, str, str]] = {}
+    for path in ACCESS_LOGS:
+        for line in _tail(path):
+            event = _LINE.match(line.strip())
+            if not event:
+                continue
+            stamp = _parse_ts(event.group("ts"))
+            if not 0 <= now - stamp <= WINDOW_SEC:
+                continue
+            try:
+                host, port = _socket_address(f"{event.group('ip')}:{event.group('port')}")
+            except ValueError:
+                continue
+            if host == ip and (port not in peers or stamp >= peers[port][0]):
+                tag = _inbound_tag(event.group("tag") or "")
+                peers[port] = stamp, event.group("email"), tag
+    candidates = {
+        port for port, (_, owner, tag) in peers.items()
+        if owner == account_id and (
+            tag in {"reality-tcp", "trojan-tcp", "vmess-tcp-tls", "vmess-tcp-plain"}
+            or tag.startswith(("front-tls-", "front-plain-"))
+        )
+    }
+    if not candidates:
+        return 0
+
+    ports = front_ports()
+    inbound_ports = set(ports["tls"]) | set(ports["plain"]) | {ports["vmessTls"], ports["vmessPlain"]}
+    sample = subprocess.run(["ss", "-tnpH", "state", "established", "dst", ip],
+                            capture_output=True, text=True, timeout=3, check=True)
+    count = 0
+    for line in sample.stdout.splitlines():
+        if '("xray",' not in line:
+            continue
+        addresses = []
+        for field in line.split():
+            try:
+                addresses.append(_socket_address(field))
+            except (ValueError, TypeError):
+                continue
+            if len(addresses) == 2:
+                break
+        if len(addresses) != 2:
+            continue
+        (local, local_port), (peer, peer_port) = addresses
+        if peer != ip or peer_port not in candidates or local_port not in inbound_ports:
+            continue
+        result = subprocess.run(
+            ["ss", "-KtnH", "state", "established",
+             "src", local, "sport", "=", str(local_port),
+             "dst", peer, "dport", "=", str(peer_port)],
+            capture_output=True, text=True, timeout=3,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            count += 1
+    return count
 
 
 def _xray_sessions(now: float) -> list[dict]:

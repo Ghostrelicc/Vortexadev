@@ -24,6 +24,17 @@ const g = globalThis as unknown as {
 };
 
 const local = (g.__panelCacheLocal ??= new Map());
+const LOCAL_CACHE_LIMIT = 512;
+
+function remember(key: string, value: unknown) {
+  local.delete(key);
+  local.set(key, { at: Date.now(), value });
+  if (local.size > LOCAL_CACHE_LIMIT) {
+    const oldest = local.keys().next().value;
+    if (oldest !== undefined) local.delete(oldest);
+  }
+}
+
 const inflight = (g.__panelCacheInflight ??= new Map());
 const stats = (g.__panelCacheStats ??= { hits: 0, misses: 0, coalesced: 0 });
 
@@ -53,6 +64,7 @@ export async function cachedRead<T>(key: string, ttlMs: number, load: () => Prom
     stats.hits += 1;
     return hit.value as T;
   }
+  if (hit) local.delete(key);
   const pending = inflight.get(key);
   if (pending) {
     stats.coalesced += 1;
@@ -63,13 +75,13 @@ export async function cachedRead<T>(key: string, ttlMs: number, load: () => Prom
     if (redisReady()) {
       const shared = await redisGetJson<{ v: T }>(PREFIX + key);
       if (shared && shared.v !== undefined) {
-        local.set(key, { at: Date.now(), value: shared.v });
+        remember(key, shared.v);
         return shared.v;
       }
     }
     stats.misses += 1;
     const value = await load();
-    local.set(key, { at: Date.now(), value });
+    remember(key, value);
     await redisSetJson(PREFIX + key, { v: value }, ttlMs);
     return value;
   })().finally(() => {

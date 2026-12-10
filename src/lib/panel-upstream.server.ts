@@ -25,10 +25,12 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const keepAliveOpts = { keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 64, timeout: 60_000 };
 const httpAgent = new HttpAgent(keepAliveOpts);
 // Loopback self-signed cert — the hop never leaves the machine.
-const httpsAgent = new HttpsAgent({ ...keepAliveOpts, rejectUnauthorized: false });
+const httpsAgent = new HttpsAgent(keepAliveOpts);
+const loopbackHttpsAgent = new HttpsAgent({ ...keepAliveOpts, rejectUnauthorized: false });
 
-function agentFor(isTls: boolean) {
-  return isTls ? httpsAgent : httpAgent;
+function agentFor(url: URL) {
+  if (url.protocol !== "https:") return httpAgent;
+  return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ? loopbackHttpsAgent : httpsAgent;
 }
 
 function agentBase(): string {
@@ -41,34 +43,6 @@ export function upstreamConfigured(): boolean {
 }
 
 interface RawResult { status: number; body: string }
-
-function rawGet(url: URL, headers: Record<string, string>, timeoutMs: number): Promise<RawResult> {
-  const isTls = url.protocol === "https:";
-  const doRequest = isTls ? httpsRequest : httpRequest;
-  return new Promise((resolve, reject) => {
-    const req = doRequest(
-      {
-        host: url.hostname,
-        port: url.port ? Number(url.port) : isTls ? 443 : 80,
-        path: url.pathname + url.search,
-        method: "GET",
-        agent: agentFor(isTls),
-        // Loopback self-signed cert — the hop never leaves the machine.
-        ...(isTls ? { rejectUnauthorized: false, servername: url.hostname } : {}),
-        headers: { accept: "application/json", ...headers },
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (c: Buffer) => chunks.push(c));
-        res.on("end", () => resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString("utf8") }));
-        res.on("error", reject);
-      },
-    );
-    req.setTimeout(timeoutMs, () => req.destroy(new Error(`upstream timeout after ${timeoutMs}ms`)));
-    req.on("error", reject);
-    req.end();
-  });
-}
 
 /**
  * GET `<AGENT_URL>/api<path>` as the admin who made `request`, returning
@@ -106,7 +80,7 @@ export async function upstreamGet<T>(
         // Log specifically for 404 to help debug mapping issues
         console.warn(`upstream 404: ${method} ${url.toString()}`);
       } else {
-        console.error(`upstream error ${method} ${path} -> HTTP ${res.status}: ${res.body}`);
+        console.error(`upstream error ${method} ${path} -> HTTP ${res.status}`);
       }
       throw new Error(`upstream ${path} -> HTTP ${res.status}`);
     }
@@ -129,12 +103,11 @@ function rawMethod(url: URL, headers: Record<string, string>, method: string, bo
   return new Promise((resolve, reject) => {
     const req = doRequest(
       {
-        host: url.hostname,
+        host: url.hostname.replace(/^\[|\]$/g, ""),
         port: url.port ? Number(url.port) : isTls ? 443 : 80,
         path: url.pathname + url.search,
         method: method,
-        agent: agentFor(isTls),
-        ...(isTls ? { rejectUnauthorized: false, servername: url.hostname } : {}),
+        agent: agentFor(url),
         headers: { accept: "application/json", ...headers },
       },
       (res) => {

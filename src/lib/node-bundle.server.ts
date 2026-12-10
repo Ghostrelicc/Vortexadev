@@ -5,7 +5,7 @@
 // version badge never moved. Serving the embedded copy makes the update always
 // match the panel's own `node/VERSION`.
 
-const raw = import.meta.glob("../../node/{agent,systemd,scripts}/**/*.{py,service,timer,sh}", {
+const raw = import.meta.glob("../../node/{agent,systemd,scripts}/**/*.{py,service,timer,sh,json}", {
   query: "?raw",
   import: "default",
   eager: true,
