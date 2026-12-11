@@ -139,7 +139,7 @@ ReignovaX updates to the latest commit on the configured branch of the official 
 
 ```bash
 reignovax version      # compare the installed and latest commits
-reignovax update       # back up and upgrade to the latest commit
+reignovax update       # upgrade to the latest commit
 reignovax update-nodes # push the matching update across the fleet
 ```
 

@@ -710,7 +710,6 @@ update_now() {
   else
     say "Updating ${cur:0:7} -> ${target:0:7}"
   fi
-  backup_now || die "Update stopped because the backup failed."
   checkout_update "$target"
   if [[ -f "$INSTALL_ROOT/backend/cli.sh" ]]; then
     install -m 755 "$INSTALL_ROOT/backend/cli.sh" "/usr/local/bin/$CLI_NAME"

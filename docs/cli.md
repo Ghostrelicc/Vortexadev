@@ -4,7 +4,7 @@
 reignovax                 # interactive menu
 reignovax status          # services, release, authenticity
 reignovax version         # installed vs. latest commit
-reignovax update          # back up and update to the latest official commit
+reignovax update          # update to the latest official commit
 reignovax update-nodes    # push the update to the whole fleet
 reignovax restart         # restart the stack
 reignovax repair          # re-apply services and nginx config
@@ -26,7 +26,7 @@ reignovax uninstall       # remove everything
 
 The CLI is the only update path — updates cannot be triggered from the web UI.
 
-`reignovax update` backs up panel data, saves any local source changes, and checks out the fetched commit. It prints the Git references for saved changes and any local commits that diverged from GitHub. To inspect them later, run `git -C /opt/autoscript for-each-ref refs/reignovax/updates`.
+`reignovax update` saves any local source changes and checks out the fetched commit. It prints the Git references for saved changes and any local commits that diverged from GitHub. To inspect them later, run `git -C /opt/autoscript for-each-ref refs/reignovax/updates`.
 
 If the old `vortexa update` command stops because of local changes, run the new updater once from the official `main` branch after the fix is published. Run this as root on the VPS with its existing GitHub credentials.
 

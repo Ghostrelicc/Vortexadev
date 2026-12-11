@@ -7,7 +7,7 @@ These steps apply to the systemd installation at /opt/autoscript. Use a staging 
 1. On the VPS run `sudo -i`, then `cd /opt/autoscript`.
 2. Save the current commit with `git rev-parse HEAD | tee /root/autoscript-rollback-commit`.
 3. Run `reignovax backup` and record the archive path. Keep a matching PostgreSQL snapshot if the scale profile is enabled.
-4. Run `reignovax update`. It backs up the current state before updating the checkout.
+4. Run `reignovax update` to update the checkout and rebuild the panel.
 5. Run `reignovax doctor --check` and `systemctl is-active autoscript-agent autoscript-web nginx`.
 6. Sign in, check Nodes and Accounts, and verify an account reaches each node you select.
 7. Update nodes to agent 3.0.2 during a maintenance window and reissue SSH profiles. The current format is `newbarnd-username`. Confirm a canary can sign in on each upgraded node before publishing its profiles.
