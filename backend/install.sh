@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# GRVPN Vortexa Web Panel — installer (all-in-one, hardened).
 # Runs on every major systemd Linux (Debian/Ubuntu, RHEL/Rocky/Alma/Fedora,
 # openSUSE, Arch, Alpine) and every major hypervisor/container platform.
 # Run as root.
@@ -444,9 +443,6 @@ detect_virt
 fw_detect
 
 
-# Repo + brand are part of the official project and are NOT configurable.
-# Installs always come from the official repository, and the panel always
-# identifies itself as GRVPN Vortexa.
 REPO_DEFAULT="https://github.com/Ghostrelicc/Vortexadev.git"
 # owner/repo — used for GitHub API lookups.
 REPO_SLUG="Ghostrelicc/Vortexadev"
@@ -454,8 +450,8 @@ REPO_SLUG="Ghostrelicc/Vortexadev"
 # GitHub personal access token with read access to it. It is asked for during
 # install and stored in the agent env (root-only) so updates keep working.
 REPO_BRANCH="${REPO_BRANCH:-main}"
-BRAND_NAME_DEFAULT="GRVPN Vortexa"
-BRAND_SLUG_DEFAULT="vortexa"
+BRAND_NAME_DEFAULT="ReignovaX VPN"
+BRAND_SLUG_DEFAULT="reignovax"
 INSTALL_ROOT="/opt/autoscript"
 CONF_DIR="/etc/autoscript"
 DB_DEFAULT="${CONF_DIR}/db.sqlite"
@@ -953,7 +949,8 @@ ok "Checked out ${REPO_BRANCH} @ ${INSTALLED_COMMIT}"
 
 # --------------------------------------------------------------------------
 say "Building the web UI (Node server bundle)"
-build_web_ui || warn "SPA build failed — panel will not load until you run 'vortexa update'."
+CLI_NAME=$(bash "$INSTALL_ROOT/backend/cli.sh" --name)
+build_web_ui || warn "SPA build failed — panel will not load until you run '$CLI_NAME update'."
 
 # --------------------------------------------------------------------------
 say "Installing acme.sh"
@@ -1087,7 +1084,7 @@ while ! tls_attempt; do
         -subj "/CN=${PANEL_DOMAIN}" \
         -keyout "$CERT_DIR/privkey.pem" -out "$CERT_DIR/fullchain.pem" >/dev/null 2>&1 || true
       if [[ -s "$CERT_DIR/fullchain.pem" && -s "$CERT_DIR/privkey.pem" ]]; then
-        warn "Self-signed TLS in place. Re-issue later with: vortexa cert"
+        warn "Self-signed TLS in place. Re-issue later with: $CLI_NAME set-domain"
         break
       fi
       warn "Self-signed fallback failed — let's try a domain again."
@@ -1272,7 +1269,6 @@ PY
 
 # --------------------------------------------------------------------------
 say "Rendering Nginx vhost (VPN protocols on Cloudflare ports)"
-chmod +x "$INSTALL_ROOT/backend/scripts/"*.sh
 # Retire the distro placeholder vhost BEFORE rendering ours: it also claims
 # `default_server` on :80, and apply_settings.sh ends with `nginx -t`, which
 # would abort with "a duplicate default server for 0.0.0.0:80".
@@ -1432,9 +1428,10 @@ fw_allow 443 'vortexa-panel-https'
 fw_commit
 
 # --------------------------------------------------------------------------
-say "Installing admin CLI  ->  /usr/local/bin/vortexa"
-install -m 755 "$INSTALL_ROOT/backend/cli.sh" /usr/local/bin/vortexa
-ln -sf /usr/local/bin/vortexa /usr/local/bin/autoscript 2>/dev/null || true
+say "Installing admin CLI  ->  /usr/local/bin/$CLI_NAME"
+install -m 755 "$INSTALL_ROOT/backend/cli.sh" "/usr/local/bin/$CLI_NAME"
+[[ ! -L /usr/local/bin/autoscript || "$(readlink /usr/local/bin/autoscript)" != /usr/local/bin/vortexa ]] || rm -f /usr/local/bin/autoscript
+rm -f /usr/local/bin/vortexa
 
 
 # --------------------------------------------------------------------------
@@ -1447,8 +1444,8 @@ URL       : ${PANEL_URL}
 Username  : ${ADMIN_USER}
 Password  : ${ADMIN_PASS}
 Commit    : ${REPO_BRANCH} @ ${INSTALLED_COMMIT:-unknown}
-Port      : ${PANEL_PORT}    (change: vortexa set-port)
-Path slug : ${PANEL_PATH}    (change: vortexa set-path)
+Port      : ${PANEL_PORT}    (change: $CLI_NAME set-port)
+Path slug : ${PANEL_PATH}    (change: $CLI_NAME set-path)
 EOF
 chmod 600 "$CREDS_FILE"
 
@@ -1457,9 +1454,9 @@ echo
 echo "  ${BLD}Panel URL${RST}   : ${PANEL_URL}"
 echo "  ${BLD}Username${RST}    : ${ADMIN_USER}"
 [[ "${AUTO_PASS:-0}" == "1" ]] && echo "  ${BLD}Password${RST}    : ${ADMIN_PASS}   ${YLW}(auto-generated)${RST}"
-echo "  ${BLD}Commit${RST}      : ${REPO_BRANCH} @ ${INSTALLED_COMMIT:-unknown}   (check: vortexa version · upgrade: vortexa update)"
+echo "  ${BLD}Commit${RST}      : ${REPO_BRANCH} @ ${INSTALLED_COMMIT:-unknown}   (check: $CLI_NAME version · upgrade: $CLI_NAME update)"
 echo
-echo "  ${BLD}Credentials${RST} : ${CREDS_FILE}   ·   ${BLD}Admin CLI${RST}: vortexa"
+echo "  ${BLD}Credentials${RST} : ${CREDS_FILE}   ·   ${BLD}Admin CLI${RST}: $CLI_NAME"
 echo
 echo "  ${BLD}Tip${RST}         : if you have a static IP, add it to PANEL_TRUSTED_IPS in"
 echo "                ${CONF_DIR}/agent.env (comma-separated IPs/CIDRs), then"
@@ -1476,12 +1473,12 @@ echo
 
 # --------------------------------------------------------------------------
 # The panel is fully installed and working. Only now do we offer to also turn
-# this same box into a GRVPN/VORTEXA node — a separate, optional step that
+# this same box into a node — a separate, optional step that
 # must never block or complicate the panel install above.
 clear 2>/dev/null || printf '\e[2J\e[H'
 INSTALL_NODE_ANSWER="${REINSTALL_LOCAL_NODE:+y}"
 if [ -t 0 ] || { exec 3</dev/tty; } 2>/dev/null; then
-  say "Panel installed. Optional: install a GRVPN/VORTEXA node on this same server."
+  say "Panel installed. Optional: install a ReignovaX node on this same server."
   ask "Install the node now? [y/N]: " INSTALL_NODE_ANSWER
 else
   warn "No interactive terminal detected — skipping the optional node install."
@@ -1773,7 +1770,7 @@ if [[ "$PANEL_HEALTHY" == "1" ]]; then
   ok "Panel is ready."
 else
   warn "Panel is installed but did not answer its own HTTPS check."
-  echo "  Run ${BLD}vortexa doctor${RST} for a diagnosis, and check that DNS for"
+  echo "  Run ${BLD}$CLI_NAME doctor${RST} for a diagnosis, and check that DNS for"
   echo "  ${PANEL_DOMAIN} points at this server (and that Cloudflare, if used,"
   echo "  is set to Full/Full-strict — Flexible SSL closes TLS connections)."
 fi

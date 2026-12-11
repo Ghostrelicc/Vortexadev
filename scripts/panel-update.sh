@@ -88,7 +88,7 @@ fi
   || fail "build produced no server bundle — refusing to restart services"
 
 # ── 3. database migrations (no-op when already applied) ──────────────────────
-if [[ -x backend/scripts/migrate.sh ]]; then
+if [[ -f backend/scripts/migrate.sh ]]; then
   log "applying migrations ..."
   bash backend/scripts/migrate.sh || warn "migrations reported an error — check the log above"
 fi

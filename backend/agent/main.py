@@ -81,6 +81,7 @@ OFFICIAL_REPO_SLUG  = "Ghostrelicc/Vortexadev"
 # releases / pre-releases are not used anymore.
 GITHUB_TOKEN        = (os.environ.get("GITHUB_TOKEN", "") or "").strip().strip("'\"")
 BANNER_ATTRIBUTION  = "Powered by GRVPN Vortexa"
+ADMIN_CLI_NAME      = "reignovax"
 REPO_URL       = OFFICIAL_REPO_URL
 INSTALL_ROOT   = os.environ.get("INSTALL_ROOT", "/opt/autoscript")
 INTERNAL_TOKEN = os.environ.get("BOT_INTERNAL_TOKEN", "")
@@ -9516,7 +9517,7 @@ def _build_info_compute() -> dict[str, Any]:
         "stars": stats["stars"],
         "forks": stats["forks"],
         "openIssues": stats["issues"],
-        "updateCommand": "vortexa update",
+        "updateCommand": f"{ADMIN_CLI_NAME} update",
     }
 
 
@@ -9588,7 +9589,7 @@ def system_version(refresh: int = 0, _: str = Depends(require_auth)):
         "latestMessage": _git("log", "-1", "--format=%s", f"origin/{branch}"),
         "behind": behind,
         "updateAvailable": behind > 0 or (bool(latest) and bool(cur) and latest != cur),
-        "updateCommand": "vortexa update",
+        "updateCommand": f"{ADMIN_CLI_NAME} update",
         "repo": OFFICIAL_REPO_URL,
         "official": project_integrity().get("official", False),
         "checkedAt": float(_BUILD_INFO_CACHE["at"] or 0),
@@ -9624,7 +9625,7 @@ def system_update(user: str = Depends(require_auth)):
     log("audit", "system.update", "Update from panel refused — CLI-only", actor=user)
     raise HTTPException(
         status_code=403,
-        detail="Updates are CLI-only. SSH into the VPS and run: vortexa update",
+        detail=f"Updates are CLI-only. SSH into the VPS and run: {ADMIN_CLI_NAME} update",
     )
 
 

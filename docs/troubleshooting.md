@@ -3,7 +3,7 @@
 ## Panel URL doesn't load
 
 ```bash
-vortexa status
+reignovax status
 systemctl status autoscript-agent nginx
 nginx -t
 ```
@@ -14,7 +14,7 @@ cloud provider's security list.
 ## TLS certificate failed to issue
 
 acme.sh uses HTTP-01, so port 80 must reach the VPS. On Cloudflare-proxied hostnames
-temporarily disable **Always Use HTTPS**, then run `vortexa repair`.
+temporarily disable **Always Use HTTPS**, then run `reignovax repair`.
 
 ## A node shows offline
 
@@ -24,7 +24,7 @@ hostname on :443. Re-run the node installer from **Nodes → Add node** to re-re
 ## Update didn't change the version
 
 ```bash
-vortexa version
+reignovax version
 ```
 
 If the installed release still lags, the release may not be published yet — the CLI
@@ -34,7 +34,7 @@ only installs tagged GitHub releases.
 
 An env value containing a space was written unquoted (e.g. `BRAND_NAME=GRVPN Vortexa`).
 Fixed in the installer — all values are single-quoted. On an existing install, quote the
-offending line in `/etc/autoscript/agent.env` and run `vortexa restart`.
+offending line in `/etc/autoscript/agent.env` and run `reignovax restart`.
 
 ## Panel URL shows `ERR_CONNECTION_CLOSED` after a reinstall
 
@@ -55,8 +55,8 @@ almost always leftover state:
 ### Fix it
 
 ```bash
-vortexa doctor          # diagnose and auto-repair
-vortexa health          # diagnose only
+reignovax doctor          # diagnose and auto-repair
+reignovax health          # diagnose only
 ```
 
 ### Start completely fresh
@@ -81,6 +81,6 @@ of stopping after the systemd units are installed.
 
 For a full reset, run `./uninstall.sh --yes` first, then `./install.sh --fresh`.
 The purge removes panel data too. To keep old accounts, create a backup with
-`vortexa backup` before uninstalling; the fresh installer offers to restore the
+`reignovax backup` before uninstalling; the fresh installer offers to restore the
 newest `/root/autoscript-backup-*.tar.gz` archive into the newly generated
 installation.

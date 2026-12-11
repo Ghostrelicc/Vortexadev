@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# GRVPN Vortexa admin CLI — small on-VPS menu.
-# Installed as /usr/local/bin/vortexa.
 set -euo pipefail
 
+CLI_NAME=reignovax
 RED=$'\e[31m'; GRN=$'\e[32m'; YLW=$'\e[33m'; BLU=$'\e[36m'; BLD=$'\e[1m'; RST=$'\e[0m'
 say()  { printf '%s\n' "${BLU}==>${RST} $*"; }
 ok()   { printf '%s\n' "${GRN}[ok]${RST} $*"; }
@@ -12,24 +11,27 @@ die()  { printf '%s\n' "${RED}[err]${RST} $*" >&2; exit 1; }
 usage() {
   local command="${1:-}"
   case "$command" in
-    account|accounts) printf 'Usage: vortexa %s list [limit]
-' "$command" ;;
-    node|nodes) printf 'Usage: vortexa %s status | vortexa %s update [comma-separated IDs]
-' "$command" "$command" ;;
-    doctor) printf 'Usage: vortexa doctor [--check|--repair]
-' ;;
-    maintenance) printf 'Usage: vortexa maintenance [status|on|off]
-' ;;
-    update-nodes) printf 'Usage: vortexa update-nodes [comma-separated IDs]
-' ;;
+    account|accounts) printf 'Usage: %s %s list [limit]\n' "$CLI_NAME" "$command" ;;
+    node|nodes) printf 'Usage: %s %s status | %s %s update [comma-separated IDs]\n' "$CLI_NAME" "$command" "$CLI_NAME" "$command" ;;
+    doctor) printf 'Usage: %s doctor [--check|--repair]\n' "$CLI_NAME" ;;
+    maintenance) printf 'Usage: %s maintenance [status|on|off]\n' "$CLI_NAME" ;;
+    update-nodes) printf 'Usage: %s update-nodes [comma-separated IDs]\n' "$CLI_NAME" ;;
     menu|status|version|release|reset-user|reset-pass|set-domain|set-port|set-path|set-token|update|restart|repair|repair-services|logs|backup|set-bot|health|uninstall|reinstall)
-      printf 'Usage: vortexa %s
-' "$command" ;;
-    *) printf '%s
-' 'Usage: vortexa [command]'       '  status, version, doctor, health, logs'       '  backup, update, restart, repair, maintenance'       '  node, account, update-nodes'       '  reset-user, reset-pass, set-domain, set-port, set-path, set-token, set-bot'       '  uninstall, reinstall, menu'       'Use vortexa <command> --help for command usage.' ;;
+      printf 'Usage: %s %s\n' "$CLI_NAME" "$command" ;;
+    *) printf '%s\n' "Usage: $CLI_NAME [command]" \
+      '  status, version, doctor, health, logs' \
+      '  backup, update, restart, repair, maintenance' \
+      '  node, account, update-nodes' \
+      '  reset-user, reset-pass, set-domain, set-port, set-path, set-token, set-bot' \
+      '  uninstall, reinstall, menu' \
+      "Use $CLI_NAME <command> --help for command usage." ;;
   esac
 }
 
+if [[ "${1:-}" == "--name" ]]; then
+  printf '%s\n' "$CLI_NAME"
+  exit 0
+fi
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" || "${1:-}" == "help" ]]; then
   usage "${2:-}"
   exit 0
@@ -39,7 +41,7 @@ if [[ "${2:-}" == "--help" || "${2:-}" == "-h" ]]; then
   exit 0
 fi
 
-[[ $EUID -eq 0 ]] || die "Please run as root (sudo vortexa)."
+[[ $EUID -eq 0 ]] || die "Please run as root (sudo $CLI_NAME)."
 
 INSTALL_ROOT=/opt/autoscript
 CONF_DIR=/etc/autoscript
@@ -48,7 +50,7 @@ ENV_FILE="$CONF_DIR/agent.env"
 # shellcheck disable=SC1090
 source "$ENV_FILE"
 # Identity and update source are part of the project, not configuration.
-BRAND_NAME="GRVPN Vortexa"
+BRAND_NAME="ReignovaX VPN"
 OFFICIAL_REPO_URL="https://github.com/Ghostrelicc/Vortexadev"
 OFFICIAL_REPO_SLUG="Ghostrelicc/Vortexadev"
 REPO_URL="$OFFICIAL_REPO_URL"
@@ -108,7 +110,7 @@ PY
   fi
   mkdir -p /etc/fail2ban/jail.d
   cat >/etc/fail2ban/jail.d/99-autoscript-update-operator.conf <<EOF
-# Managed by vortexa update. Keep the active SSH operator reachable while the
+# Managed by $CLI_NAME update. Keep the active SSH operator reachable while the
 # panel and fail2ban services are reloaded.
 [DEFAULT]
 ignoreip = 127.0.0.1/8 ::1 ${current//,/ }
@@ -179,12 +181,11 @@ repair_services() {
   apt-get update -y >/dev/null 2>&1 || true
   apt-get install -y --no-install-recommends openssh-server curl unzip ca-certificates nginx stunnel4 fail2ban >/dev/null 2>&1 || true
   systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd 2>/dev/null || true
-  chmod +x "$INSTALL_ROOT/backend/scripts/"*.sh 2>/dev/null || true
-  if [[ -x "$INSTALL_ROOT/backend/scripts/setup_xray.sh" ]]; then
+  if [[ -f "$INSTALL_ROOT/backend/scripts/setup_xray.sh" ]]; then
     bash "$INSTALL_ROOT/backend/scripts/setup_xray.sh" || warn "xray setup failed"
   fi
-  [[ -x "$INSTALL_ROOT/backend/scripts/setup_stunnel.sh" ]] && bash "$INSTALL_ROOT/backend/scripts/setup_stunnel.sh" || true
-  [[ -x "$INSTALL_ROOT/backend/scripts/apply_settings.sh" ]] && bash "$INSTALL_ROOT/backend/scripts/apply_settings.sh" || true
+  [[ -f "$INSTALL_ROOT/backend/scripts/setup_stunnel.sh" ]] && bash "$INSTALL_ROOT/backend/scripts/setup_stunnel.sh" || true
+  [[ -f "$INSTALL_ROOT/backend/scripts/apply_settings.sh" ]] && bash "$INSTALL_ROOT/backend/scripts/apply_settings.sh" || true
   mkdir -p /var/lib/autoscript
   systemctl daemon-reload
   if local_node_enabled; then
@@ -377,22 +378,6 @@ purge_old_code() {
     [[ -d "$assets_dir" ]] && cp -a "$assets_dir"/. "$retained_assets"/ 2>/dev/null || true
   done
 
-  # 1) Drop every untracked/ignored leftover from previous versions: stale
-  #    dist/.output bundles, deleted-but-still-present source files, orphaned
-  #    node_modules trees, editor junk. Keep the python venv (rebuilding it on
-  #    every update is slow and it is refreshed via pip below).
-  if git -C "$INSTALL_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
-    git -C "$INSTALL_ROOT" clean -xdff -e backend/.venv -e .env -e .env.local -e data -e .data -e backups -e certs >/dev/null 2>&1 || \
-      warn "git clean could not fully clean the tree"
-    # Reclaim disk from old objects/reflogs so the server does not creep full.
-    git -C "$INSTALL_ROOT" reflog expire --expire=now --all >/dev/null 2>&1 || true
-    git -C "$INSTALL_ROOT" gc --prune=now --quiet >/dev/null 2>&1 || true
-  else
-    warn "Not a git checkout — removing known build dirs only"
-  fi
-
-  # 2) Belt-and-braces removal in case git clean was unavailable or a path was
-  #    force-added to the repo at some point.
   rm -rf "$INSTALL_ROOT/dist" "$INSTALL_ROOT/.output" "$INSTALL_ROOT/.nitro" \
          "$INSTALL_ROOT/.tanstack" "$INSTALL_ROOT/.vite" "$INSTALL_ROOT/node_modules" \
          "$INSTALL_ROOT/.cache" "$INSTALL_ROOT/tsconfig.tsbuildinfo" 2>/dev/null || true
@@ -476,7 +461,7 @@ sync_panel_web() {
   systemctl restart autoscript-agent autoscript-web 2>/dev/null || true
   systemctl reload-or-restart nginx 2>/dev/null || true
   if [[ -f "$INSTALL_ROOT/backend/scripts/panel-health.sh" ]]; then
-    bash "$INSTALL_ROOT/backend/scripts/panel-health.sh" --repair || warn "panel did not answer yet; run: vortexa doctor"
+    bash "$INSTALL_ROOT/backend/scripts/panel-health.sh" --repair || warn "panel did not answer yet; run: $CLI_NAME doctor"
   fi
 }
 
@@ -602,7 +587,7 @@ latest_commit() {
   [[ -n "$GITHUB_TOKEN" ]] || { echo "unknown"; return; }
   curl -fsSL --max-time 8 \
     -H "Accept: application/vnd.github+json" \
-    -H "User-Agent: vortexa-panel" \
+    -H "User-Agent: $CLI_NAME-panel" \
     -H "Authorization: Bearer ${GITHUB_TOKEN}" \
     "https://api.github.com/repos/${OFFICIAL_REPO_SLUG}/commits/${REPO_BRANCH}" 2>/dev/null |
     python3 -c 'import json,sys
@@ -635,7 +620,7 @@ check_authenticity() {
   origin="$(printf '%s' "$origin" | sed -E 's#^(https?://)[^/@]+@#\1#')"
   if [[ -n "$origin" && "${origin,,}" != "${OFFICIAL_REPO_URL,,}" ]]; then
     warn "Unofficial installation detected (origin: ${origin})."
-    warn "GRVPN Vortexa only supports installs from ${OFFICIAL_REPO_URL}."
+    warn "${BRAND_NAME} only supports installs from ${OFFICIAL_REPO_URL}."
     return 1
   fi
   return 0
@@ -674,6 +659,32 @@ update_local_node() {
   fi
 }
 
+checkout_update() {
+  local target="$1" checkpoint changes prior_stash saved_stash
+  local -a source_paths=(. ':(exclude)backend/.venv' ':(exclude).env' ':(exclude).env.local'
+    ':(exclude)data' ':(exclude).data' ':(exclude)backups' ':(exclude)certs')
+  checkpoint="refs/reignovax/updates/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+
+  if ! git merge-base --is-ancestor HEAD "$target"; then
+    git update-ref "$checkpoint/head" HEAD || die "Could not save the installed commit."
+    ok "Saved local commits at $checkpoint/head"
+  fi
+
+  changes=$(git status --porcelain --untracked-files=normal -- "${source_paths[@]}") || die "Could not inspect local source changes."
+  if [[ -n "$changes" ]]; then
+    prior_stash=$(git rev-parse --verify --quiet refs/stash || true)
+    git stash push --include-untracked -m "ReignovaX update $checkpoint" -- "${source_paths[@]}" || \
+      die "Could not save local source changes. Resolve any unfinished Git operation and retry."
+    saved_stash=$(git rev-parse --verify --quiet refs/stash || true)
+    [[ -n "$saved_stash" && "$saved_stash" != "$prior_stash" ]] || die "Git did not save all local source changes."
+    git update-ref "$checkpoint/worktree" "$saved_stash" || die "Could not record the saved worktree. The original stash is still available."
+    ok "Saved local source changes at $checkpoint/worktree"
+  fi
+
+  git checkout --no-overwrite-ignore -B "$REPO_BRANCH" "$target" || \
+    die "Could not switch to the fetched commit. Check the Git error above and retry."
+}
+
 update_now() {
   cd "$INSTALL_ROOT" || die "Install dir missing."
   protect_update_operator_ip
@@ -681,17 +692,13 @@ update_now() {
   if ! check_authenticity; then
     die "Refusing to update a modified/rebranded copy. Reinstall from ${OFFICIAL_REPO_URL}."
   fi
-  # Pin origin to the authenticated official repository, then fast-forward to
-  # whatever commit is on the branch.
-  git remote set-url origin "$(repo_auth_url)" 2>/dev/null || true
-  local cur
-  cur=$(current_commit)
-  say "Branch: ${REPO_BRANCH}  ·  installed: ${cur}"
+  git remote set-url origin "$(repo_auth_url)" 2>/dev/null || die "Could not configure the official update source."
+  local cur target
+  cur=$(git rev-parse --verify HEAD) || die "Could not resolve the installed commit."
+  say "Branch: ${REPO_BRANCH}  ·  installed: ${cur:0:7}"
   git fetch origin "$REPO_BRANCH" --prune --force \
-    || die "Fetch from ${OFFICIAL_REPO_SLUG} failed — check the access token (vortexa set-token)."
-  local target
-  target=$(git rev-parse --short "origin/${REPO_BRANCH}" 2>/dev/null || echo "")
-  [[ -n "$target" ]] || die "Branch ${REPO_BRANCH} not found in ${OFFICIAL_REPO_URL}."
+    || die "Fetch from ${OFFICIAL_REPO_SLUG} failed — check the access token ($CLI_NAME set-token)."
+  target=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || die "Could not resolve the fetched commit for ${REPO_BRANCH}."
   if [[ "$cur" == "$target" ]]; then
     # Do not return here. A previous update may have fetched the commit but
     # failed before rebuilding/restarting the web bundle. Returning early left
@@ -699,19 +706,17 @@ update_now() {
     # such as account push/scope-report answered 404) even though `git` said it
     # was current. Rebuild from the clean current commit so Update is also a
     # reliable repair operation.
-    say "Already on commit ${target}; rebuilding the installed panel bundle"
+    say "Already on commit ${target:0:7}; rebuilding the installed panel bundle"
   else
-    say "Updating ${cur} -> ${target}"
+    say "Updating ${cur:0:7} -> ${target:0:7}"
   fi
-  # Discard any local edits before switching branches so the checkout cannot
-  # abort with "local changes would be overwritten".
   backup_now || die "Update stopped because the backup failed."
-  git diff --quiet && git diff --cached --quiet || die "Commit or restore local changes before updating."
-  git checkout -B "$REPO_BRANCH" "origin/${REPO_BRANCH}"
+  checkout_update "$target"
   if [[ -f "$INSTALL_ROOT/backend/cli.sh" ]]; then
-    install -m 755 "$INSTALL_ROOT/backend/cli.sh" /usr/local/bin/vortexa
-    ln -sf /usr/local/bin/vortexa /usr/local/bin/autoscript 2>/dev/null || true
-    ok "Admin CLI refreshed at /usr/local/bin/vortexa"
+    install -m 755 "$INSTALL_ROOT/backend/cli.sh" "/usr/local/bin/$CLI_NAME"
+    [[ ! -L /usr/local/bin/autoscript || "$(readlink /usr/local/bin/autoscript)" != /usr/local/bin/vortexa ]] || rm -f /usr/local/bin/autoscript
+    rm -f /usr/local/bin/vortexa
+    ok "Admin CLI refreshed at /usr/local/bin/$CLI_NAME"
   fi
   # Fresh start: nuke all old code, old bundles, old deps and caches, then drop
   # every runtime leftover (units, vhosts, helpers) this release no longer ships
@@ -794,7 +799,7 @@ MOTD
     warn "Web rebuild FAILED — aborting update BEFORE restarting the panel."
     warn "autoscript-web has NOT been restarted; it is still serving the previous working bundle."
     warn "New API routes (e.g. /api/public/master-baseline, /api/nodes/<id>/force-repin) will 404 until the build succeeds."
-    warn "Inspect: tail -n 50 /var/log/autoscript-web-build.log   then fix the error and re-run: vortexa update"
+    warn "Inspect: tail -n 50 /var/log/autoscript-web-build.log   then fix the error and re-run: $CLI_NAME update"
     die "update aborted: web build failed."
   fi
   # A successful compiler exit is not enough: stale/mixed route chunks can
@@ -812,7 +817,6 @@ MOTD
     warn "Inspect: /var/log/autoscript-web-build.log"
     die "update aborted: incomplete web route manifest."
   fi
-  chmod +x "$INSTALL_ROOT/backend/scripts/"*.sh 2>/dev/null || true
   repair_services
   restart_stack
   # Confirm systemd really loaded the bundle we just built. This catches an
@@ -1007,7 +1011,7 @@ EOF
 # Diagnose (and fix) a panel URL that refuses/closes connections.
 panel_doctor() {
   local script="$INSTALL_ROOT/backend/scripts/panel-health.sh"
-  [[ -f "$script" ]] || die "Doctor is missing. Run 'vortexa update'."
+  [[ -f "$script" ]] || die "Doctor is missing. Run '$CLI_NAME update'."
   case "${1:-}" in
     ""|--check) bash "$script" ;;
     --repair) bash "$script" --repair ;;

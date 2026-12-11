@@ -19,7 +19,7 @@ import { setPanelEdition } from "@/lib/edition-guard";
 import { listNodes, installNodeXrayVersion } from "@/lib/nodes-store";
 import { clearNodeAlert } from "@/lib/node-alerts-store";
 import { SettingsSkeleton } from "@/components/skeletons";
-import { BRAND_NAME, OFFICIAL_REPO_URL, stripAttribution, withAttribution } from "@/lib/brand";
+import { CLI_NAME, OFFICIAL_REPO_URL, stripAttribution, withAttribution } from "@/lib/brand";
 import { PageBody, PageHeader } from "@/components/patterns/page";
 import { SectionCard } from "@/components/patterns/section-card";
 import { DEFAULT_REALITY_DESTS } from "@/lib/reality-destinations";
@@ -427,8 +427,7 @@ function SettingsPage() {
               <Badge variant="secondary" className="shrink-0 text-[10px]">Locked</Badge>
             </div>
             <p className="text-xs text-muted-foreground">
-              {BRAND_NAME} always tracks its official repository. Updates are installed from
-              published releases only via <code className="mono">vortexa update</code>.
+              Run <code className="mono">{CLI_NAME} update</code> on the VPS to install the latest commit from the configured branch.
             </p>
           </div>
 

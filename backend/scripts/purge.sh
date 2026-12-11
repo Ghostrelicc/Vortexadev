@@ -151,7 +151,7 @@ fi
 
 # ------------------------------------------------------------------- files --
 p_say "Removing binaries, data and configuration"
-rm -f /usr/local/bin/vortexa /usr/local/bin/autoscript \
+rm -f /usr/local/bin/reignovax /usr/local/bin/vortexa /usr/local/bin/autoscript \
       /usr/local/bin/autoscript-node-update 2>/dev/null || true
 rm -rf /usr/local/bin/xray /usr/local/etc/xray /var/log/xray 2>/dev/null || true
 rm -rf /opt/autoscript /opt/autoscript-node /var/lib/autoscript-node \

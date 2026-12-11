@@ -34,7 +34,7 @@ Everything else — port, path, TLS, firewall, secrets — is chosen automatical
 - Builds the web console bundle
 - Issues TLS certificates and writes the nginx vhosts
 - Creates the `autoscript-agent` systemd service (uvicorn on loopback)
-- Installs the `vortexa` admin CLI
+- Installs the `reignovax` admin CLI
 - Optionally installs a local node on the same VPS
 - Prints the panel URL and credentials, and saves them to
   `/etc/autoscript/panel-credentials.txt` (root-only)
@@ -44,9 +44,9 @@ Everything else — port, path, TLS, firewall, secrets — is chosen automatical
 There are no releases or channels — the panel always tracks commits on `main`:
 
 ```bash
-vortexa update       # fast-forward to the newest commit on main
-vortexa version      # installed commit vs latest commit
-vortexa set-token    # replace the stored GitHub access token
+reignovax update       # fast-forward to the newest commit on main
+reignovax version      # installed commit vs latest commit
+reignovax set-token    # replace the stored GitHub access token
 ```
 
 If the token is missing or has lost access, the update stops instead of guessing and
@@ -135,12 +135,12 @@ into the shared feed. Repeat for each new edge node.
 
 ## Versions & updates
 
-Vortexa installs **only published releases** of the official repository.
+ReignovaX updates to the latest commit on the configured branch of the official repository.
 
 ```bash
-vortexa version      # installed release vs. latest published release
-vortexa update       # upgrade to the latest release
-vortexa update-nodes # push the matching update across the fleet
+reignovax version      # compare the installed and latest commits
+reignovax update       # back up and upgrade to the latest commit
+reignovax update-nodes # push the matching update across the fleet
 ```
 
 Semver: `patch` = fixes, `minor` = new behaviour, `major` = breaking panel↔node
@@ -149,6 +149,6 @@ contract. Node agents carry their own version (`node/VERSION`).
 ## Uninstall
 
 ```bash
-vortexa backup      # take a backup first
-vortexa uninstall
+reignovax backup      # take a backup first
+reignovax uninstall
 ```

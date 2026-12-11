@@ -1149,7 +1149,9 @@ fi
 [ -n "${MTPROTO_PORT:-}" ]    || MTPROTO_PORT="$(_wg_prev MTPROTO_PORT)"
 MTPROTO_PORT="${MTPROTO_PORT:-9443}"
 if [ -z "${INSTALL_MTPROTO:-}" ]; then
-  if _wg_has_tty; then
+  if [ "${AUTOSCRIPT_LOCAL_NODE:-0}" = "1" ] || [ "${NODE_ID:-}" = "local-01" ]; then
+    INSTALL_MTPROTO=1
+  elif _wg_has_tty; then
     printf '\n   %sTelegram MTProto proxy%s %s(customers connect straight from the Telegram app)%s\n' \
       "$C_BOLD$C_CYAN" "$C_RESET" "$C_MUTE" "$C_RESET" >/dev/tty 2>/dev/null || true
     INSTALL_MTPROTO="$(_wg_ask "Install Telegram MTProto proxy on this server?" 1)"

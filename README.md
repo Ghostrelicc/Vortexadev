@@ -179,8 +179,8 @@ Reinstalling on a box that already ran it?
 
 | | |
 |---|---|
-| 🔔 **Panel** | Tells you when a newer version exists — `vortexa update` |
-| 🖱️ **Servers** | Show an **Update available** badge — `vortexa update-nodes` |
+| 🔔 **Panel** | Tells you when a newer version exists — `reignovax update` |
+| 🖱️ **Servers** | Show an **Update available** badge — `reignovax update-nodes` |
 | 🧩 **Your data** | Accounts, usage history and settings are never touched |
 
 **Current server (node) version: `2.3.0`.** Every server reports its own version
@@ -199,15 +199,15 @@ to the panel; anything older than this shows an **Update available** badge.
 
 | Command | What it does |
 |---|---|
-| `vortexa` | 📋 Menu |
-| `vortexa status` | 💚 Health check |
-| `vortexa update` | ⬆️ Update the panel |
-| `vortexa update-nodes` | 🌐 Update every server |
-| `vortexa doctor` | 🩺 Fix panel reachability |
-| `vortexa backup` | 💾 Snapshot config + database |
-| `vortexa set-domain` | 🌍 Change the panel address |
-| `vortexa reset-pass` | 🔑 New admin password |
-| `vortexa uninstall` | 🧹 Remove everything |
+| `reignovax` | 📋 Menu |
+| `reignovax status` | 💚 Health check |
+| `reignovax update` | ⬆️ Update the panel |
+| `reignovax update-nodes` | 🌐 Update every server |
+| `reignovax doctor` | 🩺 Fix panel reachability |
+| `reignovax backup` | 💾 Snapshot config + database |
+| `reignovax set-domain` | 🌍 Change the panel address |
+| `reignovax reset-pass` | 🔑 New admin password |
+| `reignovax uninstall` | 🧹 Remove everything |
 
 ---
 

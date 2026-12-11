@@ -157,7 +157,7 @@ if [ "$cert_ok" != "1" ]; then
       -keyout "$CERT_DIR/privkey.pem" -out "$CERT_DIR/fullchain.pem" >/dev/null 2>&1 || true
     chgrp -R www-data "$CERT_DIR" 2>/dev/null || true
     chmod 755 "$CERT_DIR"; chmod 644 "$CERT_DIR/fullchain.pem"; chmod 640 "$CERT_DIR/privkey.pem"
-    warn "installed a temporary self-signed certificate so the panel answers; re-issue with: vortexa cert"
+    warn "installed a temporary self-signed certificate so the panel answers; re-issue with: reignovax set-domain"
     systemctl reload-or-restart nginx >/dev/null 2>&1 || true
   fi
 fi
@@ -232,7 +232,7 @@ elif [ "$code" -ge 400 ] 2>/dev/null && [ "$code" != "401" ] && [ "$code" != "40
   # /opt/autoscript/.output, or the web service pointing at the wrong port).
   bad "https://${DOMAIN}/${PATH_SLUG}/ answered with HTTP ${code} — the panel UI is not being served"
   bundle_present || \
-    warn "no built panel bundle found (/opt/autoscript/.output/server/index.mjs) — run: vortexa update"
+    warn "no built panel bundle found (/opt/autoscript/.output/server/index.mjs) — run: reignovax update"
   PROBLEMS=$((PROBLEMS+1))
   if [ "$REPAIR" = "1" ]; then
     # A 404 can originate at either layer. First regenerate the managed nginx
@@ -307,9 +307,9 @@ case "$final_code" in
 esac
 
 if [ "$REPAIR" = "1" ]; then
-  warn "${PROBLEMS} problem(s) found and repair attempted — re-run 'vortexa doctor' to confirm."
+  warn "${PROBLEMS} problem(s) found and repair attempted — re-run 'reignovax doctor' to confirm."
 else
-  warn "${PROBLEMS} problem(s) found. Run 'vortexa doctor' (or bash $0 --repair) to fix them."
+  warn "${PROBLEMS} problem(s) found. Run 'reignovax doctor --repair' (or bash $0 --repair) to fix them."
 fi
 exit 1
 
