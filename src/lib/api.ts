@@ -103,9 +103,13 @@ export function errorStatus(e: unknown): number {
   return e instanceof ApiError ? e.status : 0;
 }
 
+function apiBaseUrl(): string {
+  return typeof window === "undefined" ? "" : panelApiBase(window.location.protocol, window.location.hostname, import.meta.env.DEV, import.meta.env.VITE_DEMO_API_PORT);
+}
+
 async function rawReq<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
-  const baseUrl = typeof window === "undefined" ? "" : panelApiBase(window.location.protocol, window.location.hostname, import.meta.env.DEV, import.meta.env.VITE_DEMO_API_PORT);
+  const baseUrl = apiBaseUrl();
   const isForm = typeof FormData !== "undefined" && init?.body instanceof FormData;
   const headers = isForm ? { ...(init?.headers ?? {}) } : { "Content-Type": "application/json", ...(init?.headers ?? {}) };
   const method = (init?.method ?? "GET").toUpperCase();
@@ -657,7 +661,23 @@ export interface BotUser {
   referredBy?: string; referralsCount?: number; joinedAt?: string; 
   firstPurchaseAt?: string; trialUsedAt?: string; trialResetAllowed?: boolean;
 }
-export interface BotUserActivity { profile: any; accounts: any[]; payments: any[]; points: any[]; gifts: any[]; referrals: any[]; referrer: any; trialCount: number; trialAccounts: any[]; }
+export interface BotUserActivity {
+  profile: any;
+  accounts: any[];
+  payments: any[];
+  points: any[];
+  gifts: any[];
+  referrals: any[];
+  referrer: any;
+  trialCount: number;
+  trialAccounts: any[];
+  topup?: {
+    giftedAvailableCents: number;
+    giftedCreditedCents: number;
+    paidAvailableCents: number;
+    paidCreditedCents: number;
+  } | null;
+}
 
 export interface SystemStatus {
   uptimeSeconds: number; cpuPercent: number; memoryPercent: number;
@@ -1035,7 +1055,7 @@ export const api = {
     async resetTrial(id: string) { return api.referrals.resetTrial(id); },
     async block(id: string) { return api.referrals.toggleUserBlock(id, true); },
     async unblock(id: string) { return api.referrals.toggleUserBlock(id, false); },
-    async activity(id: string) { return api.referrals.userActivity(id); },
+    async activity(id: string) { return req<BotUserActivity>(`/users/${encodeURIComponent(id)}/activity`); },
     async bulk(action: string, ids: string[], days?: number) { return api.accounts.bulk(action, ids, days); },
     async getWalletSummary() { return req<any>("/admin/users/wallet-summary"); },
 
@@ -1057,14 +1077,14 @@ export const api = {
   },
   backups: {
     async list() { return req<Backup[]>("/backups"); },
-    async create(dest: string = "manual") { const res = await req<any>("/backups", { method: "POST", body: JSON.stringify({ kind: dest === "manual" ? "manual" : "scheduled", destination: dest }) }); invalidateFeed(); void getFeed(); return res; },
+    async create(dest: string = "local") { const res = await req<any>("/backups", { method: "POST", body: JSON.stringify({ destination: dest }) }); invalidateFeed(); void getFeed(); return res; },
     async restore(id: string) { const res = await req<any>(`/backups/${id}/restore`, { method: "POST" }); invalidateFeed(); void getFeed(); return res; },
     async remove(id: string) { const res = await req<any>(`/backups/${id}`, { method: "DELETE" }); invalidateFeed(); void getFeed(); return res; },
-    async downloadUrl(id: string) { return `/api/backups/${id}/download`; },
-    async remoteGet() { return req<RemoteBackupCfg>("/settings/backups/remote"); },
-    async remoteSave(cfg: any) { const res = await req<any>("/settings/backups/remote", { method: "POST", body: JSON.stringify(cfg) }); invalidateFeed(); void getFeed(); return res; },
+    downloadUrl(id: string) { return `${apiBaseUrl()}/api/backups/${encodeURIComponent(id)}/download`; },
+    async remoteGet() { return req<RemoteBackupCfg>("/backups/remote/config"); },
+    async remoteSave(cfg: any) { const res = await req<any>("/backups/remote/config", { method: "POST", body: JSON.stringify(cfg) }); invalidateFeed(); void getFeed(); return res; },
     async remoteSet(cfg: any) { return this.remoteSave(cfg); },
-    async remoteTest() { return req<any>("/settings/backups/remote/test", { method: "POST" }); },
+    async remoteTest() { return req<any>("/backups/remote/test", { method: "POST" }); },
   },
 
   alerts: {

@@ -62,7 +62,9 @@ async function proxy(request: Request, splat: string): Promise<Response> {
   try {
     res = await upstreamRaw(`${path}${url.search}`, {
       method: request.method,
-      timeoutMs: path === "/bot/order/screenshot" ? 35_000 : undefined,
+      timeoutMs: path === "/bot/admin/backup/now" ? 145_000
+        : path === "/bot/order/screenshot" ? 35_000
+          : undefined,
       body,
       headers: { "x-internal-token": token },
     });

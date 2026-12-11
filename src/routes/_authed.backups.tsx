@@ -57,6 +57,8 @@ function BackupsPage() {
       qc.invalidateQueries({ queryKey: ["backups"] });
       if (r?.remote?.ok) toast.success(`Backup created + uploaded (${r.remote.status})`);
       else if (r?.remote && !r.remote.ok) toast.warning(`Backup created — remote upload failed: ${r.remote.error || r.remote.status}`);
+      else if (r?.telegramDelivered === true) toast.success("Backup created and sent to Telegram");
+      else if (r?.telegramDelivered === false) toast.warning("Backup saved locally. Telegram delivery failed.");
       else toast.success("Backup created");
     },
   });
@@ -112,7 +114,9 @@ function BackupsPage() {
                   </Badge>
                 </TableCell>
                 <TableCell className="text-right">
-                  <Button variant="ghost" size="icon" title="Download" onClick={async () => { window.location.assign(await api.backups.downloadUrl(b.id)); }}><Download className="h-4 w-4" /></Button>
+                  <Button asChild variant="ghost" size="icon">
+                    <a href={api.backups.downloadUrl(b.id)} aria-label="Download backup" title="Download backup"><Download className="h-4 w-4" /></a>
+                  </Button>
                   <Button variant="ghost" size="icon" title="Restore" onClick={() => { if (confirm("Restore this backup? Current data will be replaced.")) restore.mutate(b.id); }}>
                     <RotateCcw className="h-4 w-4" />
                   </Button>

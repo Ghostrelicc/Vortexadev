@@ -37,7 +37,7 @@ from urllib.parse import quote, unquote
 import psutil
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from passlib.hash import argon2
@@ -17589,11 +17589,41 @@ async def connections_kick(cid: str, user: str = Depends(require_auth)):
     return {"ok": True, "disconnected": total, "failedNodes": [node for node, count in results if not count]}
 
 
+_BACKUP_DIR = Path("/root")
+_BACKUP_SOURCES = ("/etc/autoscript", "/var/lib/autoscript", "/usr/local/etc/xray", "/etc/xray")
+_BACKUP_EXCLUDES = ("/etc/autoscript/uploads", "/var/lib/autoscript/web-assets")
+_BACKUP_NAME = re.compile(r"autoscript-backup-[A-Za-z0-9_-]{1,80}\.tar\.gz")
+
+
+def _local_backup(archive: str) -> Path:
+    if not _BACKUP_NAME.fullmatch(archive):
+        raise HTTPException(404, "Backup not found")
+    path = _BACKUP_DIR / archive
+    if path.is_symlink() or not path.is_file():
+        raise HTTPException(404, "Backup not found")
+    return path
+
+
+@app.get("/backups/{bid}/download")
+def backups_download(bid: str, _: str = Depends(require_auth)):
+    path = _local_backup(bid)
+    return FileResponse(
+        path,
+        media_type="application/gzip",
+        filename=path.name,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @app.get("/backups")
 def backups_list(_: str = Depends(require_auth)):
     backups = []
-    for p in sorted(Path("/root").glob("autoscript-backup-*.tar.gz"), reverse=True):
-        st = p.stat()
+    for entry in sorted(_BACKUP_DIR.glob("autoscript-backup-*.tar.gz"), reverse=True):
+        try:
+            p = _local_backup(entry.name)
+            st = p.stat()
+        except (HTTPException, FileNotFoundError):
+            continue
         backups.append({"id": p.name, "createdAt": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(),
                         "sizeBytes": st.st_size, "kind": "manual", "destination": "local", "status": "ready"})
     return backups
@@ -17601,61 +17631,77 @@ def backups_list(_: str = Depends(require_auth)):
 
 @app.post("/backups")
 def backups_create(inp: BackupIn, user: str = Depends(require_auth)):
-    out = _create_backup_file()
-    log("audit", "backup.create", f"Backup created at {out}", actor=user)
-    p = Path(out)
-    size = p.stat().st_size if p.exists() else 0
-    # Also deliver the tarball to Telegram (admin DMs + log channel if set)
-    try:
-        caption = (f"💾 <b>Manual backup</b>\n"
-                   f"<code>{p.name}</code>\n"
-                   f"Size: {size/1024/1024:.2f} MB · by <b>{user}</b>\n"
-                   f"Reply /restore to this file to restore it.")
-        targets: set[str] = set(_bot_admin_ids())
-        lc = kv_get("bot.logChatId", "").strip()
-        if lc:
-            targets.add(lc)
-        for cid in targets:
-            _tg_send_document(cid, str(p), caption)
-    except Exception as exc:
-        print(f"backup-tg-send-failed: {exc}", flush=True)
-    # Mirror to remote object storage (R2/B2/iDrive/Wasabi/AWS/…) if enabled
+    destination = {"manual": "local", "remote": "s3"}.get(inp.destination, inp.destination)
+    if destination not in {"local", "telegram", "s3", "all"}:
+        raise HTTPException(400, "Invalid backup destination")
+    p = Path(_create_backup_file())
+    size = p.stat().st_size
+    log("audit", "backup.create", f"Created {p.name}", actor=user)
+    telegram_delivered = None
     remote_result = None
-    try:
-        remote_result = _remote_upload_backup(str(p))
-    except Exception as exc:
-        print(f"backup-remote-failed: {exc}", flush=True)
+    if destination in {"telegram", "all"}:
+        telegram_delivered = _send_manual_backup(p)
+    if destination in {"s3", "all"}:
+        try:
+            remote_result = _remote_upload_backup(str(p))
+        except Exception as exc:
+            print(f"backup-remote-failed: {type(exc).__name__}", flush=True)
+            remote_result = {"ok": False, "error": "Remote upload failed"}
     return {"id": p.name, "createdAt": datetime.now(timezone.utc).isoformat(),
-            "sizeBytes": size,
-            "kind": "manual", "destination": inp.destination, "status": "ready",
-            "remote": remote_result}
+            "sizeBytes": size, "kind": "manual", "destination": destination, "status": "ready",
+            "telegramDelivered": telegram_delivered, "remote": remote_result}
+
+
+def _send_manual_backup(path: Path) -> bool:
+    recipients = set(_bot_admin_ids())
+    log_chat = kv_get("bot.logChatId", "").strip()
+    if log_chat:
+        recipients.add(log_chat)
+    delivered = False
+    for recipient in recipients:
+        try:
+            delivered = _tg_send_document(recipient, str(path), f"Manual backup\n<code>{path.name}</code>") or delivered
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"backup-tg-send-failed: {type(exc).__name__}", flush=True)
+    return delivered
 
 
 def _create_backup_file(ephemeral: bool = False) -> str:
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    base = "/tmp" if ephemeral else "/root"
-    out = f"{base}/autoscript-backup-{ts}.tar.gz"
-    # Include panel db + xray config; skip transient upload dir to keep size small
-    paths = [p for p in ("/etc/autoscript", "/usr/local/etc/xray", "/etc/xray") if Path(p).exists()]
-    subprocess.run(["tar", "--exclude=/etc/autoscript/uploads", "-czf", out, *paths],
-                   capture_output=True, text=True, check=False)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    directory = Path(tempfile.gettempdir()) if ephemeral else _BACKUP_DIR
+    paths = [path for path in _BACKUP_SOURCES if Path(path).exists()]
+    if not paths:
+        raise HTTPException(500, "No panel data directories are available for backup")
+    target = directory / f"autoscript-backup-{ts}.tar.gz"
+    tmp: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".autoscript-backup-", delete=False) as file:
+            tmp = Path(file.name)
+        excludes = [f"--exclude={name}" for path in _BACKUP_EXCLUDES for name in (path, path.lstrip("/"))]
+        completed = subprocess.run(
+            ["tar", *excludes, "-czf", str(tmp), *paths],
+            capture_output=True, timeout=120,
+        )
+        if completed.returncode or not tmp.stat().st_size:
+            raise HTTPException(500, "Could not create a complete backup archive")
+        tmp.replace(target)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(500, "Could not create the backup archive") from exc
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
     if not ephemeral:
-        # Rotate: keep newest 5
-        files = sorted(Path("/root").glob("autoscript-backup-*.tar.gz"),
-                       key=lambda p: p.stat().st_mtime, reverse=True)
-        for old in files[5:]:
-            try: old.unlink()
-            except Exception: pass
-    return out
-
-
+        for old in sorted(directory.glob("autoscript-backup-*.tar.gz"), reverse=True)[5:]:
+            try:
+                _local_backup(old.name).unlink(missing_ok=True)
+            except (HTTPException, OSError):
+                pass
+    return str(target)
 
 
 @app.post("/backups/{bid}/restore")
 def backups_restore(bid: str, user: str = Depends(require_auth)):
-    p = Path("/root") / bid
-    if not (p.name.startswith("autoscript-backup-") and p.suffixes[-2:] == [".tar", ".gz"] and p.exists()):
-        raise HTTPException(404, "Backup not found")
+    p = _local_backup(bid)
     _apply_backup(p)
     log("audit", "backup.restore", f"Restore applied from {bid}", actor=user, level="warn")
     return {"ok": True, "restored": bid, "note": "Services restarted (agent reloads shortly)."}
@@ -17682,9 +17728,8 @@ def _apply_backup(path: Path) -> None:
 
 @app.delete("/backups/{bid}")
 def backups_delete(bid: str, user: str = Depends(require_auth)):
-    p = Path("/root") / bid
-    if p.name.startswith("autoscript-backup-") and p.suffixes[-2:] == [".tar", ".gz"] and p.exists():
-        p.unlink()
+    p = _local_backup(bid)
+    p.unlink(missing_ok=True)
     log("audit", "backup.delete", f"Deleted backup {bid}", actor=user, level="warn")
     return {"ok": True}
 
@@ -17754,23 +17799,17 @@ def _auto_backup_tick() -> None:
 
 @app.post("/bot/admin/backup/now")
 def bot_admin_backup_now(_: None = Depends(require_internal)):
-    out = _create_backup_file(ephemeral=True)
-    p = Path(out)
-    size = p.stat().st_size if p.exists() else 0
-    targets: set[str] = set(_bot_admin_ids())
-    lc = kv_get("bot.logChatId", "").strip()
-    if lc:
-        targets.add(lc)
-    for cid in targets:
-        _tg_send_document(cid, out, f"💾 On-demand backup\n<code>{p.name}</code>")
+    p = Path(_create_backup_file())
+    size = p.stat().st_size
+    sent = _send_manual_backup(p)
     try:
-        _remote_upload_backup(out)
+        _remote_upload_backup(str(p))
     except Exception as exc:
-        print(f"bot-backup-remote-failed: {exc}", flush=True)
-    kv_set("backup.lastSentAt", datetime.now(timezone.utc).isoformat())
-    try: p.unlink(missing_ok=True)
-    except Exception: pass
-    return {"id": p.name, "path": str(p), "sizeBytes": size}
+        print(f"bot-backup-remote-failed: {type(exc).__name__}", flush=True)
+    if sent:
+        kv_set("backup.lastSentAt", datetime.now(timezone.utc).isoformat())
+    return {"id": p.name, "sizeBytes": size, "telegramDelivered": sent}
+
 
 
 # ---------------------------------------------------------------------------
@@ -21046,6 +21085,7 @@ def users_activity(tg_id: str, limit: int = 100, _: str = Depends(require_auth))
         "profile": {}, "accounts": [], "payments": [], "points": [],
         "gifts": [], "referrals": [], "referrer": None,
         "trialCount": 0, "trialAccounts": [], "deletedAccounts": [],
+        "topup": None,
     }
     try:
         tg = str(tg_id or "").strip()
@@ -21069,6 +21109,7 @@ def users_activity(tg_id: str, limit: int = 100, _: str = Depends(require_auth))
         with db() as c:
             profile = _safe(lambda: c.execute(
                 "SELECT * FROM bot_users WHERE telegram_id = ?", (tg,)).fetchone(), None)
+            topup = _safe(lambda: _wallet_money_breakdown(c, tg), None)
             accounts = _safe(lambda: c.execute(
                 "SELECT id, username, protocol, status, created_at, expires_at, used_bytes, "
                 "quota_bytes, is_trial FROM accounts WHERE telegram_id = ? ORDER BY created_at DESC",
@@ -21116,6 +21157,7 @@ def users_activity(tg_id: str, limit: int = 100, _: str = Depends(require_auth))
             "trialCount": len(trial_accounts),
             "trialAccounts": trial_accounts,
             "deletedAccounts": [dict(r) for r in deleted_accts],
+            "topup": topup,
         }
     except Exception as exc:
         _logger.exception("users_activity failed: %s", exc)
@@ -26212,7 +26254,12 @@ def _wallet_balance(con, telegram_id: str, track: str) -> int:
 
 
 def _wallet_money_split(con, telegram_id: str) -> tuple[int, int]:
-    """Return (gifted_available_cents, real_available_cents) for the money track.
+    breakdown = _wallet_money_breakdown(con, telegram_id)
+    return breakdown["giftedAvailableCents"], breakdown["paidAvailableCents"]
+
+
+def _wallet_money_breakdown(con, telegram_id: str) -> dict[str, int]:
+    """Return credited and available amounts for the gifted and paid money buckets.
 
     Historical bug: this used to recompute the split from raw totals assuming
     every spend drained gifted-first. That silently inverted the ledger the
@@ -26265,7 +26312,12 @@ def _wallet_money_split(con, telegram_id: str) -> tuple[int, int]:
     legacy_r = max(0, legacy_spent - legacy_g)
     gifted_avail = max(0, gifted_remaining - legacy_g)
     real_avail   = max(0, real_remaining   - legacy_r)
-    return gifted_avail, real_avail
+    return {
+        "giftedAvailableCents": gifted_avail,
+        "paidAvailableCents": real_avail,
+        "giftedCreditedCents": gifted_in,
+        "paidCreditedCents": real_in,
+    }
 
 
 

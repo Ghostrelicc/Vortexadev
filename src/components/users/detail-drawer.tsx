@@ -286,14 +286,8 @@ export function ExpandedUser({
     .filter((p) => !p.paidWith || p.paidWith === "manual")
     .reduce((s, p) => s + p.amountCents, 0);
 
-  // Merged funding split: proportionally allocate wallet debits between real top-up and gifted top-up.
-  const giftCreditedCents = Math.max(w.giftedMoneyCents, w.adminTopupCents);
-  const realCreditedCents = w.topupTotalCents;
-  const totalCreditedCents = realCreditedCents + giftCreditedCents;
-  const realShare = totalCreditedCents > 0 ? realCreditedCents / totalCreditedCents : 1;
-  const realSpentCents = Math.round(w.spentMoneyCents * realShare);
-  const giftSpentCents = Math.max(0, w.spentMoneyCents - realSpentCents);
-  const isMixedFunded = giftCreditedCents > 0 && realCreditedCents > 0 && w.spentMoneyCents > 0;
+  const topup = activityQ.data?.topup;
+  const topupStatus = activityQ.isPending ? "Loading…" : "Unavailable";
 
   return (
     <div className="border-t border-border/60 bg-background/50 px-3 py-5 md:px-6">
@@ -421,7 +415,7 @@ export function ExpandedUser({
                         </span>
                       </div>
                     )}
-                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-2">
                       <BalancePill
                         icon={<Coins className="h-3.5 w-3.5" />}
                         label="Points (total)"
@@ -431,10 +425,17 @@ export function ExpandedUser({
                       />
                       <BalancePill
                         icon={<Banknote className="h-3.5 w-3.5" />}
-                        label="Top-up (real)"
+                        label="Paid top-up"
                         tone="emerald"
-                        value={formatMoney(w.topupTotalCents - w.spentMoneyCents)}
-                        sub={`of ${formatMoney(w.topupTotalCents)}`}
+                        value={topup ? formatMoney(topup.paidAvailableCents) : topupStatus}
+                        sub={topup ? `of ${formatMoney(topup.paidCreditedCents)} credited` : undefined}
+                      />
+                      <BalancePill
+                        icon={<Gift className="h-3.5 w-3.5" />}
+                        label="Gifted top-up"
+                        tone="violet"
+                        value={topup ? formatMoney(topup.giftedAvailableCents) : topupStatus}
+                        sub={topup ? `of ${formatMoney(topup.giftedCreditedCents)} gifted` : undefined}
                       />
                       <BalancePill
                         icon={<Gift className="h-3.5 w-3.5" />}

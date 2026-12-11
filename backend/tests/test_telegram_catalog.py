@@ -145,3 +145,27 @@ def test_plan_catalog_has_a_bounded_page_and_navigation():
     assert first[0][0].text == "Plan 0 · $5.00 · 30d"
     assert first[-1][0].callback_data == "u:buy:1"
     assert second[-1][0].callback_data == "u:buy:0"
+
+
+@pytest.mark.parametrize("gifted", [0, 725])
+def test_wallet_displays_gifted_and_paid_topups_separately(monkeypatch, gifted):
+    renders = []
+
+    async def wallet(method, path):
+        assert (method, path) == ("GET", "/bot/wallet/42")
+        return {
+            "moneyCents": gifted + 300, "moneyGiftedCents": gifted, "moneyRealCents": 300,
+            "currencySymbol": "Rs", "points": 15, "prepaid": 1,
+            "recent": [{"track": "money", "kind": "gift", "delta": gifted}] if gifted else [],
+        }
+
+    async def render(update, text, buttons):
+        renders.append(text)
+
+    monkeypatch.setattr(bot, "agent", wallet)
+    monkeypatch.setattr(bot, "screen", render)
+    asyncio.run(bot.user_wallet(SimpleNamespace(effective_user=SimpleNamespace(id=42)), None))
+    assert f"Gifted top-up</b>  ·  Rs{gifted / 100:.2f}" in renders[0]
+    assert "Paid top-up</b>  ·  Rs3.00" in renders[0]
+    if gifted:
+        assert "Gifted top-up +Rs7.25" in renders[0]

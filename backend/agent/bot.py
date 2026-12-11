@@ -1763,27 +1763,17 @@ async def _create_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
         money_c  = gifted_c + real_c
 
 
-        def _wallet_btn_real():
-            if real_c <= 0: return None
-            label = (f"💵 Pay from top-up (${real_c/100:.2f})"
-                     if real_c >= need_c
-                     else f"💵 Use top-up (${real_c/100:.2f} of ${need_c/100:.2f})")
-            return InlineKeyboardButton(label, callback_data=f"u:pmr:{order['orderId']}")
-
-        def _wallet_btn_gifted():
-            if gifted_c <= 0: return None
-            label = (f"🎁 Pay from gifted top-up (${gifted_c/100:.2f})"
-                     if gifted_c >= need_c
-                     else f"🎁 Use gifted top-up (${gifted_c/100:.2f} of ${need_c/100:.2f})")
-            return InlineKeyboardButton(label, callback_data=f"u:pmg:{order['orderId']}")
-
-        # Prefer the larger bucket first
-        b1, b2 = (_wallet_btn_real(), _wallet_btn_gifted()) if real_c >= gifted_c \
-                 else (_wallet_btn_gifted(), _wallet_btn_real())
-        for btn in (b1, b2):
-            if btn: rows.append([btn])
-        if real_c >= need_c or gifted_c >= need_c:
-            covered_by_wallet = True
+        balances = [
+            (gifted_c, "Pay with gifted top-up", "pmg"),
+            (real_c, "Pay with paid top-up", "pmr"),
+        ]
+        for available, label, action in sorted(balances, key=lambda balance: -balance[0]):
+            if available > 0 and available >= need_c:
+                rows.append([InlineKeyboardButton(
+                    f"{label} ({sym}{available / 100:,.2f})",
+                    callback_data=f"u:{action}:{order['orderId']}",
+                )])
+                covered_by_wallet = True
 
         # Combined top-up: gifted + real covers the price when neither alone can.
         if need_c > 0 and not covered_by_wallet and money_c >= need_c and gifted_c > 0 and real_c > 0:
@@ -4238,9 +4228,10 @@ async def admin_backup(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def admin_backup_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await screen(update, "💾 Creating backup…", None)
     try:
-        r = as_dict(await agent("POST", "/bot/admin/backup/now"))
+        r = as_dict(await agent("POST", "/bot/admin/backup/now", timeout=150))
+        delivery = "Backup saved and sent to Telegram." if r.get("telegramDelivered") else "Backup saved. Download it from the panel’s Backups page."
         await screen(update,
-            f"✅ Backup sent.\n<code>{h(r.get('id'))}</code> · {float(r.get('sizeBytes') or 0)/1024/1024:.2f} MB",
+            f"{delivery}\n<code>{h(r.get('id'))}</code> · {float(r.get('sizeBytes') or 0)/1024/1024:.2f} MB",
             kb(nav_row(home_cb="a:home", back_cb="a:bk")))
     except Exception as e:
         await screen(update, f"❌ {h(_clean_err(e))}", kb(nav_row(home_cb="a:home")))
@@ -4349,14 +4340,17 @@ async def user_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         return await screen(update, f"❌ {h(_clean_err(e))}",
                             kb(nav_row(home_cb="u:home")))
-    money = int(w.get("moneyCents") or 0) / 100
-    sym = w.get("currencySymbol") or "$"
+    total = int(w.get("moneyCents") or 0)
+    gifted = int(w.get("moneyGiftedCents") or 0)
+    paid = int(w.get("moneyRealCents", total - gifted) or 0)
+    sym = h(w.get("currencySymbol") or "$")
     parts = [
-        hero("💼 Wallet", "Your points, balance & Prepaid plans"),
-        section("💳 Balances"),
-        f"\n⭐ <b>{w.get('points',0)}</b> points",
-        f"\n💵 <b>{sym}{money:.2f}</b> balance",
-        f"\n📦 <b>{w.get('prepaid',0)}</b> Prepaid plans",
+        hero("Wallet"),
+        kv("Available balance", f"<b>{sym}{total / 100:,.2f}</b>"),
+        f"\n{kv('Gifted top-up', f'{sym}{gifted / 100:,.2f}', '🎁')}",
+        f"\n{kv('Paid top-up', f'{sym}{paid / 100:,.2f}', '💳')}",
+        f"\n{kv('Points', h(w.get('points', 0)))}",
+        f"\n{kv('Prepaid credits', h(w.get('prepaid', 0)))}",
     ]
     buckets = as_list(w.get("prepaidByPlan"))
     if buckets:
@@ -4380,7 +4374,10 @@ async def user_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 amt = f"{'+' if delta>=0 else '−'}{sym}{abs(delta)/100:.2f}"
             else:
                 amt = f"{'+' if delta>=0 else ''}{delta}"
-            parts.append(f"\n• {h(track)} {amt} · {h(r.get('kind',''))}")
+            if track == "money" and r.get("kind") == "gift" and delta > 0:
+                parts.append(f"\n• Gifted top-up {amt}")
+            else:
+                parts.append(f"\n• {h(track)} {amt} · {h(r.get('kind', ''))}")
     rows = [
         [InlineKeyboardButton("💰 Request top-up", callback_data="u:wtop"),
          InlineKeyboardButton("📦 Buy Prepaid plan",   callback_data="u:wpre")],
