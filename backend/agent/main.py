@@ -14655,15 +14655,15 @@ def _retry_support_replies() -> None:
         _deliver_queued_support_reply(int(row["id"]))
 
 
-def _tg_api(token: str, method: str, **kw) -> dict:
+def _tg_api(token: str, method: str, *, timeout: float = 30, **kw) -> dict:
     if not token:
         raise HTTPException(400, "Bot token not configured")
     import requests
     try:
-        r = requests.post(f"https://api.telegram.org/bot{token}/{method}", timeout=30, **kw)
+        r = requests.post(f"https://api.telegram.org/bot{token}/{method}", timeout=timeout, **kw)
         j = r.json()
     except Exception as e:
-        raise HTTPException(502, f"Telegram error: {e}")
+        raise HTTPException(502, "Telegram could not be reached") from e
     if not j.get("ok"):
         raise HTTPException(502, f"Telegram: {j.get('description') or 'error'}")
     return j.get("result") or {}
@@ -16762,7 +16762,9 @@ def _plan_provision_map(plan_row, custom_protocol: str = "", custom_transports: 
     tokens = [t.strip().lower() for t in raw_proto.split(",") if t.strip()] or ["ssh"]
     if cust_pr:
         eligible = set(tokens)
-        if "xray" in eligible or not raw_proto:
+        if not raw_proto:
+            eligible.update(("ssh", "vless", "vmess", "trojan", "zivpn"))
+        elif "xray" in eligible:
             eligible.update(("vless", "vmess", "trojan"))
         tokens = [t for t in cust_pr if t in eligible] or tokens
     protos: list[str] = []
@@ -17144,6 +17146,7 @@ def payments_approve(pid: str, user: str = Depends(require_auth)):
     _pay_cf_ntls = int(_col(p, "cf_ntls_port", 0) or 0)
     created_usernames: list[str] = []
     provision_errors: list[str] = []
+    pending_protocols: list[str] = []
     for proto in protos:
         try:
             _tr_for_proto = tr_by_proto.get(proto) or None
@@ -17153,7 +17156,7 @@ def payments_approve(pid: str, user: str = Depends(require_auth)):
                 _uname = ssh_login_username(username)
             else:
                 _uname = username
-            accounts_create(AccountIn(protocol=proto, username=_uname, password=password,
+            account = accounts_create(AccountIn(protocol=proto, username=_uname, password=password,
                                       expiresAt=expires, ipLimit=plan["ip_limit"],
                                       speedUpKbps=plan["speed_up_kbps"], speedDnKbps=plan["speed_dn_kbps"],
                                       quotaGb=plan["quota_gb"], telegramId=p["telegram_id"], planId=p["plan_id"],
@@ -17164,6 +17167,8 @@ def payments_approve(pid: str, user: str = Depends(require_auth)):
 
             created_labels.append(proto.upper())
             created_usernames.append(_uname)
+            if account.get("status") == "pending":
+                pending_protocols.append(proto.upper())
         except HTTPException as e:
             provision_errors.append(f"{proto}: {e.detail}")
             log("audit", "payment.approve.skip", f"{pid}: {proto} skipped — {e.detail}", actor=user, level="warn")
@@ -17192,12 +17197,16 @@ def payments_approve(pid: str, user: str = Depends(require_auth)):
     _grant_referral_on_purchase(p["telegram_id"])
     # Show the actual provisioned username (SSH gets the grvpn- prefix).
     shown_user = created_usernames[0] if created_usernames else username
+    delivery_notice = (
+        "\n<b>Setup pending:</b> " + ", ".join(pending_protocols) + ". Open My Accounts to check status."
+        if pending_protocols else "\nTap <b>View My Accounts</b> for your full config."
+    )
     tg_notify(p["telegram_id"],
               f"✅ <b>Payment approved</b>\n"
-              f"Plan: <b>{plan['name']}</b> · {plan['duration_days']}d · {' + '.join(created_labels) or 'SSH'}\n"
-              f"Username: <code>{shown_user}</code>\n"
-              f"Password: <code>{password}</code>\n"
-              f"Tap <b>View My Accounts</b> for your full config.",
+              f"Plan: <b>{html.escape(plan['name'])}</b> · {plan['duration_days']}d · {' + '.join(created_labels) or 'SSH'}\n"
+              f"Username: <code>{html.escape(shown_user)}</code>\n"
+              f"Password: <code>{html.escape(password)}</code>"
+              + delivery_notice,
               reply_markup=_my_accounts_markup())
 
     tg_notify(kv_get("bot.adminChatId", ""),
@@ -17221,7 +17230,7 @@ def payments_approve(pid: str, user: str = Depends(require_auth)):
             except Exception: pass
     except Exception as _inv_exc:
         print(f"invoice-auto-send-failed: {_inv_exc}", flush=True)
-    return {"ok": True, "provisioned": created_labels, "errors": provision_errors}
+    return {"ok": True, "provisioned": created_labels, "pendingProtocols": pending_protocols, "errors": provision_errors}
 
 
 class RejectIn(BaseModel):
@@ -19868,6 +19877,35 @@ def bot_trial_create(inp: BotTrialIn, _: None = Depends(require_internal)):
 
 
 
+_BOT_PROTOCOLS = ("ssh", "vmess", "vless", "trojan", "zivpn")
+_BOT_XRAY_PROTOCOLS = {"vmess", "vless", "trojan"}
+_BOT_XRAY_DEFAULTS = ("ws", "httpupgrade", "xhttp", "grpc")
+
+
+def _bot_plan_options(plan: dict) -> tuple[list[str], dict[str, list[str]]]:
+    declared = [token.strip().lower() for token in (plan.get("protocol") or "").split(",") if token.strip()]
+    if len(declared) > 1:
+        return ([",".join(declared)] if all(token in (*_BOT_PROTOCOLS, "xray") for token in declared) else []), {}
+    fixed = next(iter(declared), "")
+    choices = [p for p in _BOT_PROTOCOLS if not fixed or p == fixed or
+               (fixed == "xray" and p in _BOT_XRAY_PROTOCOLS)]
+    combos: dict[str, list[str]] = {}
+    for raw in plan.get("allowedCombos") or []:
+        proto, separator, transport = raw.lower().partition(":")
+        if separator and proto in _BOT_XRAY_PROTOCOLS and transport in _valid_transports_for(proto):
+            combos.setdefault(proto, []).append(transport)
+    if combos:
+        choices = [proto for proto in choices if proto in combos]
+    transports = {
+        proto: list(dict.fromkeys(combos.get(proto) or [
+            transport for transport in plan.get("allowedTransports") or []
+            if transport in _valid_transports_for(proto)
+        ] or _BOT_XRAY_DEFAULTS))
+        for proto in choices if proto in _BOT_XRAY_PROTOCOLS
+    }
+    return choices, transports
+
+
 @app.get("/bot/catalog")
 def bot_catalog(telegram_id: str, _: None = Depends(require_internal)):
     if not re.fullmatch(r"[0-9]{1,20}", telegram_id):
@@ -19881,7 +19919,10 @@ def bot_catalog(telegram_id: str, _: None = Depends(require_internal)):
     for row in rows:
         plan = row_to_plan(row)
         amount, _ = _plan_price_user_cents(row, currency)
-        plans.append({**plan, "amountUserCents": amount})
+        choices, transports = _bot_plan_options(plan)
+        if choices:
+            plans.append({**plan, "amountUserCents": amount, "availableProtocols": choices,
+                          "transportsByProtocol": transports})
     plans.sort(key=lambda p: (p["amountUserCents"], p["name"].casefold(), p["id"]))
     return {"plans": plans, "currency": ctx["currency"], "symbol": ctx["symbol"]}
 
@@ -19908,26 +19949,22 @@ def bot_order_create(inp: BotOrderIn, _: None = Depends(require_internal)):
         plan = c.execute("SELECT * FROM plans WHERE id = ? AND active = 1", (inp.planId,)).fetchone()
     if not plan:
         raise HTTPException(404, "Plan not found or inactive")
-    plan_proto = (_col(plan, "protocol") or "").strip()
-    plan_tokens = [t.strip().lower() for t in plan_proto.split(",") if t.strip()]
+    plan_data = row_to_plan(plan)
+    choices, allowed_transports = _bot_plan_options(plan_data)
+    requested = ",".join(t.strip().lower() for t in inp.protocol.split(",") if t.strip())
+    if requested == "xray":
+        requested = "vless"
+    proto = requested or next(iter(choices), "")
+    if proto not in choices:
+        raise HTTPException(400, "The selected protocol is not available on this plan.")
+    plan_tokens = proto.split(",")
     is_bundle = len(plan_tokens) > 1
-    if is_bundle:
-        # Bundle: store the full plan token list; approve will loop.
-        proto = plan_proto.lower()
-        first_kind = plan_tokens[0]
-    else:
-        proto = (inp.protocol or plan_proto or "ssh").lower().strip() or "ssh"
-        if proto == "xray":
-            proto = "vless"
-        if proto not in ("ssh", "vmess", "vless", "trojan", "zivpn"):
-            raise HTTPException(400, "Invalid protocol")
-        first_kind = proto
+    first_kind = plan_tokens[0]
 
-
-    uname = re.sub(r"[^A-Za-z0-9_-]", "", inp.username or "")[:32]
+    uname = (inp.username or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{2,31}", uname or ""):
         raise HTTPException(400, "Username: 3-32 chars, letters/numbers/_-")
-    if first_kind == "ssh" and uname.lower() in RESERVED_SSH_USERS:
+    if "ssh" in plan_tokens and uname.lower() in RESERVED_SSH_USERS:
         raise HTTPException(400, "That username is reserved.")
     with db() as c:
         clash_kinds = plan_tokens if is_bundle else [first_kind]
@@ -19943,9 +19980,17 @@ def bot_order_create(inp: BotOrderIn, _: None = Depends(require_internal)):
     proof_path = str(UPLOAD_DIR / f"{pid}.jpg")
     _cf_tls  = int(inp.cfTlsPort  or 0) if int(inp.cfTlsPort  or 0) in CF_TLS_PORTS   else 0
     _cf_ntls = int(inp.cfNtlsPort or 0) if int(inp.cfNtlsPort or 0) in CF_PLAIN_PORTS else 0
-    _valid_tr = {"ws", "httpupgrade", "xhttp", "grpc"}
-    _tr_csv = ",".join([t.strip().lower() for t in (inp.transports or [])
-                        if isinstance(t, str) and t.strip().lower() in _valid_tr])
+    selected = list(dict.fromkeys(t.strip().lower() for t in (inp.transports or []) if t.strip()))
+    if any(transport not in allowed_transports.get(proto, ()) for transport in selected):
+        raise HTTPException(400, "The selected transport is not available on this plan.")
+    combo_limit = int(plan_data.get("maxProtocols") or 0) if plan_data.get("allowedCombos") else 0
+    single_transport = plan_data.get("allowConfigChooser") and not plan_data.get("allowedCombos")
+    limit = 1 if single_transport else combo_limit
+    if limit and len(selected) > limit:
+        raise HTTPException(400, "The selection exceeds the number of transports allowed on this plan.")
+    if limit and not selected and proto in allowed_transports:
+        selected = allowed_transports[proto][:limit]
+    _tr_csv = ",".join(selected)
     with db() as c:
         c.execute("""INSERT INTO payments(id,telegram_id,telegram_name,plan_id,amount_cents,proof_path,
                      created_at,status,custom_username,custom_password,custom_protocol,
@@ -19989,6 +20034,7 @@ def bot_order_create(inp: BotOrderIn, _: None = Depends(require_internal)):
 class BotOrderScreenshotIn(BaseModel):
     orderId: str
     fileId: str
+    telegramId: str
 
 
 @app.post("/bot/order/screenshot")
@@ -19996,7 +20042,7 @@ def bot_order_screenshot(inp: BotOrderScreenshotIn, _: None = Depends(require_in
     with db() as c:
         p = c.execute("SELECT * FROM payments WHERE id = ?", (inp.orderId,)).fetchone()
         plan = c.execute("SELECT * FROM plans WHERE id = ?", (p["plan_id"],)).fetchone() if p else None
-    if not p:
+    if not p or str(p["telegram_id"]) != str(inp.telegramId):
         raise HTTPException(404, "Order not found")
     # Only pending orders may receive (or re-receive) payment proof. Otherwise
     # an already approved/rejected/failed order would re-notify admins with a
@@ -20005,22 +20051,33 @@ def bot_order_screenshot(inp: BotOrderScreenshotIn, _: None = Depends(require_in
     if (p["status"] or "") != "pending":
         raise HTTPException(409, f"Order already {p['status']}")
 
-    # 1) Download the screenshot to proof_path so the web panel can render it
-    #    and stop filtering the order out of the "Pending" bucket.
     token = _resolve_bot_token_value(kv_get("bot.token", ""), strict=False) or ""
     dest = Path(p["proof_path"] or (UPLOAD_DIR / f"{p['id']}.jpg"))
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if token:
+    if not token:
+        raise HTTPException(503, "Payment proof upload is temporarily unavailable")
+    try:
+        meta = _tg_api(token, "getFile", timeout=8, json={"file_id": inp.fileId})
+        file_path = str(meta.get("file_path") or "")
+        if not file_path:
+            raise ValueError("Telegram did not return the file")
+        import requests
+        response = requests.get(f"https://api.telegram.org/file/bot{token}/{file_path}", timeout=12)
+        response.raise_for_status()
+        if not response.content or len(response.content) > 10 * 1024 * 1024:
+            raise ValueError("Payment proof is empty or too large")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        temp = None
         try:
-            meta = _tg_api(token, "getFile", json={"file_id": inp.fileId})
-            fpath = meta.get("file_path") or ""
-            if fpath:
-                import requests as _rq
-                r = _rq.get(f"https://api.telegram.org/file/bot{token}/{fpath}", timeout=60)
-                if r.status_code == 200 and r.content:
-                    dest.write_bytes(r.content)
-        except Exception as exc:
-            print(f"order-screenshot-download-failed: {exc}", flush=True)
+            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as output:
+                temp = Path(output.name)
+                output.write(response.content)
+            temp.replace(dest)
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+    except Exception as error:
+        print(f"order-screenshot-download-failed: {type(error).__name__}", flush=True)
+        raise HTTPException(502, "Could not save payment proof. Please retry.") from error
 
     # 2) Audit log — order.create fires now (once proof exists), not before.
     plan_name = plan["name"] if plan else (p["plan_id"] or "")
@@ -20037,12 +20094,12 @@ def bot_order_screenshot(inp: BotOrderScreenshotIn, _: None = Depends(require_in
     caption = (
         f"🖼 <b>New payment proof</b>\n"
         f"Order: <code>{p['id']}</code>\n"
-        f"Plan: <b>{plan_name}</b>"
+        f"Plan: <b>{html.escape(plan_name)}</b>"
         + (f" · {plan['duration_days']}d" if plan else "")
         + f"\nAmount: <b>{amount_txt}</b>\n"
         f"Type: <b>{proto or '—'}</b>"
         + (f" / <code>{uname}</code>" if uname else "")
-        + f"\nFrom: {p['telegram_name'] or '—'} (<code>{p['telegram_id']}</code>)"
+        + f"\nFrom: {html.escape(p['telegram_name'] or '—')} (<code>{html.escape(str(p['telegram_id']))}</code>)"
     )
     reply_markup = {"inline_keyboard": [[
         {"text": "✅ Approve", "callback_data": f"a:pyok:{p['id']}"},
@@ -20051,7 +20108,7 @@ def bot_order_screenshot(inp: BotOrderScreenshotIn, _: None = Depends(require_in
     sent = False
     if token and admin_chat:
         try:
-            _tg_api(token, "sendPhoto", json={
+            _tg_api(token, "sendPhoto", timeout=6, json={
                 "chat_id": str(admin_chat),
                 "photo": inp.fileId,
                 "caption": caption,
@@ -20063,10 +20120,24 @@ def bot_order_screenshot(inp: BotOrderScreenshotIn, _: None = Depends(require_in
             print(f"order-screenshot-sendphoto-failed: {exc}", flush=True)
     if not sent:
         # Fallback: at least surface a message so admin isn't blind.
-        tg_notify(admin_chat, caption, reply_markup=reply_markup)
+        try:
+            if token and admin_chat:
+                _tg_api(token, "sendMessage", timeout=6, json={
+                    "chat_id": str(admin_chat), "text": caption,
+                    "parse_mode": "HTML", "reply_markup": reply_markup,
+                })
+        except HTTPException:
+            pass
     return {"ok": True}
 
 
+
+
+def _active_checkout_plan(con, plan_id: str):
+    plan = con.execute("SELECT * FROM plans WHERE id = ? AND active = 1", (plan_id,)).fetchone()
+    if not plan:
+        raise HTTPException(409, "This plan is no longer available. Start a new order from /plans.")
+    return plan
 
 
 class BotPayPointsIn(BaseModel):
@@ -20090,12 +20161,9 @@ def bot_order_pay_points(inp: BotPayPointsIn, _: None = Depends(require_internal
             raise HTTPException(409, "Order already decided")
         u = c.execute("SELECT * FROM bot_users WHERE telegram_id = ?", (str(inp.telegramId),)).fetchone()
         user_cur = (u["currency"] if u and "currency" in u.keys() else "") or ""
-        pl = c.execute("SELECT * FROM plans WHERE id = ?", (p["plan_id"],)).fetchone() if p["plan_id"] else None
-        if pl:
-            amt_user_cents, ctx2 = _plan_price_user_cents(pl, user_cur)
-            need = max(1, (amt_user_cents * int(ctx2["pointsPerUnit"]) + 99) // 100)
-        else:
-            need, _ctx = _points_needed(int(p["amount_cents"] or 0), user_cur)
+        plan = _active_checkout_plan(c, p["plan_id"])
+        amt_user_cents, ctx = _plan_price_user_cents(plan, user_cur)
+        need = max(1, (amt_user_cents * int(ctx["pointsPerUnit"]) + 99) // 100)
 
 
         have = int(u["points"] or 0) if u else 0
@@ -20119,8 +20187,8 @@ def bot_order_pay_points(inp: BotPayPointsIn, _: None = Depends(require_internal
         except Exception: pass
     log("audit", "points.purchase", f"tg={inp.telegramId} spent {need} points on {inp.orderId}",
         actor=str(inp.telegramId), target=inp.orderId)
-    payments_approve(inp.orderId, "bot-points")
-    return {"ok": True, "pointsSpent": need}
+    result = payments_approve(inp.orderId, "bot-points")
+    return {"ok": True, "pointsSpent": need, "pendingProtocols": result["pendingProtocols"]}
 
 
 
@@ -20151,8 +20219,8 @@ def bot_order_pay_money(inp: BotPayMoneyIn, _: None = Depends(require_internal))
             raise HTTPException(409, "Order already decided")
         u = c.execute("SELECT * FROM bot_users WHERE telegram_id = ?", (str(inp.telegramId),)).fetchone()
         user_cur = (u["currency"] if u and "currency" in u.keys() else "") or ""
-        pl = c.execute("SELECT * FROM plans WHERE id = ?", (p["plan_id"],)).fetchone() if p["plan_id"] else None
-        need_cents = int(_plan_price_user_cents(pl, user_cur)[0]) if pl else int(p["amount_cents"] or 0)
+        plan = _active_checkout_plan(c, p["plan_id"])
+        need_cents = _plan_price_user_cents(plan, user_cur)[0]
         bal = _wallet_balance(c, str(inp.telegramId), "money")
         if bal < need_cents:
             c.execute("UPDATE payments SET status='pending' WHERE id=? AND status='processing'", (inp.orderId,))
@@ -20233,8 +20301,8 @@ def bot_order_pay_mixed(inp: BotPayMixedIn, _: None = Depends(require_internal))
 
         u = c.execute("SELECT * FROM bot_users WHERE telegram_id = ?", (str(inp.telegramId),)).fetchone()
         user_cur = (u["currency"] if u and "currency" in u.keys() else "") or ""
-        pl = c.execute("SELECT * FROM plans WHERE id = ?", (p["plan_id"],)).fetchone() if p["plan_id"] else None
-        need_cents = int(_plan_price_user_cents(pl, user_cur)[0]) if pl else int(p["amount_cents"] or 0)
+        plan = _active_checkout_plan(c, p["plan_id"])
+        need_cents = _plan_price_user_cents(plan, user_cur)[0]
         ctx = _currency_ctx(user_cur)
         ppu = max(1, int(ctx.get("pointsPerUnit") or 300))
 

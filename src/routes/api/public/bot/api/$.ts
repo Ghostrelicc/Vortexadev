@@ -16,15 +16,34 @@ import { createFileRoute } from "@tanstack/react-router";
 import { overlayAuthoritativeUsage, requireBotToken } from "@/lib/bot-api.server";
 import { upstreamRaw } from "@/lib/panel-upstream.server";
 
-const ROUTES: Record<string, RegExp> = {
-  GET: /^(?:\/accounts\/[\w-]+\/(?:detail|traffic|subscription\/hits)|\/bot(?:\/(?:catalog|support-mode|accounts\/\d+|admin\/(?:stats|accounts|live|users\/\d+\/activity)|user\/\d+\/block-status|users\/\d+\/prefs|wallet\/\d+))?|\/plans|\/settings|\/system\/(?:status|totals|traffic)|\/users|\/payments|\/logs|\/support\/mute\/\d+)$/,
-  POST: /^(?:\/accounts|\/bot\/(?:chat-event|trial|user\/(?:start|currency)|ip-appeal\/[\w-]+|order(?:\/(?:screenshot|pay-(?:points|money|mixed|prepaid)))?|wallet\/(?:prepaid-request|topup-proof|topup-request|(?:prepaid|topup)\/\d+\/decide)|admin\/(?:verify|broadcast|backup\/(?:now|restore-from-path)|accounts\/[\w-]+\/(?:extend|lock|unlock|reset-traffic|torrent|unlock-sites)))|\/gift-codes\/redeem|\/payments\/[\w-]+\/(?:approve|reject)|\/support\/(?:append|mute|register)|\/system\/(?:repair|restart\/(?:xray|nginx|ssh|stunnel|zivpn))|\/users\/\d+\/reset-trial)$/,
-  PATCH: /^(?:\/accounts\/[\w-]+|\/users\/\d+\/points)$/,
-  DELETE: /^\/bot\/admin\/accounts\/[\w-]+$/,
+const ROUTES: Record<string, RegExp[]> = {
+  GET: [
+    /^\/(?:bot|plans|settings|users|payments|logs)$/,
+    /^\/accounts\/[\w-]+\/(?:detail|traffic|subscription\/hits)$/,
+    /^\/bot\/(?:catalog|support-mode|accounts\/\d+|wallet\/\d+)$/,
+    /^\/bot\/(?:user\/\d+\/block-status|users\/\d+\/prefs)$/,
+    /^\/bot\/admin\/(?:stats|accounts|live|users\/\d+\/activity)$/,
+    /^\/system\/(?:status|totals|traffic)$/,
+    /^\/support\/mute\/\d+$/,
+  ],
+  POST: [
+    /^\/(?:accounts|gift-codes\/redeem)$/,
+    /^\/bot\/(?:chat-event|trial|user\/(?:start|currency)|ip-appeal\/[\w-]+)$/,
+    /^\/bot\/order(?:\/(?:screenshot|pay-(?:points|money|mixed|prepaid)))?$/,
+    /^\/bot\/wallet\/(?:prepaid-request|topup-proof|topup-request|(?:prepaid|topup)\/\d+\/decide)$/,
+    /^\/bot\/admin\/(?:verify|broadcast|backup\/(?:now|restore-from-path))$/,
+    /^\/bot\/admin\/accounts\/[\w-]+\/(?:extend|lock|unlock|reset-traffic|torrent|unlock-sites)$/,
+    /^\/payments\/[\w-]+\/(?:approve|reject)$/,
+    /^\/support\/(?:append|mute|register)$/,
+    /^\/system\/(?:repair|restart\/(?:xray|nginx|zivpn|autoscript-agent))$/,
+    /^\/users\/\d+\/reset-trial$/,
+  ],
+  PATCH: [/^\/(?:accounts\/[\w-]+|users\/\d+\/points)$/],
+  DELETE: [/^\/bot\/admin\/accounts\/[\w-]+$/],
 };
 
 export function isBotRoute(method: string, path: string): boolean {
-  return ROUTES[method]?.test(path) ?? false;
+  return ROUTES[method]?.some((route) => route.test(path)) ?? false;
 }
 
 async function proxy(request: Request, splat: string): Promise<Response> {
@@ -43,6 +62,7 @@ async function proxy(request: Request, splat: string): Promise<Response> {
   try {
     res = await upstreamRaw(`${path}${url.search}`, {
       method: request.method,
+      timeoutMs: path === "/bot/order/screenshot" ? 35_000 : undefined,
       body,
       headers: { "x-internal-token": token },
     });

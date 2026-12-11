@@ -33,7 +33,7 @@ from telegram import (
     MenuButtonCommands, WebAppInfo,
 )
 from telegram.constants import ParseMode
-from telegram.error import BadRequest
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
     Application, ApplicationHandlerStop, CommandHandler, ContextTypes,
     MessageHandler, CallbackQueryHandler, ChatMemberHandler, TypeHandler, filters,
@@ -41,12 +41,11 @@ from telegram.ext import (
 
 logging.basicConfig(level=logging.INFO, format="bot %(levelname)s %(message)s")
 log = logging.getLogger("bot")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
-# Kept only so an operator-set AGENT_URL is still visible in logs/diagnostics.
-# The bot itself no longer talks to it — see PANEL_URL below.
-AGENT_URL = os.environ.get("AGENT_URL", "http://127.0.0.1:8088")
 INTERNAL_TOKEN = os.environ.get("BOT_INTERNAL_TOKEN", "")
-BRAND_NAME = "GRVPN"
+BRAND_NAME = "ReignovaX VPN"
 
 PROTOCOLS = [("ssh", "SSH"), ("vmess", "VMess"), ("vless", "VLESS"), ("trojan", "Trojan"), ("zivpn", "ZIVPN UDP")]
 PROTO_LABEL = dict(PROTOCOLS)
@@ -130,37 +129,59 @@ def _agent_verify_tls() -> bool:
     return not (parsed.scheme == "https" and parsed.hostname in {"127.0.0.1", "localhost", "::1"})
 
 
+class PanelError(RuntimeError):
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status
+
+
+_panel_client: httpx.AsyncClient | None = None
+
+
+def panel_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(25, connect=4),
+        limits=httpx.Limits(max_connections=12, max_keepalive_connections=6),
+        verify=_agent_verify_tls(),
+    )
+
+
 async def agent(method: str, path: str, **kwargs) -> Any:
-    """Call the panel. `path` stays the upstream-style path the handlers already
-    use (`/bot/accounts/123`, `/accounts/<id>/detail`, `/plans`, …); the panel
-    resolves it against the one data store and normalises the answer."""
-    base = PANEL_URL.rstrip("/")
-
-    def panel_url(p: str) -> str:
-        return f"{base}{PANEL_BOT_PREFIX}{p if p.startswith('/') else '/' + p}"
-
+    if not path.startswith("/") or path.startswith("//"):
+        raise ValueError("Invalid panel route")
+    url = f"{PANEL_URL.rstrip('/')}{PANEL_BOT_PREFIX}{path}"
     headers = {"X-Internal-Token": INTERNAL_TOKEN}
-    async with httpx.AsyncClient(timeout=25, verify=_agent_verify_tls()) as c:
-        r = await c.request(method, panel_url(path), headers=headers, **kwargs)
-        if r.status_code == 404:
-            alt = path[4:] if path.startswith("/api/") else f"/api{path}"
-            r2 = await c.request(method, panel_url(alt), headers=headers, **kwargs)
-            if r2.status_code != 404:
-                r = r2
-        if r.status_code >= 400:
-            try:
-                detail = r.json().get("detail", r.text)
-            except Exception:
-                detail = r.text
-            raise RuntimeError(f"HTTP {r.status_code}: {detail}")
-        return r.json() if r.content else {}
+    try:
+        if _panel_client is None:
+            async with panel_client() as client:
+                response = await client.request(method, url, headers=headers, **kwargs)
+        else:
+            response = await _panel_client.request(method, url, headers=headers, **kwargs)
+    except httpx.RequestError as error:
+        raise PanelError("The panel is temporarily unavailable. Try again shortly.") from error
+    try:
+        payload = response.json() if response.content else {}
+    except ValueError as error:
+        raise PanelError("The panel returned an invalid response.", response.status_code) from error
+    if response.is_error:
+        body = as_dict(payload)
+        status = response.status_code
+        detail = body.get("detail") or body.get("error")
+        if status >= 500:
+            detail = "The panel is temporarily unavailable. Try again shortly."
+        elif status in (401, 403):
+            if not isinstance(detail, str) or not detail:
+                detail = "This action is unavailable. Contact support if it persists."
+        elif not isinstance(detail, str) or not detail:
+            detail = "The panel could not complete this action."
+        raise PanelError(detail[:320], status)
+    return payload
 
 
 def _clean_err(e: BaseException) -> str:
-    msg = str(e)
-    if ": " in msg and msg.split(":", 1)[0].startswith("HTTP "):
-        msg = msg.split(": ", 1)[1]
-    return msg
+    if isinstance(e, PanelError):
+        return str(e)
+    return "This action could not be completed. Try again or contact support."
 
 
 def as_dict(value: Any) -> Dict[str, Any]:
@@ -285,11 +306,10 @@ def hero(title: str, subtitle: str = "") -> str:
     out = [f"<b>{title}</b>"]
     if subtitle:
         out.append(f"<i>{subtitle}</i>")
-    out.append(_HR)
-    return "\n".join(out)
+    return "\n".join(out) + "\n"
 
 def section(title: str) -> str:
-    return f"\n<b>{title}</b>\n{_HR_S}"
+    return f"\n<b>{title}</b>"
 
 def kv(label: str, value: str, icon: str = "") -> str:
     prefix = f"{icon} " if icon else ""
@@ -320,7 +340,9 @@ async def screen(update: Update, text: str, kb: Optional[InlineKeyboardMarkup] =
         except BadRequest as e:
             if "not modified" in str(e).lower():
                 return
-    target = (q.message if q else update.message)
+    target = (q.message if q else update.effective_message)
+    if target is None:
+        return
     await target.reply_text(
         text, parse_mode=ParseMode.HTML, reply_markup=kb,
         disable_web_page_preview=True,
@@ -353,9 +375,11 @@ async def get_user_ctx(update: Update, ref: str = "") -> dict:
 
 
 async def is_admin(update: Update, ttl: float = _ADMIN_TTL) -> bool:
+    if update.effective_user is None:
+        return False
     tg = str(update.effective_user.id)
     hit = _ADMIN_CACHE.get(tg)
-    now = time.time()
+    now = time.monotonic()
     if hit and (now - hit[0] < ttl):
         return hit[1]
     try:
@@ -363,6 +387,8 @@ async def is_admin(update: Update, ttl: float = _ADMIN_TTL) -> bool:
         val = bool(r.get("isAdmin"))
     except Exception:
         val = False
+    if len(_ADMIN_CACHE) >= 2048 and tg not in _ADMIN_CACHE:
+        _ADMIN_CACHE.pop(next(iter(_ADMIN_CACHE)))
     _ADMIN_CACHE[tg] = (now, val)
     return val
 
@@ -372,10 +398,7 @@ async def is_admin(update: Update, ttl: float = _ADMIN_TTL) -> bool:
 # ============================================================================
 def _default_welcome(name: str = "") -> str:
     who = (name or "").strip() or "there"
-    return (
-        f"👋 <b>Hello {h(who)}</b>, welcome back to <b>{h(BRAND_NAME)}</b>!\n"
-        "<i>Ultra-fast SSH &amp; Xray tunneling across global edge nodes.</i>"
-    )
+    return hero(h(BRAND_NAME), f"Welcome, {h(who[:80])}")
 
 DEFAULT_WELCOME = _default_welcome()
 
@@ -463,58 +486,76 @@ async def _bot_features() -> dict:
 
 
 
+_USER_SECTIONS = {
+    "manage": ("Account tools", (
+        ("Dashboard", "u:dash", "dashboard"),
+        ("Profile", "u:prof", "profile"),
+        ("Activity", "u:act", "activity"),
+        ("Usage history", "u:usage:24h", "usageLogs"),
+    )),
+    "billing": ("Wallet & billing", (
+        ("Plans", "u:buy", "buy"),
+        ("Wallet", "u:wal", "wallet"),
+        ("Top up", "u:wtop", "topup"),
+        ("Redeem gift", "u:gift", "giftCodes"),
+        ("Redeem coupon", "u:coup", "coupons"),
+        ("Referrals", "u:ref", "referrals"),
+    )),
+}
+
+
+def _section_buttons(u: dict, section_id: str) -> list[InlineKeyboardButton]:
+    _, entries = _USER_SECTIONS[section_id]
+    buttons = [
+        InlineKeyboardButton(label, callback_data=callback)
+        for label, callback, feature in entries
+        if feat(u, feature) and (feature != "referrals" or u.get("referralEnabled"))
+    ]
+    if section_id == "billing":
+        if u.get("canTrial") and feat(u, "trial"):
+            buttons.append(InlineKeyboardButton("Start free trial", callback_data="u:trial"))
+        if feat(u, "currencySwitch"):
+            current = str(u.get("currency") or "USD").upper()
+            target = "PKR" if current == "USD" else "USD"
+            buttons.append(InlineKeyboardButton(f"Switch to {target}", callback_data=f"u:cur:{target}"))
+    return buttons
+
+
 def user_home_kb(u: dict) -> InlineKeyboardMarkup:
-    rows: List[List[InlineKeyboardButton]] = []
-
-    def pair(*btns: InlineKeyboardButton) -> None:
-        live = [b for b in btns if b is not None]
-        if live:
-            rows.append(live)
-
-    pair(
-        InlineKeyboardButton("📊 Dashboard", callback_data="u:dash") if feat(u, "dashboard") else None,
-        InlineKeyboardButton("📦 My Accounts", callback_data="u:me") if feat(u, "myAccounts") else None,
-    )
-    pair(
-        InlineKeyboardButton("👤 Profile", callback_data="u:prof") if feat(u, "profile") else None,
-        InlineKeyboardButton("🕓 Activity", callback_data="u:act") if feat(u, "activity") else None,
-    )
-    pair(
-        InlineKeyboardButton("📈 Usage logs", callback_data="u:usage:24h") if feat(u, "usageLogs") else None,
-        InlineKeyboardButton("🛒 Buy Account", callback_data="u:buy") if feat(u, "buy") else None,
-    )
-    pair(
-        InlineKeyboardButton("💼 Wallet", callback_data="u:wal") if feat(u, "wallet") else None,
-        InlineKeyboardButton("💳 Top up", callback_data="u:wtop") if feat(u, "topup") else None,
-    )
-    if u.get("canTrial") and feat(u, "trial"):
-        rows.append([InlineKeyboardButton(
-            f"🎁 Free Trial · {u.get('trialMinutes',60)} min", callback_data="u:trial")])
-    refs_on = bool(u.get("referralEnabled")) and feat(u, "referrals")
-    pair(
-        InlineKeyboardButton(f"🤝 Referrals · {u.get('points',0)} pts",
-                             callback_data="u:ref") if refs_on else None,
-        InlineKeyboardButton("🎁 Redeem Gift", callback_data="u:gift") if feat(u, "giftCodes") else None,
-        InlineKeyboardButton("🏷 Redeem Coupon", callback_data="u:coup") if feat(u, "coupons") else None,
-    )
-    cur = (u.get("currency") or "USD").upper()
-    nxt = "PKR" if cur == "USD" else "USD"
-    pair(
-        InlineKeyboardButton(f"💱 {cur} → {nxt}", callback_data=f"u:cur:{nxt}") if feat(u, "currencySwitch") else None,
-        InlineKeyboardButton("💬 Support Chat", callback_data="u:sup") if feat(u, "support") else None,
-    )
-    join_row: List[InlineKeyboardButton] = []
-    for k, label in (("forceChannel", "📣 Channel"), ("forceGroup", "👥 Group")):
-        v = (u.get(k) or "").strip()
-        if v:
-            join_row.append(InlineKeyboardButton(label, url=f"https://t.me/{v.lstrip('@')}"))
-    if join_row:
-        rows.append(join_row)
+    primary = []
+    if feat(u, "myAccounts"):
+        primary.append(InlineKeyboardButton("My accounts", callback_data="u:me"))
+    if feat(u, "buy"):
+        primary.append(InlineKeyboardButton("Browse plans", callback_data="u:buy"))
+    tools = [
+        InlineKeyboardButton(title, callback_data=f"u:{section_id}")
+        for section_id, (title, _) in _USER_SECTIONS.items() if _section_buttons(u, section_id)
+    ]
+    help_row = []
+    if feat(u, "support"):
+        help_row.append(InlineKeyboardButton("Support", callback_data="u:sup"))
     if u.get("isAdmin") and feat(u, "adminPanel"):
-        rows.append([InlineKeyboardButton("🛠 Switch to Admin Panel", callback_data="a:home")])
-    return InlineKeyboardMarkup(rows)
+        help_row.append(InlineKeyboardButton("Admin console", callback_data="a:home"))
+    links = []
+    for key, label in (("forceChannel", "Announcements"), ("forceGroup", "Community")):
+        handle = str(u.get(key) or "").strip().lstrip("@")
+        if re.fullmatch(r"[A-Za-z0-9_]{3,32}", handle):
+            links.append(InlineKeyboardButton(label, url=f"https://t.me/{handle}"))
+    return kb(primary, tools, help_row, links)
 
 
+async def user_section(update: Update, context: ContextTypes.DEFAULT_TYPE, section_id: str):
+    u = await get_user_ctx(update)
+    context.user_data.pop("awaiting", None)
+    if not feat(u, "botReplies") and not u.get("isAdmin"):
+        return await user_home(update, context)
+    title, _ = _USER_SECTIONS[section_id]
+    buttons = _section_buttons(u, section_id)
+    description = "" if buttons else "There are no available actions in this section."
+    if section_id == "billing" and buttons:
+        description = f"{int(u.get('points') or 0):,} points · {h(u.get('currency') or 'USD')}"
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    await screen(update, hero(title, description), kb(*rows, nav_row(home_cb="u:home")))
 
 
 async def user_home(update: Update, context: ContextTypes.DEFAULT_TYPE, ref: str = ""):
@@ -585,15 +626,11 @@ async def user_home(update: Update, context: ContextTypes.DEFAULT_TYPE, ref: str
     cur = h((u.get('currency') or 'USD'))
     pts = u.get('points', 0)
     ribbon = (
-        f"\n\n<b>📡 Live status</b>\n{_HR_S}\n"
-        f"┌ 📦 Total       <b>{total}</b>\n"
-        f"├ ✅ Active      <b>{active}</b>\n"
-        f"├ 🟢 Online      <b>{online}</b>\n"
-        f"├ ⏰ Expired     <b>{expired}</b>\n"
-        f"├ 🔒 Suspended   <b>{suspended}</b>\n"
-        f"├ ⭐ Points      <b>{pts}</b>\n"
-        f"└ 💱 Currency    <b>{cur}</b>"
-        f"{soon}{bonus_line}"
+        "\n\n<b>Account overview</b>"
+        f"\n{active} active · {online} online · {total} total"
+        + (f"\n{expired} expired · {suspended} restricted" if expired or suspended else "")
+        + (f"\n<b>{int(pts or 0):,} points</b> · {cur}" if feat(u, "wallet") else "")
+        + soon + bonus_line
     )
     body = f"{welcome}{ribbon}"
     rstat = (u.get("referralStatus") or "").lower()
@@ -869,6 +906,8 @@ def _acc_action_kb(aid: str, *, is_ssh: bool, proto: str,
 async def user_account_detail(update: Update, context: ContextTypes.DEFAULT_TYPE, aid: str):
     """Premium VPN account detail — hero card, live stats, connection strings,
     plus action row (QR, Copy, Download, History, Renew, Reset, Delete)."""
+    if not await _user_owns(update, aid):
+        return await screen(update, "This account is unavailable.", kb(nav_row(home_cb="u:home", back_cb="u:me")))
     try:
         detail = as_dict(await agent("GET", f"/accounts/{aid}/detail"))
     except Exception as e:
@@ -1178,13 +1217,18 @@ async def user_account_delete(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 
-TRANSPORT_LABEL = {"ws": "WebSocket", "httpupgrade": "HTTPUpgrade", "xhttp": "XHTTP", "grpc": "gRPC"}
+TRANSPORT_LABEL = {
+    "ws": "WebSocket", "httpupgrade": "HTTPUpgrade", "xhttp": "xHTTP", "grpc": "gRPC",
+    "tcp": "TCP", "reality-tcp": "TCP REALITY", "reality-xhttp": "xHTTP REALITY",
+}
 XHTTP_MODES = [("auto", "Auto"), ("stream-up", "Stream-Up"),
                ("stream-one", "Stream-One"), ("packet-up", "Packet-Up")]
 
 
 async def user_config_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, aid: str):
     """Multi-select transport / XHTTP-mode picker honoring plan.maxProtocols."""
+    if not await _user_owns(update, aid):
+        return await screen(update, "This account is unavailable.", kb(nav_row(home_cb="u:home", back_cb="u:me")))
     try:
         detail = as_dict(await agent("GET", f"/accounts/{aid}/detail"))
     except Exception as e:
@@ -1247,6 +1291,8 @@ async def user_config_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, a
 async def user_config_set(update: Update, context: ContextTypes.DEFAULT_TYPE,
                           aid: str, kind: str, value: str):
     """kind = 't' (toggle transport) or 'm' (xhttp mode). value 'all' clears the filter."""
+    if not await _user_owns(update, aid):
+        return await screen(update, "This account is unavailable.", kb(nav_row(home_cb="u:home", back_cb="u:me")))
     try:
         detail = as_dict(await agent("GET", f"/accounts/{aid}/detail"))
     except Exception as e:
@@ -1378,83 +1424,93 @@ async def user_trial_create(update: Update, context: ContextTypes.DEFAULT_TYPE, 
 
 
 # ---- Buy flow ---------------------------------------------------------------
-async def user_buy(update: Update, context: ContextTypes.DEFAULT_TYPE):
+CATALOG_PAGE_SIZE = 6
+
+
+async def _catalog(update: Update) -> dict:
+    payload = as_dict(await agent("GET", "/bot/catalog", params={"telegram_id": str(update.effective_user.id)}))
+    if not isinstance(payload.get("plans"), list):
+        raise PanelError("Plans are temporarily unavailable. Try again in a moment.")
+    return payload
+
+
+def _plan_protocol_choices(plan: dict) -> list[tuple[str, str]]:
+    options = plan.get("availableProtocols") or []
+    return [
+        (option, " + ".join(PROTO_LABEL.get(part, part.upper()) for part in option.split(",")))
+        for option in options if isinstance(option, str) and option
+    ]
+
+
+def _plan_price(plan: dict, catalog: dict) -> str:
+    return f"{catalog.get('symbol') or '$'}{int(plan.get('amountUserCents') or 0) / 100:,.2f}"
+
+
+def _plan_rows(plans: list[dict], catalog: dict, page: int, *, pick: str = "plan", browse: str = "buy") -> list[list[InlineKeyboardButton]]:
+    start = page * CATALOG_PAGE_SIZE
+    rows = []
+    for plan in plans[start:start + CATALOG_PAGE_SIZE]:
+        name = str(plan.get("name") or "Plan")[:55]
+        rows.append([InlineKeyboardButton(
+            f"{name} · {_plan_price(plan, catalog)} · {plan.get('durationDays') or 0}d",
+            callback_data=f"u:{pick}:{plan['id']}",
+        )])
+    pager = []
+    if page:
+        pager.append(InlineKeyboardButton("‹ Previous", callback_data=f"u:{browse}:{page - 1}"))
+    if start + CATALOG_PAGE_SIZE < len(plans):
+        pager.append(InlineKeyboardButton("Next ›", callback_data=f"u:{browse}:{page + 1}"))
+    if pager:
+        rows.append(pager)
+    return rows
+
+
+async def user_buy(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0):
+    await refresh_edition()
     me = await get_user_ctx(update)
-    if not feat(me, "buy"):
-        return await screen(update, "🛒 Purchasing is currently turned off.",
-                            kb(nav_row(home_cb="u:home")))
-    plans = [p for p in as_list(await agent("GET", "/plans")) if isinstance(p, dict)]
-    sym = me.get("currencySymbol") or "$"
-
-    cur = (me.get("currency") or me.get("baseCurrency") or "USD").upper()
-    rate = float(me.get("pkrPerUsd") or 280)
-    base_cur = (me.get("baseCurrency") or "USD").upper()
-    mult = 1.0 if base_cur == cur else (rate if base_cur == "USD" else 1.0 / rate)
-    active = [p for p in plans if p.get("active")]
-    if not active:
-        return await screen(update, "No plans available right now.",
-                            kb(nav_row(home_cb="u:home")))
-
-    def price(p):
-        usd = int(p.get("priceUsdCents") or 0); pkr = int(p.get("pricePkrCents") or 0)
-        base = int(p.get("priceCents") or 0)
-        if cur == "USD" and usd: return usd
-        if cur == "PKR" and pkr: return pkr
-        if cur == "USD" and pkr: return max(1, round(pkr / rate))
-        if cur == "PKR" and usd: return max(1, round(usd * rate))
-        return int(round(base * mult))
-
-    rows = [[InlineKeyboardButton(
-        f"{p['name']} · {sym}{price(p)/100:.2f} · {p['durationDays']}d",
-        callback_data=f"u:plan:{p['id']}")] for p in active]
-    rows.append(nav_row(home_cb="u:home"))
-    await screen(update, f"🛒 <b>Buy Account</b>\nPrices in <b>{cur}</b>. Pick a plan:",
-                 InlineKeyboardMarkup(rows))
+    if not feat(me, "buy") or (not feat(me, "botReplies") and not me.get("isAdmin")):
+        return await screen(update, hero("VPN plans", "Purchasing is currently unavailable."), kb(nav_row(home_cb="u:home")))
+    context.user_data.pop("awaiting", None)
+    context.user_data.pop("buy", None)
+    try:
+        catalog = await _catalog(update)
+    except PanelError as error:
+        return await screen(update, hero("VPN plans", h(error)), kb(nav_row(home_cb="u:home", refresh_cb="u:buy")))
+    plans = [p for p in catalog["plans"] if isinstance(p, dict) and p.get("active") and p.get("id")]
+    if not plans:
+        return await screen(update, hero("VPN plans", "There are no active plans right now."), kb(nav_row(home_cb="u:home", refresh_cb="u:buy")))
+    pages = (len(plans) + CATALOG_PAGE_SIZE - 1) // CATALOG_PAGE_SIZE
+    page = min(max(0, page), pages - 1)
+    rows = _plan_rows(plans, catalog, page)
+    rows.append(nav_row(home_cb="u:home", back_cb="u:billing"))
+    await screen(update, hero("VPN plans", f"{h(catalog.get('currency'))} · Page {page + 1} of {pages}") +
+                 "\nSelect a plan to review its limits and price.", InlineKeyboardMarkup(rows))
 
 
 async def user_plan_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, plan_id: str):
-    plans = [p for p in as_list(await agent("GET", "/plans")) if isinstance(p, dict)]
-    plan = next((p for p in plans if p["id"] == plan_id), None)
+    me = await get_user_ctx(update)
+    if not feat(me, "buy") or (not feat(me, "botReplies") and not me.get("isAdmin")):
+        return await screen(update, hero("VPN plans", "Purchasing is currently unavailable."), kb(nav_row(home_cb="u:home")))
+    context.user_data.pop("awaiting", None)
+    catalog = await _catalog(update)
+    plan = next((p for p in catalog["plans"] if isinstance(p, dict) and p.get("id") == plan_id and p.get("active")), None)
     if not plan:
-        return await screen(update, "Plan not found.", kb(nav_row(home_cb="u:home")))
-    context.user_data["buy"] = {"planId": plan_id}
-    plan_proto = (plan.get("protocol") or "").lower()
-    tokens = [t.strip() for t in plan_proto.split(",") if t.strip()]
-    # Bundle: multiple account types share one username — skip picker.
-    if len(tokens) > 1:
-        context.user_data["buy"]["protocol"] = plan_proto
-        bundle_label = " + ".join(t.upper() for t in tokens)
-        return await _ask_username(update, context,
-                                   note=f"Bundle plan — you'll get one account each for: <b>{bundle_label}</b>.")
-    single = tokens[0] if tokens else ""
-    # "xray" is a category — user still picks vless/vmess/trojan in the bot.
-    if single and single != "xray":
-        context.user_data["buy"]["protocol"] = single
-        return await _maybe_pick_transports(update, context, plan)
-    if single == "xray":
-        # Narrow the protocol picker to what the plan's combos actually allow.
-        combos = [str(c) for c in (plan.get("allowedCombos") or []) if isinstance(c, str)]
-        allowed_protos = []
-        for c in combos:
-            p = c.split(":", 1)[0].strip().lower()
-            if p in ("vless", "vmess", "trojan") and p not in allowed_protos:
-                allowed_protos.append(p)
-        if not allowed_protos:
-            allowed_protos = ["vless", "vmess", "trojan"]
-        # Plan pins exactly one Xray protocol → skip the picker entirely.
-        if len(allowed_protos) == 1:
-            context.user_data["buy"]["protocol"] = allowed_protos[0]
-            return await _maybe_pick_transports(update, context, plan)
-        label_map = {"vless": "VLESS", "vmess": "VMess", "trojan": "Trojan"}
-        choices = [(p, label_map[p]) for p in allowed_protos]
-    else:
-        choices = PROTOCOLS
-    rows = [[InlineKeyboardButton(label, callback_data=f"u:buyp:{code}")] for code, label in choices]
+        context.user_data.pop("buy", None)
+        return await screen(update, hero("Plan unavailable", "This plan may have been changed or removed."),
+                            kb(nav_row(home_cb="u:home", back_cb="u:buy")))
+    choices = _plan_protocol_choices(plan)
+    if not choices:
+        return await screen(update, hero("Plan unavailable", "Contact support about this plan."),
+                            kb(nav_row(home_cb="u:home", back_cb="u:buy")))
+    context.user_data["buy"] = {"planId": plan_id, "plan": plan}
+    body = hero(h(plan.get("name")), f"{h(_plan_price(plan, catalog))} · {h(catalog.get('currency'))}")
+    body += "\n" + kv("Duration", f"{int(plan.get('durationDays') or 0)} days")
+    body += "\n" + kv("Data", f"{plan['quotaGb']} GB" if plan.get("quotaGb") else "Unlimited")
+    body += "\n" + kv("Devices", h(plan.get("ipLimit")) if plan.get("ipLimit") else "Unlimited")
+    rows = [[InlineKeyboardButton(f"Continue with {label}", callback_data=f"u:buyfor:{plan_id}:{key}")]
+            for key, label in choices]
     rows.append(nav_row(home_cb="u:home", back_cb="u:buy"))
-    await screen(update, f"Plan: <b>{h(plan['name'])}</b>\nPick a protocol:",
-                 InlineKeyboardMarkup(rows))
-
-
+    await screen(update, body, InlineKeyboardMarkup(rows))
 
 
 async def _ask_username(update: Update, context: ContextTypes.DEFAULT_TYPE, note: str = ""):
@@ -1465,12 +1521,12 @@ async def _ask_username(update: Update, context: ContextTypes.DEFAULT_TYPE, note
         kb(nav_row(home_cb="u:home")))
 
 
-_TRANSPORT_LABEL = {"ws": "WebSocket", "httpupgrade": "HTTPUpgrade", "xhttp": "XHTTP", "grpc": "gRPC"}
-
-
 def _plan_allowed_transports_for(plan: dict, proto: str) -> list[str]:
     """Transports the plan actually allows for the chosen Xray protocol."""
-    valid = ["ws", "httpupgrade", "xhttp", "grpc"]
+    server_choices = as_dict(plan.get("transportsByProtocol")).get(proto)
+    if isinstance(server_choices, list) and server_choices:
+        return server_choices
+    valid = list(TRANSPORT_LABEL)
     combos = [str(c) for c in (plan.get("allowedCombos") or []) if isinstance(c, str)]
     if combos:
         out = []
@@ -1529,7 +1585,7 @@ async def _show_transport_picker(update: Update, context: ContextTypes.DEFAULT_T
     for t in allowed:
         on = t in picked
         rows.append([InlineKeyboardButton(
-            f"{'✅' if on else '▫️'} {_TRANSPORT_LABEL.get(t, t.upper())}",
+            f"{'✅' if on else '▫️'} {TRANSPORT_LABEL.get(t, t.upper())}",
             callback_data=f"u:btr:{t}")])
     if picked:
         rows.append([InlineKeyboardButton("➡️ Continue", callback_data="u:btd")])
@@ -1542,12 +1598,7 @@ async def _show_transport_picker(update: Update, context: ContextTypes.DEFAULT_T
                   f"You can enable up to <b>{limit}</b> transport{'s' if limit != 1 else ''} — "
                   f"selected <b>{len(picked)}/{limit}</b>.\n"
                   "This selection is locked once the account is created.")
-    if update.callback_query:
-        await update.callback_query.edit_message_text(header, parse_mode=ParseMode.HTML,
-                                                     reply_markup=InlineKeyboardMarkup(rows))
-    else:
-        await update.message.reply_text(header, parse_mode=ParseMode.HTML,
-                                        reply_markup=InlineKeyboardMarkup(rows))
+    await screen(update, header, InlineKeyboardMarkup(rows))
 
 
 async def _buy_toggle_transport(update: Update, context: ContextTypes.DEFAULT_TYPE, t: str):
@@ -1577,18 +1628,12 @@ async def _buy_transport_done(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def user_buy_protocol(update: Update, context: ContextTypes.DEFAULT_TYPE, proto: str):
-    b = context.user_data.setdefault("buy", {})
+    b = as_dict(context.user_data.get("buy"))
+    plan = as_dict(b.get("plan"))
+    if not plan or proto not in {key for key, _ in _plan_protocol_choices(plan)}:
+        return await user_buy(update, context)
     b["protocol"] = proto
-    plan_id = b.get("planId") or ""
-    plan = None
-    try:
-        plans = [p for p in as_list(await agent("GET", "/plans")) if isinstance(p, dict)]
-        plan = next((p for p in plans if p.get("id") == plan_id), None)
-    except Exception:
-        plan = None
-    if plan:
-        return await _maybe_pick_transports(update, context, plan)
-    await _ask_username(update, context)
+    return await _maybe_pick_transports(update, context, plan)
 
 
 
@@ -1606,8 +1651,8 @@ def _port_kb(kind: str, choices: List[int], back_cb: str) -> InlineKeyboardMarku
         if len(row) == 3:
             rows.append(row); row = []
     if row: rows.append(row)
-    default = 443 if kind == "tls" else 80
-    rows.append([InlineKeyboardButton(f"⚡ Use default ({default})", callback_data=f"u:{prefix}:0")])
+    rows.append([InlineKeyboardButton("Use automatic port", callback_data=f"u:{prefix}:0")])
+    rows.append(nav_row(home_cb="u:home", back_cb=back_cb))
     return InlineKeyboardMarkup(rows)
 
 
@@ -1616,20 +1661,14 @@ async def _buy_pick_tls_port(update: Update, context: ContextTypes.DEFAULT_TYPE)
            "This is the port your config will show by default. You can still change it\n"
            "in your client app any time — every Cloudflare port works.")
     kbm = _port_kb("tls", _CF_TLS_CHOICES, "u:buy")
-    if update.callback_query:
-        await update.callback_query.edit_message_text(txt, parse_mode=ParseMode.HTML, reply_markup=kbm)
-    else:
-        await update.message.reply_text(txt, parse_mode=ParseMode.HTML, reply_markup=kbm)
+    await screen(update, txt, kbm)
 
 
 async def _buy_pick_ntls_port(update: Update, context: ContextTypes.DEFAULT_TYPE):
     txt = ("🔌 <b>Pick your preferred nTLS port</b>\n\n"
            "Plain HTTP port for non-encrypted transports. You can switch later in-app.")
     kbm = _port_kb("ntls", _CF_NTLS_CHOICES, "u:buy")
-    if update.callback_query:
-        await update.callback_query.edit_message_text(txt, parse_mode=ParseMode.HTML, reply_markup=kbm)
-    else:
-        await update.message.reply_text(txt, parse_mode=ParseMode.HTML, reply_markup=kbm)
+    await screen(update, txt, kbm)
 
 
 async def _buy_set_port(update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str, port: int):
@@ -1670,6 +1709,8 @@ async def _create_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
         chat_id = update.effective_chat.id if update.effective_chat else u.id
         return await context.bot.send_message(chat_id, f"❌ {h(_clean_err(e))}", parse_mode=ParseMode.HTML)
 
+    if not order.get("orderId"):
+        return await screen(update, "Checkout is temporarily unavailable.", kb(nav_row(home_cb="u:home", back_cb="u:buy")))
     context.user_data["order_id"] = order["orderId"]
     context.user_data["order_cache"] = {
         "orderId":         order["orderId"],
@@ -1856,7 +1897,9 @@ async def user_pay_points(update: Update, context: ContextTypes.DEFAULT_TYPE, oi
         return await screen(update, f"❌ {h(_clean_err(e))}", kb(nav_row(home_cb="u:home")))
     context.user_data.pop("order_id", None)
     await screen(update,
-        f"✅ Paid with <b>{res['pointsSpent']}</b> points.\nProvisioning now…",
+        f"Payment confirmed · <b>{int(res.get('pointsSpent') or 0)} points</b>\n"
+        + ("Account setup is pending. Check My accounts for updates." if res.get("pendingProtocols")
+           else "Open My accounts to view your subscription."),
         kb([InlineKeyboardButton("📦 My Accounts", callback_data="u:me")],
            nav_row(home_cb="u:home")))
 
@@ -2276,11 +2319,9 @@ async def user_activity(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---- Support: persistent ticket intake mode ---------------------------------
 async def user_support(update: Update, context: ContextTypes.DEFAULT_TYPE):
     s = {}
-    try:    s = as_dict(await agent("GET", "/settings"))
-    except Exception: pass
-    bot_settings: dict = {}
-    try:    bot_settings = as_dict(await agent("GET", "/bot"))
-    except Exception: pass
+    settings, bot = await asyncio.gather(agent("GET", "/settings"), agent("GET", "/bot"), return_exceptions=True)
+    s = as_dict(settings)
+    bot_settings = as_dict(bot)
     role = context.application.bot_data.get("role", "main")
     sup_user = (bot_settings.get("supportBotUsername") or "").strip().lstrip("@")
     # On the MAIN bot, if a dedicated support bot is configured, hand the
@@ -2288,12 +2329,8 @@ async def user_support(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if role == "main" and sup_user:
         u = update.effective_user
         deep = f"https://t.me/{sup_user}?start=support_{u.id if u else ''}"
-        body = (hero("💬 Support Chat", "Chat with our team on the support bot")
-                + "\n<b>How to reach support:</b>"
-                + f"\n1️⃣ Tap <b>💬 Open Support Bot</b> below — it opens @{h(sup_user)}."
-                + "\n2️⃣ In that chat, press the blue <b>START</b> button once."
-                + "\n3️⃣ Type your message (text, screenshot, voice, video, or file)."
-                + "\n\n<i>You'll get an instant confirmation inside the support bot, and admins see your ticket on the web panel right away.</i>")
+        body = (hero("Support", f"@{h(sup_user)}")
+                + "\nOpen the support bot, tap <b>Start</b>, then send your message or attach a file.")
         return await screen(update, body, kb(
             [InlineKeyboardButton("💬 Open Support Bot", url=deep)],
             nav_row(home_cb="u:home")))
@@ -2865,18 +2902,14 @@ async def admin_home(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: return await agent(m, p)
         except Exception: return None
 
-    s, st, tr, users, live = await asyncio.gather(
+    s, st, tr = await asyncio.gather(
         _safe("GET", "/bot/admin/stats"),
         _safe("GET", "/system/status"),
         _safe("GET", "/system/totals"),
-        _safe("GET", "/users"),
-        _safe("GET", "/bot/admin/live"),
     )
     s = as_dict(s)
     st = as_dict(st)
     tr = as_dict(tr)
-    users = as_list(users)
-    live = [v for v in as_list(live) if isinstance(v, dict)]
 
     def _n(k, default=0):
         try: return float(st.get(k) or default)
@@ -2897,12 +2930,11 @@ async def admin_home(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return (f"{d}d {h}h" if d else (f"{h}h {m}m" if h else f"{m}m"))
 
     lines = [
-        "🛠 <b>Admin Panel</b>",
-        "<i>Manage server, accounts and users.</i>",
+        hero("Admin console", BRAND_NAME),
         "",
         "<b>👥 Users &amp; Accounts</b>",
-        f"├ Users <b>{len(users)}</b>  ·  🟢 Online <b>{s.get('onlineNow', len(live))}</b>",
-        f"└ 📦 <b>{s.get('total', 0)}</b> total · ✅ <b>{s.get('active', 0)}</b> active · 🔒 <b>{s.get('locked', 0)}</b> locked",
+        f"Users <b>{s.get('users', '—')}</b> · Online <b>{s.get('onlineNow', '—')}</b>",
+        f"Accounts <b>{s.get('total', '—')}</b> · Active <b>{s.get('active', '—')}</b> · Locked <b>{s.get('locked', '—')}</b>",
         "",
         "<b>📊 Traffic</b>",
         f"├ Today  <b>{fmt_bytes(s.get('todayBytes'))}</b>",
@@ -2929,21 +2961,6 @@ async def admin_home(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "<b>⚙️ Services</b>",
             f"└ {dot('xray')} xray · {dot('nginx')} nginx · {dot('ssh')} ssh · {dot('autoscript-agent')} agent · {dot('autoscript-bot')} bot",
         ]
-    if live:
-        lines += ["", "<b>🔥 Live now</b>"]
-        for v in live[:5]:
-            lines.append(
-                f"├ <code>{h(v.get('username',''))}</code> {PROTO_LABEL.get(v.get('protocol',''), (v.get('protocol') or '').upper())} "
-                f"↓{fmt_bps(v.get('downBps'))} ↑{fmt_bps(v.get('upBps'))}"
-            )
-        if len(live) > 5:
-            lines.append(f"└ …and {len(live)-5} more")
-        else:
-            # convert last ├ to └
-            if lines and lines[-1].startswith("├"):
-                lines[-1] = "└" + lines[-1][1:]
-
-
     await screen(update, "\n".join(lines), admin_home_kb())
 
 
@@ -3792,7 +3809,7 @@ async def admin_find(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def admin_search(update: Update, context: ContextTypes.DEFAULT_TYPE, query: str):
-    accts = [a for a in as_list(await agent("GET", f"/bot/admin/accounts?search={query}&limit=20")) if isinstance(a, dict)]
+    accts = [a for a in as_list(await agent("GET", "/bot/admin/accounts", params={"search": query, "limit": 20})) if isinstance(a, dict)]
     if not accts:
         return await update.message.reply_text("No matches.", parse_mode=ParseMode.HTML,
                                                reply_markup=admin_home_kb())
@@ -4168,8 +4185,8 @@ async def admin_server(update: Update, context: ContextTypes.DEFAULT_TYPE):
     rows = [
         [InlineKeyboardButton("↻ xray", callback_data="a:svc:xray"),
          InlineKeyboardButton("↻ nginx", callback_data="a:svc:nginx")],
-        [InlineKeyboardButton("↻ ssh", callback_data="a:svc:ssh"),
-         InlineKeyboardButton("↻ stunnel", callback_data="a:svc:stunnel")],
+        [InlineKeyboardButton("↻ ZiVPN", callback_data="a:svc:zivpn"),
+         InlineKeyboardButton("↻ Panel agent", callback_data="a:svc:autoscript-agent")],
         [InlineKeyboardButton("🛠 Repair", callback_data="a:repair"),
          InlineKeyboardButton("📜 Logs", callback_data="a:logs")],
         [InlineKeyboardButton("💾 Backup", callback_data="a:bk")],
@@ -4237,7 +4254,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Deep-link keywords bypass referral tracking and jump to a screen.
     deep = {
         "me": user_accounts, "accounts": user_accounts,
-        "buy": user_buy, "trial": user_trial,
+        "buy": user_buy, "plan": user_buy, "plans": user_buy, "trial": user_trial,
         "ref": user_ref, "profile": user_profile, "prof": user_profile,
         "sup": user_support, "support": user_support,
         "act": user_activity, "activity": user_activity,
@@ -4268,7 +4285,8 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     is_a = await is_admin(update)
-    lines = ["<b>Commands</b>", "/start – main menu", "/me – my accounts"]
+    lines = [f"<b>{h(BRAND_NAME)} help</b>", "/start · Main menu", "/me · My accounts",
+             "/plans · Browse VPN plans", "/cancel · Exit current action"]
     if is_a:
         lines += ["/admin – admin panel", "/restore – upload a backup to restore"]
     await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
@@ -4276,6 +4294,10 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_me(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await user_accounts(update, context, 0)
+
+
+async def cmd_plans(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await user_buy(update, context)
 
 
 async def cmd_restore(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4402,21 +4424,20 @@ async def _handle_wallet_topup_amount(update: Update, context: ContextTypes.DEFA
         parse_mode=ParseMode.HTML)
 
 
-async def user_wallet_prepaid_pick(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def user_wallet_prepaid_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0):
     try:
-        plans = as_list(await agent("GET", "/plans"))
-    except Exception as e:
-        return await screen(update, f"❌ {h(_clean_err(e))}", kb(nav_row(home_cb="u:home")))
-    active = [p for p in plans if p.get("active", 1)]
+        catalog = await _catalog(update)
+    except PanelError as error:
+        return await screen(update, hero("Prepaid plans", h(error)), kb(nav_row(home_cb="u:home", back_cb="u:wal", refresh_cb="u:wpre")))
+    active = [p for p in catalog["plans"] if isinstance(p, dict) and p.get("active") and p.get("id")]
     if not active:
-        return await screen(update, "No plans available right now.",
+        return await screen(update, hero("Prepaid plans", "There are no active plans right now."),
                             kb(nav_row(back_cb="u:wal", home_cb="u:home")))
-    rows = [[InlineKeyboardButton(
-        f"📦 {p['name']} · {p.get('duration_days','?')}d",
-        callback_data=f"u:wprep:{p['id']}")] for p in active]
-    await screen(update,
-                 hero("📦 Prepaid plan",
-                      "Pick a plan — admin will approve and stock it as a Prepaid plan in your wallet."),
+    pages = (len(active) + CATALOG_PAGE_SIZE - 1) // CATALOG_PAGE_SIZE
+    page = max(0, min(page, pages - 1))
+    rows = _plan_rows(active, catalog, page, pick="wprep", browse="wpre")
+    await screen(update, hero("Prepaid plans", f"Page {page + 1} of {pages}") +
+                 "\nSelect a plan to request one credit for your wallet.",
                  kb(*rows, nav_row(back_cb="u:wal", home_cb="u:home")))
 
 
@@ -4523,7 +4544,12 @@ async def user_pay_cash(update: Update, context: ContextTypes.DEFAULT_TYPE, oid:
 
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    await q.answer()
+    if q is None:
+        return
+    try:
+        await q.answer()
+    except BadRequest:
+        pass
     data = q.data or ""
     try:
         # legacy home shortcut
@@ -4549,9 +4575,9 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # In Basic edition these are unavailable to normal users; admins are unaffected
 # and the underlying screens/handlers all stay in the codebase.
 _ADV_ONLY_USER_CB = (
-    "buy", "plan:", "buyp:", "btr:", "btd", "bpt:", "bpn:",
+    "buy", "buy:", "plan:", "buyp:", "buyfor:", "btr:", "btd", "bpt:", "bpn:",
     "pts:", "pmix:", "pmxr:", "pmxg:", "pcash:", "pm:", "pmg:", "pmr:", "pp:",
-    "wal", "wtop", "wpre", "wprep:", "cur:", "ref", "gift", "coup",
+    "wal", "wtop", "wpre", "wpre:", "wprep:", "cur:", "ref", "gift", "coup",
     "trial", "trial:", "sup", "sup:",
 )
 
@@ -4570,6 +4596,8 @@ async def _route_user(update: Update, context: ContextTypes.DEFAULT_TYPE, rest: 
             "Please contact your administrator.</i>",
             kb(nav_row(home_cb="u:home")))
     if rest == "home":       return await user_home(update, context)
+    if rest in _USER_SECTIONS:
+        return await user_section(update, context, rest)
 
     if rest == "dash":       return await user_dashboard(update, context)
     if rest.startswith("usage:"):
@@ -4607,8 +4635,15 @@ async def _route_user(update: Update, context: ContextTypes.DEFAULT_TYPE, rest: 
     if rest.startswith("trial:"):
         return await user_trial_create(update, context, rest.split(":", 1)[1])
     if rest == "buy":        return await user_buy(update, context)
+    if re.fullmatch(r"buy:[0-9]{1,5}", rest):
+        return await user_buy(update, context, int(rest.partition(":")[2]))
     if rest.startswith("plan:"):
         return await user_plan_pick(update, context, rest.split(":", 1)[1])
+    if rest.startswith("buyfor:") and rest.count(":") == 2:
+        _, plan_id, proto = rest.split(":")
+        if as_dict(context.user_data.get("buy")).get("planId") != plan_id:
+            return await user_plan_pick(update, context, plan_id)
+        return await user_buy_protocol(update, context, proto)
     if rest.startswith("buyp:"):
         return await user_buy_protocol(update, context, rest.split(":", 1)[1])
     if rest.startswith("btr:"):
@@ -4643,6 +4678,8 @@ async def _route_user(update: Update, context: ContextTypes.DEFAULT_TYPE, rest: 
     if rest == "wal":        return await user_wallet(update, context)
     if rest == "wtop":       return await user_wallet_topup_prompt(update, context)
     if rest == "wpre":       return await user_wallet_prepaid_pick(update, context)
+    if re.fullmatch(r"wpre:[0-9]{1,5}", rest):
+        return await user_wallet_prepaid_pick(update, context, int(rest.partition(":")[2]))
     if rest.startswith("wprep:"):
         return await user_wallet_prepaid_request(update, context, rest.split(":", 1)[1])
     if rest.startswith("cur:"):
@@ -4658,6 +4695,8 @@ async def _route_user(update: Update, context: ContextTypes.DEFAULT_TYPE, rest: 
 
     if rest.startswith("ipa:"):
         aid = rest.split(":", 1)[1]
+        if not await _user_owns(update, aid):
+            return await screen(update, "This account is unavailable.", kb(nav_row(home_cb="u:home", back_cb="u:me")))
         try:
             await agent("POST", f"/bot/ip-appeal/{aid}",
                         json={"actor": f"tg:{update.effective_user.id}"})
@@ -5090,11 +5129,13 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await update.message.reply_text("Pick a plan first with /start.")
     photo = update.message.photo[-1]
     try:
-        f = await photo.get_file()
-        await agent("POST", "/bot/order/screenshot",
-                    json={"orderId": order_id, "fileId": f.file_id})
-    except Exception as e:
-        log.warning("screenshot post failed: %s", e)
+        await agent("POST", "/bot/order/screenshot", timeout=40, json={
+            "orderId": order_id,
+            "fileId": photo.file_id,
+            "telegramId": str(update.effective_user.id),
+        })
+    except PanelError as error:
+        return await update.message.reply_text(f"{error} Your order is still open. You can resend the screenshot.")
     context.user_data.pop("order_id", None)
     await update.message.reply_text(
         "✅ Screenshot received. Admin will approve shortly — you'll get your config here.")
@@ -5210,6 +5251,7 @@ def build_app(token: str, role: str = "main") -> Application:
         return app
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("me", cmd_me))
+    app.add_handler(CommandHandler(["plan", "plans", "buy"], cmd_plans))
     app.add_handler(CommandHandler("admin", cmd_admin))
     app.add_handler(CommandHandler("restore", cmd_restore))
     app.add_handler(CommandHandler("cancel", cmd_cancel))
@@ -5297,10 +5339,8 @@ async def _admin_block_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    import traceback
     err = context.error
-    tb = "".join(traceback.format_exception(type(err), err, err.__traceback__)) if err else ""
-    log.error("handler error: %s\n%s", err, tb)
+    log.error("handler error: %s", type(err).__name__)
     try:
         if isinstance(update, Update):
             if update.callback_query:
@@ -5396,83 +5436,88 @@ def _resolve_token_for(role: str, settings: dict) -> str:
         os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
 
 
+def _bot_commands(role: str) -> list[BotCommand]:
+    if role == "support":
+        return [BotCommand("start", "Open support chat"), BotCommand("cancel", "Close support chat")]
+    return [
+        BotCommand("start", "Open main menu"),
+        BotCommand("me", "View your accounts"),
+        BotCommand("plans", "Browse VPN plans"),
+        BotCommand("redeem", "Redeem a gift code"),
+        BotCommand("coupon", "Redeem a coupon"),
+        BotCommand("help", "Help and support"),
+        BotCommand("cancel", "Cancel the current action"),
+    ]
+
+
+def _role_enabled(role: str, settings: dict) -> bool:
+    return bool(settings.get("enabled")) if role == "main" else True
+
+
+async def _poll_bot(role: str, token: str):
+    app = build_app(token, role=role)
+    async with app:
+        try:
+            await app.start()
+            await app.updater.start_polling(allowed_updates=[
+                "message", "edited_message", "callback_query", "my_chat_member", "chat_member",
+            ])
+            try:
+                await app.bot.set_my_commands(_bot_commands(role), scope=BotCommandScopeDefault())
+                await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+            except TelegramError as error:
+                log.warning("[%s] command setup failed: %s", role, type(error).__name__)
+            log_task = asyncio.create_task(_log_forwarder(app)) if role == "main" else None
+            try:
+                while True:
+                    await asyncio.sleep(30)
+                    try:
+                        settings = as_dict(await agent("GET", "/bot"))
+                    except PanelError:
+                        continue
+                    if _resolve_token_for(role, settings) != token or not _role_enabled(role, settings):
+                        return
+            finally:
+                if log_task is not None:
+                    log_task.cancel()
+                    await asyncio.gather(log_task, return_exceptions=True)
+        finally:
+            if app.updater.running:
+                await app.updater.stop()
+            if app.running:
+                await app.stop()
+
+
 async def _run_bot_role(role: str):
-    """Run one Application (main or support) forever, restarting when its
-    token changes in the panel. Roles other than 'main' quietly sleep when
-    no token is configured — they wake up as soon as one is."""
-    last_reason = ""
+    delay = 3
     while True:
-        settings: dict = {}
         try:
             settings = as_dict(await agent("GET", "/bot"))
-        except Exception as e:
-            reason = f"agent not ready: {e}"
-            if reason != last_reason:
-                log.error("[%s] %s — retrying in 5s", role, reason); last_reason = reason
-            await asyncio.sleep(5); continue
-        token = _resolve_token_for(role, settings)
-        enabled = bool(settings.get("enabled")) if role == "main" else bool(token)
-        if not (enabled and token):
-            reason = ("bot disabled in panel" if role == "main" and not enabled
-                      else f"no {role} bot token configured")
-            if reason != last_reason:
-                log.info("[%s] %s — sleeping 30s", role, reason); last_reason = reason
-            await asyncio.sleep(30); continue
-        last_reason = ""
-        app = build_app(token, role=role)
-        log.info("[%s] bot starting", role)
-        await app.initialize(); await app.start()
-        await app.updater.start_polling(allowed_updates=[
-            "message", "edited_message", "callback_query",
-            "my_chat_member", "chat_member",
-        ])
-        try:
-            if role == "support":
-                await app.bot.set_my_commands([
-                    BotCommand("start", "💬 Open support chat"),
-                    BotCommand("cancel", "✖ Close chat"),
-                ], scope=BotCommandScopeDefault())
-            else:
-                await app.bot.set_my_commands([
-                    BotCommand("start", "🏠 Open main menu"),
-                    BotCommand("me", "👤 My account & stats"),
-                    BotCommand("redeem", "🎁 Redeem gift code (GRVPN-…)"),
-                    BotCommand("coupon", "🏷 Redeem discount coupon"),
-                    BotCommand("help", "❓ Help & support"),
-                    BotCommand("cancel", "✖ Cancel current action"),
-                ], scope=BotCommandScopeDefault())
-            try:
-                await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
-            except Exception as e:
-                log.debug("[%s] menu button set failed: %s", role, e)
-        except Exception as e:
-            log.warning("[%s] set_my_commands failed: %s", role, e)
-        log_task = asyncio.create_task(_log_forwarder(app)) if role == "main" else None
-        try:
-            while True:
+            token = _resolve_token_for(role, settings)
+            if not token or not _role_enabled(role, settings):
+                delay = 3
+                await asyncio.sleep(30)
+                continue
+            if role == "support" and token == _resolve_token_for("main", settings):
+                log.warning("[support] the support bot needs its own token")
                 await asyncio.sleep(60)
-                try:
-                    cur = as_dict(await agent("GET", "/bot"))
-                except Exception as e:
-                    log.warning("[%s] settings poll failed: %s", role, e); continue
-                cur_token = _resolve_token_for(role, cur)
-                cur_enabled = bool(cur.get("enabled")) if role == "main" else bool(cur_token)
-                if cur_token != token or not cur_enabled:
-                    log.info("[%s] settings changed, restarting", role); break
-        finally:
-            if log_task is not None:
-                log_task.cancel()
-                try: await log_task
-                except Exception: pass
-            await app.updater.stop(); await app.stop(); await app.shutdown()
+                continue
+            await _poll_bot(role, token)
+            delay = 3
+        except Exception as error:
+            log.warning("[%s] %s; retrying in %ss", role, type(error).__name__, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
 
 
 async def main():
-    # Run the main bot and the (optional) dedicated support bot in parallel.
-    await asyncio.gather(
-        _run_bot_role("main"),
-        _run_bot_role("support"),
-    )
+    global _panel_client
+    async with panel_client() as client:
+        _panel_client = client
+        try:
+            await asyncio.gather(_run_bot_role("main"), _run_bot_role("support"))
+        finally:
+            _panel_client = None
 
 
 if __name__ == "__main__":
