@@ -205,8 +205,8 @@ export function fleetCapacity(settings?: Partial<CapacitySettings>): FleetCapaci
 
 // ── quota ────────────────────────────────────────────────────────────────
 
-export async function quotaReport(call: AgentCall): Promise<QuotaReport> {
-  const accounts = (await agentFetch<QuotaAccount[]>(call, "/accounts")) ?? [];
+export async function quotaReport(call: AgentCall, snapshot?: QuotaAccount[]): Promise<QuotaReport> {
+  const accounts = snapshot ?? (await agentFetch<QuotaAccount[]>(call, "/accounts")) ?? [];
   const rows = Array.isArray(accounts) ? accounts : [];
   // Alias-aware: usage folded per logical account, never per raw ledger key.
   return computeQuotaReport(rows, readFleetUsage(rows));

@@ -1,4 +1,3 @@
-import { UserAutomationCard } from "@/components/user-automation-card";
 import { startStaggeredPoll } from "@/lib/use-staggered-poll";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
@@ -922,8 +921,8 @@ function NodeDetailPage() {
     return { rx, tx, total: rx + tx, peakDown, peakUp };
   }, [series, speedRaw, range]);
 
-  type Sec = "overview" | "traffic" | "nic" | "ops" | "setup" | "automation";
-  const SECS = ["overview", "traffic", "nic", "ops", "setup", "automation"] as const;
+  type Sec = "overview" | "traffic" | "nic" | "ops" | "setup";
+  const SECS = ["overview", "traffic", "nic", "ops", "setup"] as const;
   const secKey = `grvpn.nodeSec.v1.${id}`;
   const [sec, setSec] = useState<Sec>("overview");
   const [pendingActions, setPendingActions] = useState<string[]>([]);
@@ -1299,7 +1298,6 @@ function NodeDetailPage() {
               { id: "nic", label: "NIC usage", icon: Wifi },
               { id: "ops", label: "Operations", icon: Wrench },
               { id: "setup", label: "Setup", icon: Server },
-              { id: "automation", label: "Automation", icon: Radio },
             ] as const
           ).map((s) => {
             const active = sec === s.id;
@@ -1322,13 +1320,6 @@ function NodeDetailPage() {
           })}
         </div>
       </div>
-
-      {sec === "automation" && (
-        <UserAutomationCard
-          title="Automated policy actions (fleet-wide)"
-          emptyText="No enforcement actions yet."
-        />
-      )}
 
       {sec === "overview" && (
         <>
@@ -2535,7 +2526,7 @@ function NodeCertPinCard({ nodeId }: { nodeId: string }) {
       const j = await r.json().catch(() => ({}));
       if (r.ok && j?.ok) {
         toast.success(
-          j.fingerprint
+          j.unchanged ? "The agent still reports the current certificate. Cleared cached copies." : j.fingerprint
             ? `Re-pinned to ${String(j.fingerprint).slice(0, 12)}…`
             : j.hadPin
               ? "Pin cleared — waiting for next signed heartbeat"

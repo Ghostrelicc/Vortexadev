@@ -1,6 +1,6 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
-import { hydrateQuerySnapshot, isJsonSafe } from "./query-snapshot";
+import { hydrateQuerySnapshot, isJsonSafe, persistQuerySnapshot } from "./query-snapshot";
 
 describe("query snapshot", () => {
   beforeEach(() => localStorage.clear());
@@ -9,6 +9,41 @@ describe("query snapshot", () => {
     expect(isJsonSafe({ byNode: new Map([["a", 1]]), fleetPushed: 1 })).toBe(false);
     expect(isJsonSafe({ ids: new Set(["a"]) })).toBe(false);
     expect(isJsonSafe({ rows: [{ id: "a", n: 1 }], ok: true, x: null })).toBe(true);
+  });
+
+  it("removes old subscription credentials from storage without dropping panel data", () => {
+    localStorage.setItem("gr.ui.snapshot.v2", JSON.stringify([
+      { key: ["sub-data", "test-token"], data: { password: "example" }, at: Date.now() },
+      { key: ["sub-stats", "test-token"], data: { usedBytes: 140 }, at: Date.now() },
+      { key: ["accounts"], data: [{ id: "a" }], at: Date.now() },
+    ]));
+    const client = new QueryClient();
+    hydrateQuerySnapshot(client);
+    expect(client.getQueryData(["sub-data", "test-token"])).toBeUndefined();
+    expect(client.getQueryData(["sub-stats", "test-token"])).toBeUndefined();
+    expect(client.getQueryData(["accounts"])).toEqual([{ id: "a" }]);
+    expect(localStorage.getItem("gr.ui.snapshot.v2")).not.toContain("test-token");
+  });
+
+  it("keeps fresh subscription responses out of the browser snapshot", () => {
+    const listenerSpy = vi.spyOn(window, "addEventListener");
+    vi.useFakeTimers();
+    try {
+      const client = new QueryClient();
+      persistQuerySnapshot(client);
+      client.setQueryData(["sub-data", "test-token"], { password: "example" });
+      client.setQueryData(["sub-stats", "test-token"], { usedBytes: 140 });
+      client.setQueryData(["accounts"], [{ id: "a" }]);
+      vi.advanceTimersByTime(1500);
+      expect(localStorage.getItem("gr.ui.snapshot.v2")).toContain("accounts");
+      expect(localStorage.getItem("gr.ui.snapshot.v2")).not.toContain("test-token");
+    } finally {
+      for (const [event, listener] of listenerSpy.mock.calls) {
+        if (event === "pagehide") window.removeEventListener(event, listener);
+      }
+      listenerSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("ignores and removes the old v1 snapshot that crashed the Nodes page", () => {

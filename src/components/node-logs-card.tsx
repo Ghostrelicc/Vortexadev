@@ -124,7 +124,7 @@ export function NodeLogsCard({ row }: { row: NodeRow }) {
       const j = await r.json().catch(() => ({}));
       if (r.ok && j?.ok) {
         toast.success(
-          j?.fingerprint
+          j.unchanged ? "The agent still reports the current certificate. Cleared cached copies." : j?.fingerprint
             ? `Re-pinned to ${String(j.fingerprint).slice(0, 12)}…`
             : "Pin cleared — refreshing on next signed heartbeat",
         );

@@ -10,7 +10,7 @@ These steps apply to the systemd installation at /opt/autoscript. Use a staging 
 4. Run `vortexa update`. It backs up the current state before updating the checkout.
 5. Run `vortexa doctor --check` and `systemctl is-active autoscript-agent autoscript-web nginx`.
 6. Sign in, check Nodes and Accounts, and verify an account reaches each node you select.
-7. Update SSH nodes to agent 3.0.0 during a maintenance window and reissue SSH profiles. The current format is `newbarnd-username`. Confirm a canary can sign in on each upgraded node before publishing its profiles.
+7. Update nodes to agent 3.0.2 during a maintenance window and reissue SSH profiles. The current format is `newbarnd-username`. Confirm a canary can sign in on each upgraded node before publishing its profiles.
 
 ## Rollback
 

@@ -110,4 +110,4 @@ def test_ensure_unit_keeps_existing_service_file(monkeypatch, tmp_path):
 def test_xray_override_has_systemd_log_directory_fallback():
     assert "LogsDirectory=xray" in xray._XRAY_OVERRIDE_BODY
     assert "LogsDirectoryMode=0755" in xray._XRAY_OVERRIDE_BODY
-    assert "chmod 0666 /var/log/xray/access.log" in xray._XRAY_OVERRIDE_BODY
+    assert "chmod 0600 /var/log/xray/access.log" in xray._XRAY_OVERRIDE_BODY

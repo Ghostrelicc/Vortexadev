@@ -64,3 +64,17 @@ def test_rpc_proxy_handles_relayed_force_repin_before_dialing():
     rpc = source[source.index('@app.post("/public/node-rpc")'):]
     assert rpc.index('method == "_force_repin"') < rpc.index("pin = _get_node_pin(node_id)")
     assert '@app.post("/nodes/{node_id}/force-repin")' in source
+
+def test_empty_persisted_pin_overrules_stale_process_cache():
+    kv = {"node.pin.n1": ""}
+    ns = _ns(kv, {})
+    ns["_NODE_PINS"]["n1"] = OLD
+    assert ns["_get_node_pin"]("n1") == ""
+    assert "n1" not in ns["_NODE_PINS"]
+
+def test_current_signed_report_keeps_the_working_pin():
+    kv = {"node.pin.n1": OLD}
+    beats = {"n1": {"reportedFingerprint": OLD, "reportedFingerprintAt": int(time.time() * 1000)}}
+    out = _ns(kv, beats)["_force_repin_local"]("n1")
+    assert out["unchanged"] is True
+    assert kv["node.pin.n1"] == OLD

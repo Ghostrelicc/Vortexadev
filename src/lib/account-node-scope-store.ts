@@ -70,7 +70,7 @@ function normalizeAccountKey(value: unknown): string {
 
 function findScopeKey(all: Record<string, AccountNodeScope>, accountId: string): string | undefined {
   const wanted = normalizeAccountKey(accountId);
-  return Object.keys(all).find((key) => normalizeAccountKey(key) === wanted);
+  return Object.hasOwn(all, wanted) ? wanted : Object.keys(all).find((key) => normalizeAccountKey(key) === wanted);
 }
 
 // Bug 6 fix: per-account scopes used to live only in localStorage — see the
@@ -83,10 +83,9 @@ let __hydrateAttempts = 0;
 const REHYDRATE_MS = 30_000;
 /** Fired whenever the local scope map changes (server hydration or a write). */
 export const SCOPES_CHANGED = "grvpn:account-scopes";
-// True as soon as this tab has written a scope. Hydration must never clobber a
-// local write that raced it (create account -> save scope -> hydration answer
-// from before the write lands and wipes the fresh assignment).
-let __localDirty = false;
+let scopeWriteRevision = 0;
+let hydrationRevision = 0;
+const unconfirmedScopes = new Map<string, AccountNodeScope | null>();
 
 function notifyScopes(): void {
   if (typeof window === "undefined") return;
@@ -126,9 +125,11 @@ function hydrateFromServer(force = false): Promise<void> {
     return Promise.resolve();
   }
   __hydrateAt = Date.now();
+  const requestRevision = ++hydrationRevision;
+  const writeRevision = scopeWriteRevision;
   return (async () => {
     try {
-      const { kvGetStatus, kvPut } = await import("./panel-kv");
+      const { kvGetStatus } = await import("./panel-kv");
       const remote = await kvGetStatus<Record<string, AccountNodeScope>>("accountScopes.v1");
       // A read that never reached the panel used to look exactly like "the
       // panel has no scopes", and the tab then uploaded its own snapshot over
@@ -144,25 +145,21 @@ function hydrateFromServer(force = false): Promise<void> {
         }
         return;
       }
+      if (requestRevision !== hydrationRevision || writeRevision !== scopeWriteRevision || __pending) return;
+      const firstHydration = !__serverHydrated;
       __serverHydrated = true;
-      if (__localDirty && !force) return; // a local save won the race — it is newer
       const value = remote.value;
-      if (value && typeof value === "object" && Object.keys(value).length) {
-        // The panel is authoritative for keys it knows, but a scope saved
-        // while it was offline exists only here — keep it instead of dropping
-        // it on the next reload.
-        const local = readRaw();
-        const merged: Record<string, AccountNodeScope> = { ...local, ...value };
-        const before = JSON.stringify(local);
-        const after = JSON.stringify(merged);
-        try { window.localStorage.setItem(KEY, after); } catch { /* quota */ }
-        if (before !== after) notifyScopes();
-      } else {
-        try {
-          const local = window.localStorage.getItem(KEY);
-          if (local) void kvPut("accountScopes.v1", JSON.parse(local));
-        } catch { /* corrupt */ }
+      const local = readRaw();
+      const merged: Record<string, AccountNodeScope> = value && typeof value === "object" && !Array.isArray(value)
+        ? { ...value }
+        : {};
+      for (const [id, scope] of unconfirmedScopes) {
+        if (scope) merged[id] = scope;
+        else delete merged[id];
       }
+      const next = JSON.stringify(merged);
+      try { window.localStorage.setItem(KEY, next); } catch { /* quota */ }
+      if (firstHydration || JSON.stringify(local) !== next) notifyScopes();
     } catch { /* preview / unauth — keep local */ }
   })();
 }
@@ -204,14 +201,6 @@ function readRaw(): Record<string, AccountNodeScope> {
 // `panel:kv:accountScopes.v1` while the PUT was still in flight and computed
 // "0 accounts scoped to this node".
 //
-// Writes are now:
-//   • serialized  — one chained PUT at a time, so an older request can never
-//                   land after a newer one and restore a stale assignment,
-//   • versioned   — a write superseded before it reaches the wire is dropped
-//                   (the newer snapshot is a full map and includes it),
-//   • awaitable   — `saveScope()` returns a promise that resolves only once
-//                   the panel has durably stored the scope. No setTimeout.
-let __writeSeq = 0;
 let __pending = 0;
 let __chain: Promise<boolean> = Promise.resolve(true);
 const SCOPE_WRITE_ATTEMPTS = 3;
@@ -230,48 +219,49 @@ function write(
   v: Record<string, AccountNodeScope>,
   removed: string[] = [],
 ): Promise<boolean> {
-  __localDirty = true;
   const before = readRaw();
   const changed: Record<string, AccountNodeScope> = {};
   for (const [k, val] of Object.entries(v)) {
     if (JSON.stringify(before[k]) !== JSON.stringify(val)) changed[k] = val;
   }
   const vanished = Object.keys(before).filter((k) => !(k in v));
-  try { window.localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* ignore */ }
-  notifyScopes();
-
   if (typeof window === "undefined") return Promise.resolve(false);
-  const seq = ++__writeSeq;
-  const snapshot = JSON.parse(JSON.stringify(v)) as Record<string, AccountNodeScope>;
   const drop = [...removed.map((k) => normalizeAccountKey(k)).filter(Boolean), ...vanished];
+  for (const key of drop) unconfirmedScopes.set(key, null);
+  for (const [key, value] of Object.entries(changed)) unconfirmedScopes.set(key, value);
   __pending++;
+  scopeWriteRevision++;
+  try { window.localStorage.setItem(KEY, JSON.stringify(v)); } catch {}
+  notifyScopes();
   const run = async (): Promise<boolean> => {
+    const attempted = new Map(unconfirmedScopes);
     try {
-      void seq; void snapshot;
+      if (!attempted.size) return true;
       const { kvPatch } = await import("./panel-kv");
-      // QUEUED PATCH, NEVER A WHOLE MAP.
-      //
-      // Only the accounts this save actually changed (plus explicit removals)
-      // are sent. The panel merges them one save at a time against its own
-      // durable map, so two admins assigning accounts to the same node at the
-      // same moment both land — neither replaces nor drops the other.
-      if (!Object.keys(changed).length && !drop.length) return true;
+      const patch: Record<string, AccountNodeScope> = {};
+      const removals: string[] = [];
+      for (const [key, value] of attempted) {
+        if (value) patch[key] = value;
+        else removals.push(key);
+      }
       for (let attempt = 0; attempt < SCOPE_WRITE_ATTEMPTS; attempt++) {
-        const merged = await kvPatch<Record<string, AccountNodeScope>>(
-          "accountScopes.v1",
-          changed,
-          drop,
-        );
-        if (merged) {
-          // Show what the panel now holds, including other admins' saves.
-          try { window.localStorage.setItem(KEY, JSON.stringify(merged)); } catch { /* quota */ }
-          notifyScopes();
-          return true;
+        const merged = await kvPatch<Record<string, AccountNodeScope>>("accountScopes.v1", patch, removals);
+        if (!merged) continue;
+        for (const [key, value] of attempted) {
+          if (unconfirmedScopes.get(key) === value) unconfirmedScopes.delete(key);
         }
+        const next = { ...merged };
+        for (const [key, value] of unconfirmedScopes) {
+          if (value) next[key] = value;
+          else delete next[key];
+        }
+        try { window.localStorage.setItem(KEY, JSON.stringify(next)); } catch { /* quota */ }
+        notifyScopes();
+        return true;
       }
       return false;
     } catch {
-      return false; // offline / unauth — localStorage keeps the value
+      return false;
     } finally {
       __pending--;
     }
@@ -457,6 +447,10 @@ export function scopeAllowsTransport(accountId: string, nodeId: string, transpor
  * that has no entry for the account, and reports "account has no assigned
  * node".
  */
+export function unconfirmedScopeIds(): ReadonlySet<string> {
+  return new Set(Array.from(unconfirmedScopes.keys(), normalizeAccountKey));
+}
+
 export function allScopes(): Record<string, AccountNodeScope> {
   return readAndMigrate();
 }

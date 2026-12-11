@@ -104,16 +104,21 @@ export const Route = createFileRoute('/api/panel/kv/$key')({
         }
         // Account assignments: queued per-account merge, so concurrent admins
         // never overwrite each other's saves.
-        if (params.key === 'accountScopes.v1' && body?.patch && typeof body.patch === 'object') {
-          const remove = Array.isArray(body.remove) ? body.remove.map(String) : [];
-          const existing = (kvGet('panel:kv:accountScopes.v1') ?? {}) as Record<string, EarningsScope>;
-          for (const [id, value] of Object.entries(body.patch)) {
-            if (!value || typeof value !== 'object') continue;
-            const scope = value as EarningsScope;
-            const previous = existing[id] ?? Object.entries(existing).find(([key]) => key.trim().toLowerCase() === id.trim().toLowerCase())?.[1];
-            body.patch[id] = { ...scope, earningsNodeHistory: retainEarningsHistory(previous, scope) };
+        if (params.key === 'accountScopes.v1') {
+          const isPatch = body?.patch && typeof body.patch === 'object' && !Array.isArray(body.patch);
+          const incoming = isPatch ? body.patch : body?.value;
+          if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+            return Response.json({ ok: false, error: 'invalid_account_scope' }, { status: 400 });
           }
-          const merged = await kvMergeEntries(`panel:kv:${params.key}`, body.patch, remove);
+          const remove = isPatch && Array.isArray(body.remove) ? body.remove.map(String) : [];
+          const patch = Object.fromEntries(Object.entries(incoming).filter(([, value]) =>
+            value && typeof value === 'object' && !Array.isArray(value),
+          ));
+          const merged = await kvMergeEntries('panel:kv:accountScopes.v1', patch, remove, (old, value) => {
+            if (!isPatch && old) return old;
+            const scope = value as EarningsScope;
+            return { ...scope, earningsNodeHistory: retainEarningsHistory(old as EarningsScope | undefined, scope) };
+          });
           cache.bodies.delete(params.key);
           recordTiming('panel.kv.PUT', Date.now() - t0);
           return Response.json({ ok: true, changed: true, value: merged });

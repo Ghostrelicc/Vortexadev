@@ -15,7 +15,7 @@ import { agentCallFrom, agentFetch } from "@/lib/fleet.server";
  * Xray. This route forwards the payload to the agent on loopback.
  */
 const Body = z.object({
-  nodes: z.array(z.record(z.string(), z.unknown())).max(2000),
+  nodes: z.array(z.record(z.string(), z.unknown())).max(2000).optional(),
   scopes: z.record(z.string(), z.array(z.string())).optional(),
   scopesMerge: z.boolean().optional(),
   configs: z.array(z.record(z.string(), z.unknown())).max(5000).optional(),

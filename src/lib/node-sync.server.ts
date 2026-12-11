@@ -122,7 +122,7 @@ export function findSyncNode(key: string): SyncNodeRow | undefined {
  * hands us the row it has locally; we adopt it only when nothing already
  * matches its uuid/id.
  */
-export function upsertSyncNode(row: SyncNodeRow): SyncNodeRow | undefined {
+export function upsertSyncNode(row: SyncNodeRow, options?: { clearFingerprint?: boolean }): SyncNodeRow | undefined {
   if (!row || typeof row.id !== "string" || !row.id.trim()) return undefined;
   const rows = readSyncNodes();
   const at = rows.findIndex((n) => (row.uuid && n.uuid === row.uuid) || n.id === row.id);
@@ -141,6 +141,7 @@ export function upsertSyncNode(row: SyncNodeRow): SyncNodeRow | undefined {
       if (blank && !(merged[k] === undefined || merged[k] === null || merged[k] === "")) continue;
       merged[k] = v;
     }
+    if (options?.clearFingerprint) delete merged.mTlsFingerprint;
     rows[at] = merged as unknown as SyncNodeRow;
   } else {
     rows.push(row);

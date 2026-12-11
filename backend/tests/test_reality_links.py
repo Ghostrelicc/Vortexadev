@@ -1,6 +1,7 @@
 """REALITY / Vision link rules for the panel backend (must match connection-profiles.ts)."""
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import sys
@@ -66,3 +67,18 @@ def test_flow_only_on_vless_tcp_tls():
     # VMess TCP accepts flow= without crashing, and never emits it.
     vm = m._xray_uri("vmess", "alice", "vpn.test", 2087, UUID, tls=True, network="tcp", flow="xtls-rprx-vision")
     assert "flow" not in vm
+
+
+def test_fleet_tcp_tls_and_reality_use_the_assigned_node_listener(monkeypatch):
+    node = {"id": "node-a", "aliases": ["stable-uuid"], "host": "node.example.com", "label": "Node A"}
+    monkeypatch.setattr(m, "_fleet_nodes_for_account", lambda *_args, **_kwargs: [node])
+    monkeypatch.setattr(m, "kv_get", lambda *_: '{"stable-uuid":{"tcp":' + json.dumps(HOP) + '}}')
+    account = {"protocol": "vless", "username": "alice", "uuid": UUID,
+               "transports": ["tcp", "reality-tcp"], "cfTlsPort": 2087}
+
+    tcp, reality = m._fleet_xray_profiles(account)
+    assert tcp["port"] == 443 and q(tcp["link"])["security"] == "tls"
+    assert reality["host"] == node["host"] and reality["sni"] == HOP["serverName"]
+    assert q(reality["link"])["pbk"] == HOP["publicKey"]
+    assert m._raw_tcp_tls_port("vmess", 443) == 2087
+    assert m._raw_tcp_tls_port("trojan", 2053) == 2053

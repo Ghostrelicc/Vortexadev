@@ -49,8 +49,15 @@ export function setRealityParams(map: unknown): void {
 export function setFleetReality(_pub: unknown): void {}
 
 export function realityForNode(ids: Array<string | undefined>, _nodeHost?: string): NodeReality | undefined {
-  for (const id of ids) if (id && cache[id]) return cache[id];
-  return undefined;
+  let tcp: RealityHop | undefined;
+  let xhttp: RealityHop | undefined;
+  for (const id of ids) {
+    if (!id) continue;
+    tcp ??= cache[id]?.tcp;
+    xhttp ??= cache[id]?.xhttp;
+    if (tcp && xhttp) break;
+  }
+  return tcp || xhttp ? { tcp, xhttp } : undefined;
 }
 
 export function realityLink(args: {

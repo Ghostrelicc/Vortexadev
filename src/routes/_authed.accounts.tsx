@@ -128,9 +128,9 @@ import {
 import { toast } from "sonner";
 import { FieldError, FormErrorSummary, errorRing } from "@/components/form-errors";
 import { AccountsSkeleton } from "@/components/skeletons";
-import { listNodes, flagFor, cityLabel } from "@/lib/nodes-store";
+import { listNodes, flagFor, cityLabel, NODES_CHANGED } from "@/lib/nodes-store";
 import { getSvc } from "@/lib/node-services-store";
-import { saveScope } from "@/lib/account-node-scope-store";
+import { onScopesChanged, saveScope } from "@/lib/account-node-scope-store";
 import { MultiNodePicker } from "@/components/accounts/multi-node-picker";
 import { NodeConfigPicker } from "@/components/accounts/node-config-picker";
 import { BulkCreateDialog } from "@/components/accounts/bulk-create-dialog";
@@ -233,9 +233,15 @@ function AccountsPage() {
   // don't serve this account's protocol, matching the account detail page.
   useEffect(() => {
     if (!data?.length) return;
-    void syncFleetToAgent(
-      data.map((a) => ({ id: String(a.id), protocol: String(a.protocol ?? "") })),
-    );
+    const accounts = data.map((a) => ({ id: a.id, protocol: a.protocol, accountUuid: a.accountUuid || a.uuid }));
+    const sync = () => void syncFleetToAgent(accounts);
+    sync();
+    const offScopes = onScopesChanged(sync);
+    window.addEventListener(NODES_CHANGED, sync);
+    return () => {
+      offScopes();
+      window.removeEventListener(NODES_CHANGED, sync);
+    };
   }, [data]);
 
   const liveMap = useMemo(() => {

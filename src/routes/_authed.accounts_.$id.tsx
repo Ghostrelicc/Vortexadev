@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { req } from "@/lib/api";
 import { setRealityParams, setFleetReality } from "@/lib/reality-link";
-import { scopeAllowsNode, getScope, saveScope } from "@/lib/account-node-scope-store";
+import { scopeAllowsNode, getScope, onScopesChanged, saveScope } from "@/lib/account-node-scope-store";
 import {
   loadOutboundScopes,
   saveNodeOutbound,
@@ -87,7 +87,7 @@ import { buildProfilesFor, buildCdnProfilesFor, explainNodeGaps, accountHostLabe
 import { buildAccountSummary } from "@/lib/account-summary";
 import { ConnectionList } from "@/components/accounts/connection-list";
 import { sshLoginName } from "@/lib/ssh-login";
-import { listNodes, flagFor, countryName, cityLabel } from "@/lib/nodes-store";
+import { listNodes, flagFor, countryName, cityLabel, NODES_CHANGED } from "@/lib/nodes-store";
 
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -290,7 +290,8 @@ function AccountDetail() {
   // selection. An empty selection is intentionally unassigned and cannot be
   // delivered to any node.
   const [scopeNodes, setScopeNodes] = useState<string[]>(() => getScope(id).nodes);
-  const [scopeRestricted, setScopeRestricted] = useState(true);
+  const scopeRestricted = true;
+  const scopeEdits = useRef(false);
   const [configIds, setConfigIds] = useState<string[]>(() => accountConfigIds(id));
   const configVersion = useNodeConfigsVersion();
   const configEdits = useRef(false);
@@ -302,10 +303,22 @@ function AccountDetail() {
     if (!configEdits.current) setConfigIds(accountConfigIds(id));
   }, [id, configVersion]);
   useEffect(() => {
-    const s = getScope(id);
-    setScopeNodes(s.nodes);
-    setScopeRestricted(true);
-  }, [id]);
+    scopeEdits.current = false;
+    const refresh = () => {
+      if (scopeEdits.current) return;
+      const stored = getScope(id);
+      const scope = stored.nodes.length || !routeKey || id === routeKey ? stored : getScope(routeKey);
+      const nodeIds = new Map(listNodes().map((node) => [node.uuid, node.id]));
+      setScopeNodes(Array.from(new Set(scope.nodes.map((key) => nodeIds.get(key) ?? key))));
+    };
+    refresh();
+    const offScopes = onScopesChanged(refresh);
+    window.addEventListener(NODES_CHANGED, refresh);
+    return () => {
+      offScopes();
+      window.removeEventListener(NODES_CHANGED, refresh);
+    };
+  }, [id, routeKey]);
   const save = useMutation({
     mutationFn: async () => {
       if (scopeNodes.length === 0) {
@@ -317,10 +330,11 @@ function AccountDetail() {
       // AWAIT: the panel must have durably stored the new assignment before
       // onSuccess asks the server to rebuild this node's user set, otherwise
       // the push is computed from the previous scope ("0 accounts scoped").
+      const nodeUuids = new Map(listNodes().map((node) => [node.id, node.uuid]));
       const scopeSaved = await saveScope({
         ...getScope(id),
         accountId: id,
-        nodes: scopeNodes,
+        nodes: scopeNodes.map((ref) => nodeUuids.get(ref) || ref),
         restricted: scopeRestricted,
         transports: tps.map((t) => `${proto}-${t}`) as any,
         // Non-xray accounts have no transports, so the protocol group is what
@@ -345,6 +359,7 @@ function AccountDetail() {
         throw new Error("The config selection could not be saved to the panel");
       }
       configEdits.current = false;
+      scopeEdits.current = false;
       setConfigIds(keepIds);
       void import("@/lib/fleet-sub-sync").then(({ syncFleetToAgent }) =>
         syncFleetToAgent([{ id: String(data?.id ?? id), protocol: String(proto) }], { merge: true }),
@@ -1717,8 +1732,8 @@ function AccountDetail() {
                         type="button"
                         className="text-primary hover:underline"
                         onClick={() => {
+                          scopeEdits.current = true;
                           setScopeNodes(listNodes().map((n) => n.id));
-                          setScopeRestricted(true);
                         }}
                       >
                         All
@@ -1747,7 +1762,7 @@ function AccountDetail() {
                               const next = e.target.checked
                                 ? Array.from(new Set([...base, n.id]))
                                 : base.filter((x) => x !== n.id);
-                              setScopeRestricted(true);
+                              scopeEdits.current = true;
                               setScopeNodes(next);
                             }}
                           />

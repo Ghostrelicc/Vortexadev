@@ -18,7 +18,7 @@ import {
   sendTelegram,
   type AgentCall,
 } from "@/lib/fleet.server";
-import { fleetDailyByAccount, type QuotaRow } from "@/lib/fleet-math";
+import { fleetDailyByAccount, type QuotaAccount, type QuotaRow } from "@/lib/fleet-math";
 
 const KV_KEY = "fleetAutomation.v1";
 const MAX_EVENTS = 300;
@@ -50,6 +50,7 @@ export interface AutomationEvent {
 
 export interface AutomationJournal {
   lastRunAt: number;
+  runningSince?: number;
   lastError?: string;
   events: AutomationEvent[];
   /** `${user}:${kind}` -> epoch ms, for repeat suppression. */
@@ -64,6 +65,7 @@ export function readAutomationJournal(): AutomationJournal {
   const j = v as Partial<AutomationJournal>;
   return {
     lastRunAt: Number(j.lastRunAt) || 0,
+    runningSince: Number(j.runningSince) || undefined,
     lastError: typeof j.lastError === "string" ? j.lastError : undefined,
     events: Array.isArray(j.events) ? (j.events as AutomationEvent[]) : [],
     acted: j.acted && typeof j.acted === "object" ? (j.acted as Record<string, number>) : {},
@@ -81,10 +83,7 @@ function writeJournal(j: AutomationJournal): void {
 const GIB = 1024 ** 3;
 const gib = (n: number) => `${(n / GIB).toFixed(2)} GiB`;
 
-interface AccountRow {
-  id: string;
-  username: string;
-  status?: string;
+interface AccountRow extends QuotaAccount {
   telegramId?: string | number;
   telegram_id?: string | number;
 }
@@ -112,10 +111,28 @@ async function suspend(call: AgentCall, id: string): Promise<"done" | "failed"> 
  * One full policy pass. Safe to call from the timer or from an admin's
  * "run now" button — the repeat guard keeps both from double-acting.
  */
-export async function runAutomationPass(call = internalAgentCall()): Promise<AutomationEvent[]> {
+let activePass: Promise<AutomationEvent[]> | undefined;
+
+export function runAutomationPass(call = internalAgentCall()): Promise<AutomationEvent[]> {
+  activePass ??= evaluateAutomationPass(call).catch((error) => {
+    const journal = readAutomationJournal();
+    journal.runningSince = undefined;
+    journal.lastError = error instanceof Error ? error.message : "Fleet check failed";
+    writeJournal(journal);
+    throw error;
+  }).finally(() => { activePass = undefined; });
+  return activePass;
+}
+
+async function evaluateAutomationPass(call: AgentCall): Promise<AutomationEvent[]> {
   const journal = readAutomationJournal();
   const now = Date.now();
   const fresh: AutomationEvent[] = [];
+  journal.runningSince = now;
+  journal.lastError = undefined;
+  writeJournal(journal);
+  const accounts = await agentFetch<AccountRow[]>(call, "/accounts", { signal: AbortSignal.timeout(12_000) });
+  if (!Array.isArray(accounts)) throw new Error("The account API could not be reached. Policy checks will retry.");
 
   // ── 0. node NIC-quota enforcement (backend-owned, no browser) ──────────
   try {
@@ -151,7 +168,6 @@ export async function runAutomationPass(call = internalAgentCall()): Promise<Aut
   }
 
   // ── 2. quota + expiry enforcement ──────────────────────────────────────
-  const accounts = (await agentFetch<AccountRow[]>(call, "/accounts")) ?? [];
   const byName = new Map(
     (Array.isArray(accounts) ? accounts : []).map((a) => [String(a.username), a]),
   );
@@ -170,7 +186,7 @@ export async function runAutomationPass(call = internalAgentCall()): Promise<Aut
     console.warn("[fleet-automation] node event forward failed:", err);
   }
 
-  const report = await quotaReport(call);
+  const report = await quotaReport(call, accounts);
   for (const row of report.rows as QuotaRow[]) {
     const acct = byName.get(row.user);
     const chat = ownerChat(acct);
@@ -271,7 +287,8 @@ export async function runAutomationPass(call = internalAgentCall()): Promise<Aut
     console.warn("[fleet-automation] node user push failed:", err);
   }
 
-  journal.lastRunAt = now;
+  journal.lastRunAt = Date.now();
+  journal.runningSince = undefined;
   journal.lastError = undefined;
   journal.events = [...fresh, ...journal.events].slice(0, MAX_EVENTS);
   // keep the repeat guard from growing forever
@@ -294,10 +311,6 @@ export function startFleetAutomation(): void {
     try {
       await runAutomationPass();
     } catch (err) {
-      const j = readAutomationJournal();
-      j.lastRunAt = Date.now();
-      j.lastError = String((err as Error)?.message ?? err);
-      writeJournal(j);
       console.warn("[fleet-automation] pass failed:", err);
     } finally {
       running = false;

@@ -64,7 +64,7 @@ export const getAutomationJournal = createServerFn({ method: "GET" }).handler(as
   if (denied) throw denied;
   const { readAutomationJournal } = await import("@/lib/fleet-automation.server");
   const j = readAutomationJournal();
-  return { lastRunAt: j.lastRunAt, lastError: j.lastError ?? null, events: j.events.slice(0, 100) };
+  return { lastRunAt: j.lastRunAt, runningSince: j.runningSince ?? null, lastError: j.lastError ?? null, events: j.events.slice(0, 100) };
 });
 
 /** Manual "run the policy pass now" for an impatient admin. */

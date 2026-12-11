@@ -313,6 +313,12 @@ if ! declare -F die >/dev/null 2>&1; then
 fi
 _install_exit_trap() {
   local rc=$?
+  if [ -n "${INSTALL_WORK_DIR:-}" ]; then
+    rm -rf -- "$INSTALL_WORK_DIR"
+  fi
+  if [ -n "${NODE_ENV_TMP:-}" ]; then
+    rm -f -- "$NODE_ENV_TMP"
+  fi
   if [ "$INSTALL_FINISHED" -eq 0 ]; then
     if [ "$rc" -eq 0 ]; then
       report_progress success "$CURRENT_STEP_LABEL" "installer finished"
@@ -708,6 +714,7 @@ info "downloading agent tarball"
 # gzip tar, and retried at the origin when the edge answers with a challenge /
 # login page or a stale cached copy. Same logic as scripts/fetch-release.sh
 # (inlined because the installer runs before the release exists on the box).
+INSTALL_WORK_DIR="$(mktemp -d)"
 _is_release() {
   [ -s "$1" ] || return 1
   [ "$(head -c 2 "$1" | od -An -tx1 | tr -d ' \n')" = "1f8b" ] || return 1
@@ -719,33 +726,51 @@ _dl_release() {
     _n=0
     while [ "$_n" -lt 3 ]; do
       _n=$((_n + 1))
-      rm -f /tmp/agent.tgz
+      rm -f -- "$INSTALL_WORK_DIR/agent.tgz"
       set --
       if [ -n "${PANEL_ORIGIN_IP:-}" ] && [ "$_n" -eq 3 ] && [ -n "$_host" ]; then
         set -- --resolve "${_host}:443:${PANEL_ORIGIN_IP}" --resolve "${_host}:80:${PANEL_ORIGIN_IP}"
         info "retrying download directly at origin ${PANEL_ORIGIN_IP} (CDN bypassed)"
       fi
-      curl --proto '=https' --proto-redir '=https' -fsSL --max-time 300 --connect-timeout 20 "$@" \
+      curl --proto '=https' --proto-redir '=https' -fsSL --max-time 300 --max-filesize 50000000 --connect-timeout 20 "$@" \
         -H 'Cache-Control: no-cache, no-store, max-age=0' -H 'Pragma: no-cache' \
         -H 'Accept: application/gzip, application/octet-stream' \
         -H 'User-Agent: vortexa-node-installer' \
-        "${_base}/api/public/node-agent.tar.gz?nocache=$(date +%s)-$$-${_n}" -o /tmp/agent.tgz || true
-      _is_release /tmp/agent.tgz && return 0
+        "${_base}/api/public/node-agent.tar.gz?nocache=$(date +%s)-$$-${_n}" -o "$INSTALL_WORK_DIR/agent.tgz" || true
+      _is_release "$INSTALL_WORK_DIR/agent.tgz" && return 0
       warn "release payload from ${_base} was not a valid archive (CDN page, login screen or stale cache) — attempt ${_n}/3"
       sleep 3
     done
   done
   return 1
 }
-_dl_release || fail "could not download the agent release from $MASTER — if the panel is behind a CDN or a login screen, set MASTER_DIRECT=https://<origin-host> or PANEL_ORIGIN_IP=<origin ip> and re-run"
-rm -rf /tmp/agent-src && mkdir -p /tmp/agent-src
-tar -xzf /tmp/agent.tgz -C /tmp/agent-src
-# Accept both a flat agent bundle and a full GitHub repo snapshot.
-AGENT_SRC="$(dirname "$(find /tmp/agent-src -maxdepth 4 -type d -name agent -print -quit)")"
-[ -d "$AGENT_SRC/agent" ] || fail "agent tarball has no agent/ directory"
+_dl_release || die "could not download the agent release from $MASTER — if the panel is behind a CDN or a login screen, set MASTER_DIRECT=https://<origin-host> or PANEL_ORIGIN_IP=<origin ip> and re-run"
+mkdir -m 0700 "$INSTALL_WORK_DIR/src"
+python3 - "$INSTALL_WORK_DIR/agent.tgz" "$INSTALL_WORK_DIR/src" <<'PY'
+import pathlib
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "r:gz") as archive:
+    members = archive.getmembers()
+    if len(members) > 3000 or sum(m.size for m in members) > 50_000_000:
+        sys.exit("Agent bundle exceeds the size limit")
+    for member in members:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or ".." in path.parts or "\\" in member.name:
+            sys.exit("Invalid path in agent bundle")
+        if not (member.isfile() or member.isdir()):
+            sys.exit("Unsupported file type in agent bundle")
+        member.mode &= 0o755
+        member.uid = member.gid = 0
+        member.uname = member.gname = ""
+    options = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+    archive.extractall(sys.argv[2], members=members, **options)
+PY
+AGENT_SRC="$INSTALL_WORK_DIR/src"
+[ -f "$AGENT_SRC/agent/main.py" ] && [ -f "$AGENT_SRC/VERSION" ] || die "Agent bundle is incomplete"
 cp -a "$AGENT_SRC/." /opt/autoscript-node/
-rm -rf /tmp/agent-src
-info "extracted to /opt/autoscript-node (version $(cat /opt/autoscript-node/VERSION 2>/dev/null || echo 2.12.3))"
+info "extracted to /opt/autoscript-node (version $(cat /opt/autoscript-node/VERSION))"
 
 # ─── phase 5b · self-signed TLS cert for the agent listener ─────────────────
 # Panel↔node RPC MUST be encrypted on the wire. We generate a self-signed
@@ -1217,7 +1242,7 @@ write_conf /etc/modules-load.d/autoscript-bbr.conf 'tcp_bbr
 mkdir -p /var/log/xray /var/lib/autoscript-node
 touch /var/log/xray/access.log /var/log/xray/error.log 2>/dev/null || true
 chmod 0755 /var/log/xray 2>/dev/null || true
-chmod 0666 /var/log/xray/access.log /var/log/xray/error.log 2>/dev/null || true
+chmod 0600 /var/log/xray/access.log /var/log/xray/error.log 2>/dev/null || true
 modprobe ifb numifbs=1 >/dev/null 2>&1 || true
 modprobe sch_htb >/dev/null 2>&1 || true
 modprobe act_mirred >/dev/null 2>&1 || true
@@ -1376,7 +1401,7 @@ LogsDirectory=xray
 LogsDirectoryMode=0755
 ExecStartPre=+/usr/bin/install -d -m 0755 /var/log/xray
 ExecStartPre=+/usr/bin/touch /var/log/xray/access.log /var/log/xray/error.log
-ExecStartPre=+/usr/bin/chmod 0666 /var/log/xray/access.log /var/log/xray/error.log
+ExecStartPre=+/usr/bin/chmod 0600 /var/log/xray/access.log /var/log/xray/error.log
 ReadWritePaths=/var/log/xray
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
@@ -1830,7 +1855,8 @@ fi
 printf '%s\n' "$NODE_UUID" >/var/lib/autoscript-node/node-uuid
 chmod 600 /var/lib/autoscript-node/node-uuid
 
-cat >/etc/default/autoscript-node <<ENV
+NODE_ENV_TMP="$(mktemp /etc/default/.autoscript-node.XXXXXXXX)"
+cat >"$NODE_ENV_TMP" <<ENV
 NODE_ID=$NODE_ID
 NODE_UUID=$NODE_UUID
 MASTER=$MASTER
@@ -1868,10 +1894,9 @@ INSTALL_MTPROTO="${INSTALL_MTPROTO:-0}"
 MTPROTO_PORT="${MTPROTO_PORT:-9443}"
 ENV
 
-chmod 600 /etc/default/autoscript-node
-if [ -n "$SHARED_SECRET" ]; then
-  printf '\n  Node authentication key (shown once, store it safely):\n  %s\n\n' "$SHARED_SECRET" > /dev/tty 2>/dev/null || true
-fi
+chmod 600 "$NODE_ENV_TMP"
+mv -f -- "$NODE_ENV_TMP" /etc/default/autoscript-node
+NODE_ENV_TMP=""
 info "wrote /etc/default/autoscript-node ${C_MUTE}(0600, secret redacted)${C_RESET}"
 info "node domains written: panel=${PANEL_DOMAIN:-<none>} vpn=${VPN_DOMAIN:-<none>}"
 
@@ -2014,30 +2039,7 @@ fi
 
 # ─── phase 8c · pair with panel (post TLS fingerprint) ──────────────────────
 step "Pairing with panel (TLS fingerprint)"
-if [ -n "$SHARED_SECRET" ] && [ -n "${FINGERPRINT:-}" ]; then
-  PAIR_BODY="$(printf '{"nodeId":"%s","nodeUuid":"%s","fingerprint":"%s","agentPort":%s,"version":"node-2"}' \
-    "$NODE_ID" "$NODE_UUID" "$FINGERPRINT" "$AGENT_PORT")"
-  PAIR_TS="$(date +%s)"
-  PAIR_SIG="$(printf '%s.%s' "$PAIR_TS" "$PAIR_BODY" \
-    | openssl dgst -sha256 -hmac "$SHARED_SECRET" -hex 2>/dev/null | awk '{print $NF}')"
-  PAIR_SIG512="$(printf '%s.%s' "$PAIR_TS" "$PAIR_BODY" \
-    | openssl dgst -sha512 -hmac "$SHARED_SECRET" -hex 2>/dev/null | awk '{print $NF}')"
-  PAIR_HTTP="$(curl --proto '=https' --proto-redir '=https' -sS -o /tmp/pair.out -w '%{http_code}' --max-time 8 \
-    -X POST "$MASTER/api/public/node-handshake" \
-    -H 'Content-Type: application/json' \
-    -H "X-Timestamp: $PAIR_TS" \
-    -H "X-Signature: $PAIR_SIG" \
-    -H "X-Signature-512: $PAIR_SIG512" \
-    --data "$PAIR_BODY" 2>/dev/null || echo 000)"
-  if [ "$PAIR_HTTP" = "200" ]; then
-    info "panel pinned fingerprint ${C_GREEN}✓${C_RESET}"
-  else
-    warn "handshake returned HTTP $PAIR_HTTP — agent will retry on boot"
-  fi
-  rm -f /tmp/pair.out
-else
-  info "handshake will run on first agent boot"
-fi
+info "The agent will enroll over HTTPS with mutual TLS on first boot."
 # Bug 1: the legacy per-UID shaper (backend/scripts/tc_limit.sh, shipped as the
 # autoscript-ip-limit units) and the new per-IP shaper both claim the WAN root
 # qdisc, so they destroy each other's tc state. This used to abort the install

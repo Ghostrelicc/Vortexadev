@@ -2375,14 +2375,19 @@ def _store_node_reality(node_id: str, raw: Any) -> None:
         kv_set(NODE_REALITY_KEY, json.dumps(allr))
 
 
-def _reality_for_node(node_id: str) -> dict:
+def _reality_for_node(node_id: str, aliases: tuple[str, ...] = ()) -> dict:
     """Public REALITY params a node reported, or {} (then no REALITY link)."""
     try:
         allr = json.loads(kv_get(NODE_REALITY_KEY, "") or "{}")
     except Exception:
         return {}
-    v = allr.get((node_id or "").strip()) if isinstance(allr, dict) else None
-    return _clean_reality(v)
+    if not isinstance(allr, dict):
+        return {}
+    out = {}
+    for ref in (node_id, *aliases):
+        for transport, hop in _clean_reality(allr.get(ref.strip())).items():
+            out.setdefault(transport, hop)
+    return out
 
 
 try:  # pragma: no cover - import shape only
@@ -2905,7 +2910,9 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
         remark = f"{node_label} · {c['name']}" if node_label else c["name"]
         pbk = sid = ""
         if reality:
-            rp = _reality_for_node(str(c.get("nodeId") or "")) or _reality_for_node(str(node.get("id") or ""))
+            rp = _reality_for_node(str(node.get("id") or ""), (
+                str(c.get("nodeId") or ""), *(node.get("aliases") or ()),
+            ))
             pbk = str(((rp or {}).get("tcp") or {}).get("publicKey") or "")
             sids = c.get("realityShortIds") or []
             sid = sids[0] if sids else str(((rp or {}).get("tcp") or {}).get("shortId") or "")
@@ -3103,6 +3110,12 @@ _VMESS_TCP_TLS_PORT = 2087
 _VMESS_TCP_PLAIN_PORT = 2086
 
 
+def _raw_tcp_tls_port(protocol: str, port: int) -> int:
+    if protocol == "vmess":
+        return _VMESS_TCP_TLS_PORT
+    return port if port != _VMESS_TCP_TLS_PORT else 443
+
+
 def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
     """Client profiles for the REMOTE nodes this account is assigned to.
 
@@ -3151,9 +3164,10 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
             continue
         node_id = str(n.get("id") or "")
         node_label = str(n.get("label") or "").strip() or node_display_label(host)
+        reality = _reality_for_node(node_id, tuple(n.get("aliases") or ())) if allowed & set(_REALITY_TRANSPORTS) else {}
 
         def emit(net: str, sec: str, port: int, mode: str = "", *, label: str = "",
-                 remark: str = "", link: str = "") -> None:
+                 remark: str = "", link: str = "", reality_sni: str = "") -> None:
             tls = sec == "tls"
             if not link:
                 tag = remark or _profile_remark(proto, username, net, tls=tls, port=port,
@@ -3183,9 +3197,9 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                 "mode": mode,
                 "host": host,
                 "address": host,
-                "sni": host if (tls or net.startswith("reality")) else "",
+                "sni": reality_sni or (host if tls else ""),
                 "port": port,
-                "path": _xray_path(proto, net, mode),
+                "path": _xray_path(proto, "xhttp", "stream-one") if net == "reality-xhttp" else _xray_path(proto, net, mode),
                 "link": link,
                 "text": link,
             })
@@ -3199,7 +3213,7 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                 # reported its public parameters (never invent keys).
                 if proto != "vless":
                     continue
-                hop = _reality_for_node(node_id).get("tcp" if net == "reality-tcp" else "xhttp")
+                hop = reality.get("tcp" if net == "reality-tcp" else "xhttp")
                 if not hop:
                     continue
                 kind = "TCP" if net == "reality-tcp" else "XHTTP - stream-one"
@@ -3209,14 +3223,10 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                                         flow=str(a.get("flow") or ""), remark=label)
                 except Exception:
                     continue
-                emit(net, "tls", 443, label=label, remark=label, link=link)
+                emit(net, "tls", 443, "stream-one" if net == "reality-xhttp" else "", label=label, remark=label, link=link, reality_sni=hop["serverName"])
                 continue
             if net == "tcp":
-                # Raw TCP exists on CF TLS ports only; VMess has its own ports.
-                if proto == "vmess":
-                    emit(net, "tls", _VMESS_TCP_TLS_PORT)
-                else:
-                    emit(net, "tls", tls_port)
+                emit(net, "tls", _raw_tcp_tls_port(proto, tls_port))
                 continue
             if net == "grpc":
                 # gRPC needs HTTP/2, which only the TLS listeners negotiate.
@@ -3433,7 +3443,8 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         for network in ("ws", "httpupgrade", "tcp"):
             if network not in allowed:
                 continue
-            out.append(_mk(direct_tls_port, True, network))
+            port = _raw_tcp_tls_port(proto, direct_tls_port) if network == "tcp" else direct_tls_port
+            out.append(_mk(port, True, network))
             if network != "tcp":
                 out.append(_mk(direct_plain_port, False, network))
         # xHTTP: emit one profile per selected mode (both TLS & nTLS).
@@ -3620,7 +3631,8 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         for network in ("ws", "httpupgrade", "tcp"):
             if network not in allowed:
                 continue
-            out.append(_mk_node(fnode, direct_tls_port, True, network))
+            port = _raw_tcp_tls_port(proto, direct_tls_port) if network == "tcp" else direct_tls_port
+            out.append(_mk_node(fnode, port, True, network))
             if network != "tcp":
                 out.append(_mk_node(fnode, direct_plain_port, False, network))
         if "xhttp" in allowed:
@@ -3634,14 +3646,14 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
 
     # ---- REALITY (VLESS only, :443, only for nodes that reported keys) ------
     if proto == "vless" and not cdn_only and (allowed & set(_REALITY_TRANSPORTS)):
-        _r_targets: list[tuple[str, str, str]] = []
+        _r_targets: list[tuple[str, str, str, tuple[str, ...]]] = []
         if _fleet_local_allowed(a):
             _lh = _xray_origin_host(proto) or host
-            _r_targets.append((LOCAL_NODE_ID, _lh, node_display_label(_lh)))
+            _r_targets.append((LOCAL_NODE_ID, _lh, node_display_label(_lh), ()))
         for fnode in _fleet_nodes_for_account(a, _local_hosts):
-            _r_targets.append((fnode["id"], fnode["host"], fnode["label"] or node_display_label(fnode["host"])))
-        for _nid, _nhost, _nlabel in _r_targets:
-            _rp = _reality_for_node(_nid)
+            _r_targets.append((fnode["id"], fnode["host"], fnode["label"] or node_display_label(fnode["host"]), tuple(fnode.get("aliases") or ())))
+        for _nid, _nhost, _nlabel, _aliases in _r_targets:
+            _rp = _reality_for_node(_nid, _aliases)
             for network in _REALITY_TRANSPORTS:
                 hop = _rp.get("tcp" if network == "reality-tcp" else "xhttp")
                 if network not in allowed or not hop:
@@ -21675,12 +21687,11 @@ def _node_pin_key(node_id: str) -> str:
 
 def _get_node_pin(node_id: str) -> str:
     node_id = _node_slug(node_id)
-    cached = _fingerprint(_NODE_PINS.get(node_id))
-    if cached:
-        return cached
     stored = _fingerprint(kv_get(_node_pin_key(node_id), ""))
     if stored:
         _NODE_PINS[node_id] = stored
+    else:
+        _NODE_PINS.pop(node_id, None)
     return stored
 
 
@@ -21701,7 +21712,7 @@ def _set_node_pin(node_id: str, fingerprint: object) -> str:
 # A signed beat this recent is trusted as "what the node serves now" when an
 # admin explicitly presses Force re-pin. Older reports are not adopted; the
 # pin then stays empty until the next signed heartbeat/handshake fills it.
-_REPIN_REPORT_MAX_AGE_MS = 10 * 60 * 1000
+_REPIN_REPORT_MAX_AGE_MS = 90 * 1000
 
 
 def _force_repin_local(node_id: str) -> dict:
@@ -21714,13 +21725,17 @@ def _force_repin_local(node_id: str) -> dict:
     """
     node_id = _node_slug(node_id)
     old = _get_node_pin(node_id)
-    _NODE_PINS.pop(node_id, None)
-    kv_set(_node_pin_key(node_id), "")
     beat = _NODE_BEATS.get(node_id) or {}
     reported = _fingerprint(beat.get("reportedFingerprint"))
     reported_at = int(_num(beat.get("reportedFingerprintAt"), 0))
-    fresh = bool(reported) and (int(time.time() * 1000) - reported_at) <= _REPIN_REPORT_MAX_AGE_MS
-    new = _set_node_pin(node_id, reported) if fresh else ""
+    fresh = bool(reported) and 0 <= int(time.time() * 1000) - reported_at <= _REPIN_REPORT_MAX_AGE_MS
+    unchanged = fresh and reported == old
+    if unchanged:
+        new = old
+    else:
+        _NODE_PINS.pop(node_id, None)
+        kv_set(_node_pin_key(node_id), "")
+        new = _set_node_pin(node_id, reported) if fresh else ""
     if beat:
         beat["fingerprint"] = new
     return {
@@ -21729,12 +21744,26 @@ def _force_repin_local(node_id: str) -> dict:
         "previousFingerprint": old,
         "fingerprint": new,
         "waitingForHeartbeat": not new,
+        "unchanged": unchanged,
     }
+
+
+def _repin_identity(value: str) -> str:
+    requested = _node_slug(value)
+    if requested in _NODE_BEATS:
+        return requested
+    for label, beat in list(_NODE_BEATS.items()):
+        if beat.get("nodeUuid") == requested:
+            return label
+    for node in _fleet_nodes_all():
+        if node["id"] == requested or requested in node.get("aliases", []):
+            return _node_slug(node["id"])
+    return requested
 
 
 @app.post("/nodes/{node_id}/force-repin")
 async def nodes_force_repin(node_id: str, request: Request, user: str = Depends(require_auth)):
-    out = _force_repin_local(node_id)
+    out = _force_repin_local(_repin_identity(node_id))
     try:
         log("audit", "node.force_repin",
             f"Force re-pin {out['nodeId']}: {out['previousFingerprint'][:12] or '-'} -> {out['fingerprint'][:12] or 'next heartbeat'}",
@@ -22269,27 +22298,39 @@ def _load_node_secrets() -> dict[str, list[str]]:
     return data
 
 
+_NODE_SECRET_WRITE_LOCK = _threading.Lock()
+
+
 def remember_node_secret(node_id: str, secret: str) -> bool:
-    """Record a key we know a node was installed with (newest first, keep 3)."""
     slug = _node_slug(node_id)
     secret = str(secret or "").strip()
     if not slug or not secret:
         return False
-    data = dict(_load_node_secrets())
-    existing = [s for s in data.get(slug, []) if s != secret]
-    data[slug] = ([secret] + existing)[:3]
-    try:
-        _NODE_SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _NODE_SECRET_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    with _NODE_SECRET_WRITE_LOCK:
+        _NODE_SECRETS_CACHE["at"] = 0
+        data = dict(_load_node_secrets())
+        existing = [key for key in data.get(slug, []) if key != secret]
+        data[slug] = ([secret] + existing)[:3]
+        pending_path = None
         try:
-            _NODE_SECRET_FILE.chmod(0o600)
-        except Exception:
-            pass
-    except Exception as exc:
-        print(f"node-secret-store-failed: {exc}", flush=True)
-        return False
-    _NODE_SECRETS_CACHE["map"] = data
-    _NODE_SECRETS_CACHE["at"] = time.time()
+            _NODE_SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=_NODE_SECRET_FILE.parent,
+                                             prefix=".node-secrets-", delete=False) as pending:
+                pending_path = Path(pending.name)
+                json.dump(data, pending, indent=2)
+                pending.flush()
+                os.fsync(pending.fileno())
+            os.chmod(pending_path, 0o600)
+            os.replace(pending_path, _NODE_SECRET_FILE)
+            pending_path = None
+        except OSError as error:
+            print(f"node-secret-store-failed: {error}", flush=True)
+            return False
+        finally:
+            if pending_path is not None:
+                pending_path.unlink(missing_ok=True)
+        _NODE_SECRETS_CACHE["map"] = data
+        _NODE_SECRETS_CACHE["at"] = time.time()
     return True
 
 
@@ -22455,9 +22496,13 @@ def _verify_node_signature(request: Request, raw_body: str) -> Optional[Response
 
 def _verify_node_signature_inner(request: Request, raw_body: str) -> Optional[Response]:
     node_id = _peek_node_id(raw_body)
-    secrets = _node_secret_candidates(node_id)
-    if not secrets:
-        return None
+    candidates = _node_secret_candidates(node_id)
+    if node_id and (request.scope.get("path") or "").endswith("/public/node-handshake"):
+        pending = _pending_node_enrollment(node_id)
+        if pending and pending not in candidates:
+            candidates = [*candidates, pending]
+    if not candidates:
+        return Response(content="node authentication is not configured", status_code=401)
     ts = request.headers.get("x-timestamp") or ""
     sig256 = (request.headers.get("x-signature") or "").lower()
     sig512 = (request.headers.get("x-signature-512") or "").lower()
@@ -22470,12 +22515,12 @@ def _verify_node_signature_inner(request: Request, raw_body: str) -> Optional[Re
     except Exception:
         _warn_sig(node_id, "bad timestamp")
         return Response(content="bad timestamp", status_code=401)
-    if abs(time.time() - ts_num) > 300:
+    if not 0 <= abs(time.time() - ts_num) <= 300:
         _warn_sig(node_id, "stale request")
         return Response(content="stale request", status_code=401)
     ok = False
     latched = _sig512_latched(node_id)
-    for secret in secrets:
+    for secret in candidates:
         if _sig_ok(secret, f"{ts}.{raw_body}", sig256, sig512, latched):
             ok = True
             break
@@ -22796,6 +22841,7 @@ async def public_node_heartbeat(request: Request):
     fingerprint = _set_node_pin(node_id, heartbeat_fp) if heartbeat_fp else (_fingerprint(prev.get("fingerprint")) or _get_node_pin(node_id))
     entry = {
         "lastSeenAt": now_ms,
+        "nodeUuid": str(body.get("nodeUuid") or prev.get("nodeUuid") or "").strip(),
         "cpu": _num(body.get("cpu"), _num(prev.get("cpu"), 0)),
         "ram": _num(body.get("ram"), _num(prev.get("ram"), 0)),
         "disk": _num(body.get("disk"), _num(prev.get("disk"), 0)),
@@ -23342,7 +23388,7 @@ async def public_node_heartbeat_purge(request: Request, _: str = Depends(require
 @app.get("/public/node-handshake")
 def public_node_handshake_status(nodeId: str = "", _: str = Depends(require_auth)):
     """Return pairing status for the node detail UI without requiring a POST body."""
-    node_id = _node_slug(nodeId)
+    node_id = _repin_identity(nodeId)
     pin = _get_node_pin(node_id) if node_id else ""
     beat = _NODE_BEATS.get(node_id, {}) if node_id else {}
     return {
@@ -23374,8 +23420,16 @@ async def public_node_handshake(request: Request):
     node_id = _node_slug(body.get("nodeId") or body.get("node_id"))
     now_ms = int(time.time() * 1000)
     fingerprint = _fingerprint(body.get("fingerprint")) or _fingerprint(body.get("clientFingerprint"))
-    if fingerprint:
-        _set_node_pin(node_id, fingerprint)
+    node_uuid = str(body.get("nodeUuid") or "").strip()
+    node_key = getattr(request.state, "node_secret", "")
+    pending = _pending_node_enrollment(node_id)
+    if pending and hmac.compare_digest(node_key, pending):
+        if not fingerprint or "mtls-client-pin" not in (body.get("caps") or []):
+            return JSONResponse({"ok": False, "error": "mutual TLS enrollment is required"}, status_code=400)
+        if not remember_node_secret(node_id, pending):
+            return JSONResponse({"ok": False, "error": "could not activate node key"}, status_code=503)
+        kv_set(f"node.enroll.{node_id}", "")
+    pin = _set_node_pin(node_id, fingerprint) if fingerprint else _get_node_pin(node_id)
     _NODE_BEATS[node_id] = {
         **_NODE_BEATS.get(node_id, {}),
         "lastSeenAt": now_ms,
@@ -23383,7 +23437,8 @@ async def public_node_handshake(request: Request):
         "version": str(body.get("version") or "node-1"),
         # Prefer the current server-cert fingerprint. clientFingerprint is only
         # a legacy field and must never replace the certificate the panel pins.
-        "fingerprint": fingerprint or _get_node_pin(node_id),
+        "fingerprint": pin,
+        "nodeUuid": node_uuid or _NODE_BEATS.get(node_id, {}).get("nodeUuid", ""),
         "reportedFingerprint": fingerprint or _fingerprint(_NODE_BEATS.get(node_id, {}).get("reportedFingerprint")),
         "reportedFingerprintAt": now_ms if fingerprint else int(_num(_NODE_BEATS.get(node_id, {}).get("reportedFingerprintAt"), 0)),
         "ip": _client_addr(request),
@@ -23445,7 +23500,7 @@ async def _call_node_rpc(body: dict) -> dict:
 
     if not isinstance(body, dict):
         raise HTTPException(400, "invalid json")
-    node_id = _node_slug(body.get("nodeId") or body.get("node_id"))
+    node_id = _repin_identity(body.get("nodeId") or body.get("node_id"))
     host = str(body.get("host") or "").strip()
     method = str(body.get("method") or "").strip()
     try:
@@ -23652,39 +23707,38 @@ def _forget_old_node_secrets(node_id: str, keep: str) -> None:
 
 
 
-def _install_key(node_id: str) -> str:
-    """Unguessable per-node key for the installer URL.
-
-    The installer body carries NODE_SHARED_SECRET, so the endpoint must not be
-    reachable by simply guessing a node id. The key is an HMAC over the node id
-    using the panel's JWT secret and is handed out only to logged-in admins.
-    """
-    return hmac.new(JWT_SECRET.encode(), f"install:{node_id}".encode(), hashlib.sha256).hexdigest()[:32]
+_INSTALL_KEY_LIFETIME = 7200
 
 
-def _install_keys(node_id: str) -> list[str]:
-    """Every key value this panel accepts for `?k=` on the installer URL.
+def _install_key(node_id: str, expiry: int | None = None) -> str:
+    stamp = f"{int(time.time()) + _INSTALL_KEY_LIFETIME if expiry is None else expiry:016x}"
+    mac = hmac.new(JWT_SECRET.encode(), f"node-install:v2:{node_id}:{stamp}".encode(), hashlib.sha256)
+    return stamp + mac.hexdigest()[:32]
 
-    Two processes can mint the key: this FastAPI front door (HMAC over
-    JWT_SECRET) and the Node/TanStack web process (HMAC over
-    NODE_SHARED_SECRET). Whichever one answered /nodes/<id>/install-key for the
-    browser, the installer endpoint must accept it — otherwise the copied
-    one-liner dies with a bare `curl: (22) ... 404`.
-    """
-    keys = [_install_key(node_id)]
-    shared = os.environ.get("NODE_SHARED_SECRET", "")
-    if shared:
-        keys.append(
-            hmac.new(shared.encode(), f"install:{node_id}".encode(), hashlib.sha256).hexdigest()[:32]
-        )
-    return keys
+
+def _valid_install_key(node_id: str, token: str) -> bool:
+    if not re.fullmatch(r"[0-9a-f]{48}", token):
+        return False
+    expiry = int(token[:16], 16)
+    now = int(time.time())
+    return now <= expiry <= now + _INSTALL_KEY_LIFETIME and hmac.compare_digest(token, _install_key(node_id, expiry))
+
+
+def _pending_node_enrollment(node_id: str) -> str:
+    try:
+        entry = json.loads(kv_get(f"node.enroll.{node_id}", "") or "{}")
+        if int(entry.get("expires", 0)) >= int(time.time()):
+            return str(entry.get("key") or "")
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return ""
 
 
 @app.get("/nodes/{node_id}/install-key")
 def node_install_key(node_id: str, _: str = Depends(require_auth)):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", node_id or ""):
         raise HTTPException(400, "invalid node id")
-    return {"key": _install_key(node_id)}
+    return JSONResponse({"key": _install_key(node_id)}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/fleet/node-auth")
@@ -23969,13 +24023,11 @@ async def fleet_sub_nodes(request: Request, _: str = Depends(require_auth)):
             for k, v in scopes_in.items()
             if isinstance(v, list)
         }
-        if body.get("scopesMerge"):
-            try:
-                existing = json.loads(kv_get(FLEET_SCOPES_KEY, "") or "{}")
-            except Exception:
-                existing = {}
-            if not isinstance(existing, dict):
-                existing = {}
+        try:
+            existing = json.loads(kv_get(FLEET_SCOPES_KEY, "") or "{}")
+        except Exception:
+            existing = {}
+        if isinstance(existing, dict):
             existing.update(scopes_clean)
             scopes_clean = existing
         kv_set(FLEET_SCOPES_KEY, json.dumps(scopes_clean, separators=(",", ":")))
@@ -23989,6 +24041,12 @@ async def fleet_sub_nodes(request: Request, _: str = Depends(require_auth)):
             for k, v in acc_cfg_in.items()
             if isinstance(v, list)
         }
+        try:
+            existing_configs = json.loads(kv_get(FLEET_ACCOUNT_CONFIGS_KEY, "") or "{}")
+        except (TypeError, ValueError):
+            existing_configs = {}
+        if isinstance(existing_configs, dict):
+            acc_clean = {**existing_configs, **acc_clean}
         kv_set(FLEET_ACCOUNT_CONFIGS_KEY, json.dumps(acc_clean, separators=(",", ":")))
     return {"ok": True, "nodes": len(_fleet_nodes_all())}
 
@@ -24038,36 +24096,15 @@ def public_node_install(token: str, request: Request):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", token or ""):
         raise HTTPException(404, "invalid token")
 
-    # The script embeds NODE_SHARED_SECRET, so it is only served to callers
-    # holding a key the panel generated for this node. Accept every key this
-    # deployment can mint (JWT_SECRET-derived from here, NODE_SHARED_SECRET-
-    # derived from the Node web process) and also allow it via header.
-    if os.environ.get("NODE_SHARED_SECRET", ""):
-        given = (
-            request.query_params.get("k")
-            or request.query_params.get("key")
-            or request.headers.get("x-install-key")
-            or ""
-        ).strip().lower()
-        if not any(hmac.compare_digest(given, k) for k in _install_keys(token)):
-            # Explicit 403 + reason: a bare 404 here is indistinguishable from
-            # "wrong URL" and sent operators chasing the wrong problem.
-            raise HTTPException(
-                403,
-                "install key missing or invalid — reopen the Install dialog in the panel "
-                "and copy the one-liner again (it must contain ?k=...)",
-            )
-
-
-
     install_key_given = (
-        request.query_params.get("k") or request.query_params.get("key") or request.headers.get("x-install-key") or ""
+        request.headers.get("x-install-key") or request.query_params.get("k") or ""
     ).strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{0,128}", install_key_given):
-        install_key_given = ""
-    scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
-    default_master = f"{scheme}://{host}" if host else ""
+    if not _valid_install_key(token, install_key_given):
+        raise HTTPException(403, "Install link expired or invalid. Generate a new command from the node Install dialog.")
+    host = request.headers.get("host", "")
+    if not re.fullmatch(r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?", host):
+        raise HTTPException(400, "Invalid panel HTTPS authority")
+    default_master = f"https://{host}"
 
     requested_port = request.query_params.get("port") or request.query_params.get("agentPort") or ""
     if requested_port:
@@ -24088,24 +24125,18 @@ def public_node_install(token: str, request: Request):
     except Exception:
         raise HTTPException(500, "could not read installer script")
 
-    # Inject defaults right after the shebang so `curl | bash` (no env exports)
-    # still gets a usable NODE_ID / MASTER / AGENT_PORT / EXPECTED_IP.
-    embedded_secret = secrets.token_urlsafe(48)
-    if not remember_node_secret(token, embedded_secret):
-        raise HTTPException(500, "could not persist the node key")
-    preamble_lines = [
-        "# --- injected by panel token endpoint ---",
-        f'NODE_ID="${{NODE_ID:-{token}}}"',
-        f'MASTER="${{MASTER:-{default_master}}}"',
-        f'AGENT_PORT="${{AGENT_PORT:-{requested_port}}}"',
-        f'EXPECTED_IP="${{EXPECTED_IP:-{expected_ip}}}"',
-        f'SHARED_SECRET="${{SHARED_SECRET:-{embedded_secret}}}"',
-        f'INSTALL_KEY="${{INSTALL_KEY:-{install_key_given}}}"',
-        'export NODE_ID MASTER AGENT_PORT EXPECTED_IP SHARED_SECRET INSTALL_KEY',
-        "# --- end injected ---",
-        "",
-    ]
-    preamble = "\n".join(preamble_lines)
+    embedded_secret = hmac.new(
+        JWT_SECRET.encode(), f"node-enrollment:v2:{token}:{install_key_given}".encode(), hashlib.sha384,
+    ).hexdigest()
+    kv_set(f"node.enroll.{token}", json.dumps({"key": embedded_secret, "expires": int(install_key_given[:16], 16)}))
+    defaults = {
+        "NODE_ID": token, "MASTER": default_master, "AGENT_PORT": requested_port,
+        "EXPECTED_IP": expected_ip, "SHARED_SECRET": embedded_secret, "INSTALL_KEY": install_key_given,
+    }
+    preamble = "\n".join(
+        ['if [ -z "$' + '{' + name + ':-}" ]; then ' + name + '=' + shlex.quote(value) + '; fi'
+         for name, value in defaults.items()] + ["export " + " ".join(defaults), ""]
+    )
     if body.startswith("#!"):
         first_nl = body.find("\n")
         script = body[: first_nl + 1] + preamble + body[first_nl + 1 :]
@@ -24154,7 +24185,7 @@ async def public_node_install_progress(node_id: str, request: Request):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", node_id or ""):
         raise HTTPException(404, "invalid node")
     given = (request.headers.get("x-install-key") or request.query_params.get("k") or "").strip().lower()
-    if not given or not any(hmac.compare_digest(given, k) for k in _install_keys(node_id)):
+    if not _valid_install_key(node_id, given):
         raise HTTPException(403, "invalid install key")
     try:
         body = await request.json()

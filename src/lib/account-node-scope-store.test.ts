@@ -8,6 +8,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // ── Minimal localStorage stub ──────────────────────────────────────────────
+const { patch } = vi.hoisted(() => ({ patch: vi.fn() }));
+vi.mock("./panel-kv", () => ({ kvPatch: patch }));
+
 function installFakeStorage() {
   const store = new Map<string, string>();
   const storage = {
@@ -33,6 +36,8 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  patch.mockReset();
+  vi.unstubAllGlobals();
   delete (globalThis as any).window;
   delete (globalThis as any).localStorage;
 });
@@ -144,4 +149,15 @@ describe("account-node-scope-store · unprovisioned nodes", () => {
     mod.saveScope({ accountId: "alice", nodes: ["new-node"], restricted: true, protoByNode: {} });
     expect(mod.scopeAllowsNode("alice", "new-node", { provisioned: false })).toBe(true);
   });
+});
+
+it("resends an identical assignment after its previous writes failed", async () => {
+  const assignment = { accountId: "alice", nodes: ["node-A"], restricted: true, protoByNode: {} };
+  patch.mockResolvedValue(null);
+  await expect(mod.saveScope(assignment)).resolves.toBe(false);
+  expect(mod.unconfirmedScopeIds().has("alice")).toBe(true);
+  patch.mockImplementation(async (_key, entries) => entries);
+  await expect(mod.saveScope(assignment)).resolves.toBe(true);
+  expect(patch).toHaveBeenLastCalledWith("accountScopes.v1", { alice: expect.objectContaining(assignment) }, []);
+  expect(mod.unconfirmedScopeIds().has("alice")).toBe(false);
 });

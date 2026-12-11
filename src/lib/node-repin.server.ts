@@ -27,19 +27,18 @@ export async function forceRepinNode(nodeId: string): Promise<ForceRepinResult> 
   const row = findSyncNode(id);
   const hadPin = Boolean(getNodePin(id)?.fingerprint || row?.mTlsFingerprint);
 
-  deleteNodePin(id, row?.uuid);
-  if (row?.uuid && row.uuid !== id) deleteNodePin(row.uuid, id);
+  const keys = new Set([id, row?.id, row?.uuid].filter((key): key is string => Boolean(key)));
+  for (const key of keys) deleteNodePin(key, row?.uuid);
 
   let certsDropped = 0;
-  for (const key of [id, row?.id, row?.uuid]) {
-    if (!key) continue;
+  for (const key of keys) {
     certsDropped += forgetCerts(key);
   }
 
   let registryCleared = false;
   if (row?.mTlsFingerprint) {
     try {
-      upsertSyncNode({ ...row, mTlsFingerprint: "" });
+      upsertSyncNode(row, { clearFingerprint: true });
       registryCleared = true;
     } catch {
       /* memory-only store — the pin delete above is still the decisive part */

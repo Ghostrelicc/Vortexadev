@@ -93,14 +93,15 @@ async function handleInstallKeyFallback(request: Request): Promise<Response | un
   if (denied) return denied;
 
   const id = decodeURIComponent(match[1]);
-  if (!/^[a-z0-9][a-z0-9-]{1,63}$/i.test(id)) return new Response("invalid node id", { status: 400 });
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(id)) return new Response("invalid node id", { status: 400 });
 
   const jwt = process.env.JWT_SECRET || "";
-  const secret = jwt && jwt !== "dev-secret-change-me" ? jwt : process.env.NODE_SHARED_SECRET || "";
-  if (!secret) return Response.json({ key: "", unsigned: true });
+  const secret = jwt && jwt !== "dev-secret-change-me" ? jwt : "";
+  if (!secret) return Response.json({ error: "Node installation keys are unavailable" }, { status: 503 });
   const { createHmac } = await import("node:crypto");
+  const stamp = (Math.floor(Date.now() / 1000) + 7200).toString(16).padStart(16, "0");
   return Response.json({
-    key: createHmac("sha256", secret).update(`install:${id}`).digest("hex").slice(0, 32),
+    key: stamp + createHmac("sha256", secret).update("node-install:v2:" + id + ":" + stamp).digest("hex").slice(0, 32),
   });
 }
 

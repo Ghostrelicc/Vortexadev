@@ -1,3 +1,4 @@
+import { UserAutomationCard } from "@/components/user-automation-card";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { DialogSteps } from "@/components/dialog-steps";
 import { startStaggeredPoll } from "@/lib/use-staggered-poll";
@@ -1365,6 +1366,7 @@ function NodesPage() {
           })();
         }}
       />
+      <UserAutomationCard title="Fleet policy activity" emptyText="No enforcement actions recorded." />
     </PageBody>
   );
 }
@@ -3004,7 +3006,7 @@ function InstallDialog({ row, onClose }: { row: NodeRow | null; onClose: () => v
   // "pending" until the mint call answers. An empty key after it answers means
   // the one-liner would have no ?k= and the installer 404s/403s — say so
   // instead of handing the operator a command that silently fails.
-  const [keyState, setKeyState] = useState<"pending" | "ok" | "unsigned" | "error">("pending");
+  const [keyState, setKeyState] = useState<"pending" | "ok" | "error">("pending");
   const nodeId = row?.id || "";
   useEffect(() => {
     let alive = true;
@@ -3015,11 +3017,9 @@ function InstallDialog({ row, onClose }: { row: NodeRow | null; onClose: () => v
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
         if (!alive) return;
-        if (j?.key) {
+        if (typeof j?.key === "string" && /^[0-9a-f]{48}$/.test(j.key)) {
           setInstallKey(String(j.key));
           setKeyState("ok");
-        } else if (j && j.unsigned) {
-          setKeyState("unsigned");
         } else {
           setKeyState("error");
         }
@@ -3116,9 +3116,6 @@ function InstallDialog({ row, onClose }: { row: NodeRow | null; onClose: () => v
   // the installer abort with "WRONG SERVER" on a perfectly good node.
   const ipIsPanel = !!trimmedIp && trimmedIp === masterHost;
   const expectedIp = ipIsPanel ? "" : trimmedIp;
-  const ipEnv = expectedIp ? ` EXPECTED_IP=${expectedIp}` : "";
-  const ipQuery = expectedIp ? `&ip=${encodeURIComponent(expectedIp)}` : "";
-
   const vpnDomain = (row.vpnDomain || "").trim();
   const panelDomain = (row.panelDomain || "").trim();
   // Every per-protocol / per-transport TLS domain configured for this node is
@@ -3126,16 +3123,35 @@ function InstallDialog({ row, onClose }: { row: NodeRow | null; onClose: () => v
   const extraDomains = listTlsDomains(row.id, vpnDomain || panelDomain).filter(
     (d) => d && d !== vpnDomain.toLowerCase(),
   );
-  const extraEnv = extraDomains.length ? ` EXTRA_DOMAINS=${extraDomains.join(",")}` : "";
-  const domainEnv = `${vpnDomain ? ` VPN_DOMAIN=${vpnDomain}` : ""}${panelDomain ? ` PANEL_DOMAIN=${panelDomain}` : ""}${extraEnv}`;
-  const allowedPanelIps = (row.allowedPanelIps ?? []).map((ip) => ip.trim()).filter(Boolean);
-  const panelAllowlistEnv = allowedPanelIps.length
-    ? ` ALLOWED_PANEL_IPS=${allowedPanelIps.join(",")}`
-    : "";
-  const keyQuery = installKey ? `&k=${installKey}` : "";
-  const oneLiner = `curl -fsSL "${master}/api/public/node-install/${row.id}?port=${port}${ipQuery}${keyQuery}" | sudo NODE_ID=${row.id} MASTER=${master} AGENT_PORT=${port}${ipEnv}${domainEnv}${panelAllowlistEnv}${addonInstallEnv(row.addonProtocols)} bash`;
+  const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const options = new URLSearchParams({ port: String(port) });
+  if (expectedIp) options.set("ip", expectedIp);
+  const installerUrl = master + "/api/public/node-install/" + encodeURIComponent(row.id) + "?" + options;
+  const variables = {
+    NODE_ID: row.id,
+    MASTER: master,
+    AGENT_PORT: String(port),
+    EXPECTED_IP: expectedIp,
+    VPN_DOMAIN: vpnDomain,
+    PANEL_DOMAIN: panelDomain,
+    EXTRA_DOMAINS: extraDomains.join(","),
+    ALLOWED_PANEL_IPS: (row.allowedPanelIps ?? []).map((ip) => ip.trim()).filter(Boolean).join(","),
+  };
+  const envArgs = Object.entries(variables)
+    .filter(([, value]) => value)
+    .map(([name, value]) => name + "=" + shellQuote(value))
+    .join(" ");
+  const oneLiner = installKey ? [
+    '(bootstrap=$(mktemp)',
+    `trap 'rm -f -- "$bootstrap"' EXIT`,
+    'status=$(curl -fsS --proto "=https" --max-time 120 -w "%{http_code}" -o "$bootstrap" -H ' +
+      shellQuote("X-Install-Key: " + installKey) + " -- " + shellQuote(installerUrl) + ")",
+    '[ "$status" = 200 ]',
+    "sudo env " + envArgs + addonInstallEnv(row.addonProtocols) + ' bash "$bootstrap")',
+  ].join(" && ") : "";
 
   const copy = () => {
+    if (!oneLiner) return;
     navigator.clipboard.writeText(oneLiner).then(() => {
       setCopied(true);
       toast.success("Copied");
@@ -3159,12 +3175,13 @@ function InstallDialog({ row, onClose }: { row: NodeRow | null; onClose: () => v
         <div className="max-h-[62vh] space-y-4 overflow-y-auto overscroll-contain pr-1">
           <div className="relative">
             <pre className="mono max-h-[220px] overflow-auto whitespace-pre-wrap break-all rounded-md border border-border/60 bg-muted/30 p-3 pr-24 text-xs leading-relaxed">
-              {oneLiner}
+              {oneLiner || (keyState === "pending" ? "Preparing install command…" : "Install command unavailable.")}
             </pre>
             <Button
               size="sm"
               variant="outline"
               onClick={copy}
+              disabled={!oneLiner}
               className="absolute right-2 top-2 gap-1"
             >
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{" "}
@@ -3174,12 +3191,11 @@ function InstallDialog({ row, onClose }: { row: NodeRow | null; onClose: () => v
 
           {keyState === "error" && (
             <p className="text-xs text-destructive">
-              Could not mint the install key for this node, so the command above has no{" "}
-              <code className="mono">?k=</code> and the installer will answer{" "}
-              <code className="mono">404/403</code>. Your admin session may have expired — reload
-              the panel, sign in again, and reopen this dialog.
+              The panel could not issue an install key. Sign in again if your session expired, then reopen this dialog.
             </p>
           )}
+
+          {oneLiner && <p className="text-xs text-muted-foreground">This command expires in two hours. Keep it private.</p>}
 
           {ipIsPanel && (
             <p className="text-xs text-warning">

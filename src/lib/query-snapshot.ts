@@ -57,10 +57,13 @@ export function isJsonSafe(value: unknown, depth = 0): boolean {
   }
 }
 
-/** Keys that must never be restored from disk - they decide liveness. */
+function isPrivateSubscription(key: unknown[]): boolean {
+  return key[0] === "sub-data" || key[0] === "sub-stats";
+}
+
 function isVolatile(key: unknown[]): boolean {
   const head = String(key[0] ?? "");
-  return head === "presence" || head === "live" || head === "sessions";
+  return head === "presence" || head === "live" || head === "sessions" || isPrivateSubscription(key);
 }
 
 /** Usage readings (dashboard traffic, v2 traffic) get a shorter shelf life. */
@@ -94,8 +97,12 @@ export function hydrateQuerySnapshot(client: QueryClient) {
   } catch {
     return;
   }
+  const safeEntries = entries.filter((entry) => !Array.isArray(entry?.key) || !isPrivateSubscription(entry.key));
+  if (safeEntries.length !== entries.length) {
+    try { window.localStorage.setItem(KEY, JSON.stringify(safeEntries)); } catch {}
+  }
   const now = Date.now();
-  for (const entry of entries) {
+  for (const entry of safeEntries) {
     if (!entry || !Array.isArray(entry.key)) continue;
     if (isVolatile(entry.key)) continue;
     if (now - (entry.at || 0) > snapshotMaxAge(entry.key)) continue;

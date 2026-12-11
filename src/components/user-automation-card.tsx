@@ -42,6 +42,13 @@ export function UserAutomationCard({
   });
   const set = usernames ? new Set(usernames.filter(Boolean)) : null;
   const rows = (q.data?.events ?? []).filter((e) => !set || set.has(e.user));
+  const running = Boolean(q.data?.runningSince);
+  const status = q.isPending ? "Loading policy status"
+    : q.isError ? "Status unavailable"
+    : q.data?.lastError ? "Check failed"
+    : running ? "Checking accounts"
+    : q.data?.lastRunAt ? "Checked " + when(q.data.lastRunAt)
+    : "First check pending";
 
   return (
     <section className="rounded-2xl border border-border/60 bg-card/60 p-4">
@@ -49,7 +56,7 @@ export function UserAutomationCard({
         <ShieldAlert className="h-4 w-4 text-muted-foreground" />
         <h3 className="text-sm font-semibold">{title}</h3>
         <span className="ml-auto text-[11px] text-muted-foreground">
-          {q.data?.lastRunAt ? `server checked ${when(q.data.lastRunAt)}` : "waiting for first pass"}
+          {status}
         </span>
       </header>
       {q.data?.lastError ? (
@@ -57,8 +64,14 @@ export function UserAutomationCard({
           Last pass failed: {q.data.lastError}
         </p>
       ) : null}
-      {rows.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{emptyText}</p>
+      {q.isError ? (
+        <button type="button" className="text-xs text-primary underline" onClick={() => void q.refetch()}>
+          Retry loading policy status
+        </button>
+      ) : rows.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {q.data?.lastRunAt ? emptyText : "Actions appear here after a completed check."}
+        </p>
       ) : (
         <ul className="space-y-2">
           {rows.map((e) => (

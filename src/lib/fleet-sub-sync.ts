@@ -7,15 +7,17 @@
 // The fleet lives in the panel, so the panel mirrors it into the agent under
 // `fleet.subNodes` / `fleet.accountNodes` (see POST /fleet/sub-nodes).
 
-import { listNodes, countryName, flagFor, cityLabel, type NodeRow } from "@/lib/nodes-store";
+import { listNodes, nodesHydrated, countryName, flagFor, cityLabel, type NodeRow } from "@/lib/nodes-store";
 import { listProviders } from "@/lib/infra-providers-store";
 import { providerFor } from "@/lib/node-provider-display";
 import { getPanelBoxDomain } from "@/lib/panel-box-domain";
 import { isPrivateAddress } from "@/lib/transport-ports";
 
 import {
-  scopeAllowsNode,
-  scopeAllowsProtocol,
+  allScopes,
+  refreshScopesFromServer,
+  scopesHydrated,
+  unconfirmedScopeIds,
 } from "@/lib/account-node-scope-store";
 
 const IS_PREVIEW =
@@ -100,47 +102,37 @@ export function fleetSubNodes(): FleetSubNode[] {
 }
 
 
-/**
- * accountId -> the node ids that account may be advertised on.
- *
- * THE SUBSCRIPTION LEAK. The old version omitted every unrestricted account
- * and relied on the agent's "omitted = all nodes in the list" default. Two
- * things went wrong with that:
- *
- *   1. "All nodes" on the agent meant literally every node in `fleetSubNodes()`
- *      — including nodes never assigned to anybody. The panel's own filter
- *      (`scopeAllowsNode`) only allows PROVISIONED nodes for an unrestricted
- *      account, so the panel showed N nodes while /sub/<token> showed N+M.
- *   2. Protocol scoping was never sent at all, so a user granted only SSH still
- *      got xray entries from nodes the admin never gave them.
- *
- * Now every account we are told about gets an EXPLICIT allow-list, resolved
- * with the same helpers the panel UI uses, so the subscription can never be
- * wider than the account detail page.
- */
+type FleetAccount = string | { id: string; protocol?: string; accountUuid?: string };
+
 export function fleetScopes(
-  accounts: readonly (string | { id: string; protocol?: string })[],
+  accounts: readonly FleetAccount[],
 ): Record<string, string[]> {
   const scopes: Record<string, string[]> = {};
-  const rows = listNodes().filter((n) => n.status !== "disabled" && hostOf(n));
+  const knownScopes = new Map(Object.entries(allScopes()).map(([key, scope]) => [key.trim().toLowerCase(), scope]));
+  const pending = unconfirmedScopeIds();
+  const nodesByRef = new Map(listNodes().flatMap((node) =>
+    [node.id, node.uuid].filter(Boolean).map((ref) => [ref.toLowerCase(), node] as const),
+  ));
   for (const entry of accounts) {
     const id = typeof entry === "string" ? entry : String(entry.id);
+    const key = id.trim().toLowerCase();
+    const alias = typeof entry === "string" ? "" : entry.accountUuid?.trim().toLowerCase();
+    const scope = knownScopes.get(key) ?? (alias ? knownScopes.get(alias) : undefined);
+    if (!scope || pending.has(key) || (alias && pending.has(alias))) continue;
     const proto = typeof entry === "string" ? undefined : entry.protocol;
-    const group: "ssh" | "xray" | "zivpn" | undefined =
-      proto === undefined ? undefined
-        : proto === "ssh" ? "ssh"
-          : proto === "zivpn" ? "zivpn"
-            : "xray";
-    scopes[id] = rows
-      .filter((n) => {
-        // Node-level grant (honours `restricted` + the provisioned default).
-        if (!scopeAllowsNode(id, n.id, n)) return false;
-        if (!group) return true;
-        // Protocol-level grant, plus "does the node even run it".
-        const runs = !n.protocols?.length || n.protocols.includes(group);
-        return runs && scopeAllowsProtocol(id, n.id, group);
-      })
-      .map((n) => n.id);
+    const group = proto === undefined ? undefined
+      : proto === "ssh" ? "ssh" : proto === "zivpn" ? "zivpn" : "xray";
+    const selected = scope.restricted && Array.isArray(scope.nodes) ? scope.nodes : [];
+    const globals = scope.protocols;
+    if (group && globals?.length && !globals.includes(group)) {
+      scopes[id] = [];
+      continue;
+    }
+    scopes[id] = Array.from(new Set(selected.flatMap((ref) => {
+      const node = nodesByRef.get(ref.toLowerCase());
+      const override = scope.protoByNode?.[ref] ?? (node ? scope.protoByNode?.[node.id] ?? scope.protoByNode?.[node.uuid] : undefined);
+      return group && !globals?.length && override && !override.includes(group) ? [] : [node?.id ?? ref];
+    })));
   }
   return scopes;
 }
@@ -160,13 +152,14 @@ let lastPayload = "";
  * listed nodes they were never assigned.
  */
 export async function syncFleetToAgent(
-  accounts?: readonly (string | { id: string; protocol?: string })[],
+  accounts?: readonly FleetAccount[],
   opts: { merge?: boolean } = {},
 ): Promise<void> {
   if (typeof window === "undefined" || IS_PREVIEW) return;
+  if (accounts?.length && !scopesHydrated()) await refreshScopesFromServer();
   const { allNodeConfigs, accountConfigMap } = await import("@/lib/node-configs-store");
-  const nodes = fleetSubNodes();
-  const live = new Set(nodes.map((n) => n.id));
+  const nodes = nodesHydrated() ? fleetSubNodes() : undefined;
+  const live = new Set(nodes?.map((n) => n.id));
   const configs = Object.values(allNodeConfigs())
     .flat()
     .filter((c) => c.enabled && live.has(c.nodeId))
@@ -177,17 +170,17 @@ export async function syncFleetToAgent(
       flow: c.flow ?? "", realityServerNames: c.realityServerNames ?? [], realityShortIds: c.realityShortIds ?? [],
     }));
   const payload: {
-    nodes: FleetSubNode[];
+    nodes?: FleetSubNode[];
     scopes?: Record<string, string[]>;
     scopesMerge?: boolean;
-    configs: typeof configs;
+    configs?: typeof configs;
     accountConfigs: Record<string, string[]>;
   } = {
     nodes,
-    configs,
+    configs: nodes ? configs : undefined,
     accountConfigs: accountConfigMap(),
   };
-  if (accounts && accounts.length) {
+  if (accounts?.length && scopesHydrated()) {
     payload.scopes = fleetScopes(accounts);
     if (opts.merge) payload.scopesMerge = true;
   }
