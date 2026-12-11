@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Server, Activity, ChevronRight } from "lucide-react";
 import { Card } from "@/components/ui/card";
@@ -7,7 +7,7 @@ import { CardHeaderHint, CardHeaderRow } from "@/components/patterns/card-header
 import { EmptyState } from "@/components/patterns/empty-state";
 
 import { useNodes, cityLabel, flagFor, liveStatus, type NodeProtocol } from "@/lib/nodes-store";
-import { getScope } from "@/lib/account-node-scope-store";
+import { getScope, onScopesChanged } from "@/lib/account-node-scope-store";
 import { scopeAllowsNodeRef } from "@/lib/account-scope-match";
 import { useNodeUserTotals, accountNodeBytes } from "@/lib/node-user-usage-store";
 import { useUserActivity } from "@/lib/user-activity-store";
@@ -26,15 +26,24 @@ function bps(v: number) {
 
 export function AssignedNodesCard({
   accountId,
+  accountUuid,
+  uuid,
   username,
   loginUsername,
   protocol,
 }: {
   accountId: string;
+  /** Stable identity aliases: scopes saved by older builds may be keyed by
+   *  either one, and the browser lookup must resolve the same set the panel
+   *  server does. */
+  accountUuid?: string;
+  uuid?: string;
   username: string;
   loginUsername?: string;
   protocol?: string;
 }) {
+  const [scopeVersion, setScopeVersion] = useState(0);
+  useEffect(() => onScopesChanged(() => setScopeVersion((v) => v + 1)), []);
   const totals = useNodeUserTotals();
   const activity = useUserActivity(username, loginUsername);
   const nodes = useNodes();
@@ -42,12 +51,14 @@ export function AssignedNodesCard({
   // "pushed" is what the node confirmed. The account page must not claim a node
   // is serving this account when delivery never landed.
   const applied = useAppliedFleet();
+  const scopeRef = useMemo(
+    () => ({ id: accountId, accountUuid, uuid }),
+    [accountId, accountUuid, uuid],
+  );
 
+  const scope = useMemo(() => getScope(scopeRef), [scopeRef, scopeVersion]);
   const rows = useMemo(() => {
-    const scope = getScope(accountId);
-    const allowed = scope.restricted
-      ? nodes.filter((n) => scopeAllowsNodeRef(scope, n))
-      : nodes;
+    const allowed = nodes.filter((n) => scopeAllowsNodeRef(scope, n));
     return allowed.map((n) => {
       const bytes = accountNodeBytes(totals, n.id, protocol, username, loginUsername, accountId);
       return {
@@ -69,10 +80,10 @@ export function AssignedNodesCard({
         status: liveStatus(n),
       };
     }).sort((a, b) => Number(b.live) - Number(a.live) || b.bytes - a.bytes);
-  }, [accountId, nodes, totals, activity, username, loginUsername, protocol, applied.byNode]);
+  }, [scope, accountId, nodes, totals, activity, username, loginUsername, protocol, applied.byNode]);
   const pushedCount = rows.filter((r) => r.pushed).length;
 
-  const protoList = (getScope(accountId).protocols ?? []) as NodeProtocol[];
+  const protoList = (scope.protocols ?? []) as NodeProtocol[];
 
   return (
     <Card className="overflow-hidden">

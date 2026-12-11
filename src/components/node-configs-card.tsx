@@ -22,7 +22,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { DomainCombobox } from "@/components/domain-combobox";
 import { api } from "@/lib/api";
-import { nodeRpc, syncPolicyToNodes, useNodes, type NodeRow } from "@/lib/nodes-store";
+import { liveStatus, nodeRpc, pushNodeUsers, syncPolicyToNodes, useNodes, type NodeRow } from "@/lib/nodes-store";
 import { Checkbox } from "@/components/ui/checkbox";
 import { getNodeBeats } from "@/lib/node-feed";
 import { nodeDomainOptions, type NodeDomainOption } from "@/lib/node-host-entries-store";
@@ -37,7 +37,8 @@ import {
   SECURITY_LABEL,
   TRANSPORT_LABEL,
   configLabel,
-  defaultPath,
+  generatedConfigPath,
+  REALITY_TCP_SPIDER_PATH,
   effectiveSni,
   newConfigId,
   newShortId,
@@ -65,11 +66,12 @@ export function domainOptionsFor(row: NodeRow, security: ConfigSecurity): NodeDo
   return security === "tls" ? all.filter((o) => o.tls) : all;
 }
 
-type ApplyState = { kind: "applied" | "pending" | "failed" | "disabled"; error?: string };
+type ApplyState = { kind: "applied" | "pending" | "failed" | "disabled" | "offline"; error?: string };
 type StatusRow = { id: string; rev: number; ok: boolean; error: string };
 
-export function applyStateFor(c: NodeConfig, status: StatusRow[] | undefined): ApplyState {
+export function applyStateFor(c: NodeConfig, status: StatusRow[] | undefined, offline = false): ApplyState {
   if (!c.enabled) return { kind: "disabled" };
+  if (offline) return { kind: "offline" };
   const s = status?.find((x) => x.id === c.id);
   if (!s || s.rev < c.updatedAt) return { kind: "pending" };
   return s.ok ? { kind: "applied" } : { kind: "failed", error: s.error };
@@ -94,8 +96,8 @@ function blank(row: NodeRow, existing: NodeConfig[]): NodeConfig {
     address: "",
     host: row.vpnDomain || "",
     sni: "",
-    port: 443,
-    path: defaultPath("ws", name),
+    port: row.isMaster || row.id === "local-01" ? freePort(existing) : 443,
+    path: generatedConfigPath("ws"),
     allowInsecure: false,
     enabled: true,
     createdAt: Date.now(),
@@ -128,6 +130,7 @@ function ApplyBadge({ state }: { state: ApplyState }) {
   if (state.kind === "failed")
     return <Badge variant="destructive" className="gap-1" title={state.error}><XCircle className="h-3 w-3" />Failed</Badge>;
   if (state.kind === "disabled") return <Badge variant="outline">Disabled</Badge>;
+  if (state.kind === "offline") return <Badge variant="outline">Node offline</Badge>;
   return <Badge variant="outline" className="gap-1"><Clock className="h-3 w-3" />Pending</Badge>;
 }
 
@@ -136,6 +139,21 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
   const configs = listNodeConfigs(row.id);
   const beatQ = useNodeBeat(row.id);
   const status = beatQ.data?.configStatus;
+  const offline = ["offline", "disabled"].includes(liveStatus(row));
+  const [retrying, setRetrying] = useState(false);
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      const result = await pushNodeUsers(row, { freshOutbounds: true });
+      if (!result.ok) toast.error(result.detail || "Could not deliver the configuration");
+      else toast.info("Configuration sent. Waiting for the node to confirm.");
+      await beatQ.refetch();
+    } catch {
+      toast.error("Could not reach the panel to retry delivery");
+    } finally {
+      setRetrying(false);
+    }
+  };
   const [editing, setEditing] = useState<NodeConfig | null>(null);
   const [deleting, setDeleting] = useState<NodeConfig | null>(null);
   const accountsQ = useQuery({ queryKey: ["accounts"], queryFn: () => api.accounts.list() });
@@ -150,12 +168,15 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
     let i = 2;
     while (configs.some((x) => x.name.toLowerCase() === name.toLowerCase())) name = `${c.name} copy ${i++}`;
     const port = sharesFront(c) ? c.port : freePort(configs);
-    const path = sharesFront(c) ? defaultPath(c.transport, name) : c.path;
+    const path = generatedConfigPath(c.transport);
     setEditing({ ...c, id: newConfigId(), name, port, path, createdAt: Date.now(), updatedAt: Date.now() });
   };
 
   const toggle = async (c: NodeConfig, enabled: boolean) => {
-    await saveNodeConfig({ ...c, enabled, updatedAt: Date.now() });
+    if (!(await saveNodeConfig({ ...c, enabled }))) {
+      toast.error("Could not save the configuration on the panel");
+      return;
+    }
     applyChange(row);
     toast.success(`${c.name} ${enabled ? "enabled" : "disabled"}`);
   };
@@ -182,7 +203,7 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
         <div className="divide-y divide-border/60 rounded-lg border border-border/60">
           {configs.filter((c) => c.protocol === proto).map((c) => {
             const users = accountsUsingConfig(c.id).length;
-            const st = applyStateFor(c, status);
+            const st = applyStateFor(c, status, offline);
             return (
               <div key={c.id} className="space-y-1.5 px-3 py-2.5" data-testid={`config-row-${c.name}`}>
                 <div className="flex flex-wrap items-center gap-3">
@@ -199,6 +220,11 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
                   {c.groupId && <Badge variant="outline">Shared</Badge>}
                   <Badge variant="outline">{SECURITY_LABEL[c.security]}</Badge>
                   <ApplyBadge state={st} />
+                  {(st.kind === "pending" || st.kind === "failed") && (
+                    <Button size="icon" variant="ghost" aria-label={`Retry applying ${c.name}`} disabled={retrying} onClick={() => void retry()}>
+                      <RotateCcw className={`h-3.5 w-3.5 ${retrying ? "animate-spin" : ""}`} />
+                    </Button>
+                  )}
                   <Badge variant="outline">{users} account{users === 1 ? "" : "s"}</Badge>
                   <Button size="icon" variant="ghost" aria-label={`Edit ${c.name}`} onClick={() => setEditing(c)}>
                     <Pencil className="h-3.5 w-3.5" />
@@ -212,7 +238,7 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
                 </div>
                 {c.groupId && (
                   <p className="pl-12 font-mono text-xs text-muted-foreground">
-                    Live on: {[row.id, ...Object.entries(allNodeConfigs()).filter(([nid, rows]) => nid !== row.id && rows.some((x) => x.groupId === c.groupId)).map(([nid]) => nid)].join(", ")}
+                    Configured on: {[row.id, ...Object.entries(allNodeConfigs()).filter(([nid, rows]) => nid !== row.id && rows.some((x) => x.groupId === c.groupId)).map(([nid]) => nid)].join(", ")}
                   </p>
                 )}
                 {st.kind === "failed" && st.error && <p className="pl-12 text-xs text-destructive">{st.error}</p>}
@@ -231,10 +257,7 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
           initial={editing}
           siblings={configs}
           onClose={() => setEditing(null)}
-          onSaved={() => {
-            setEditing(null);
-            applyChange(row);
-          }}
+          onSaved={() => setEditing(null)}
         />
       )}
 
@@ -260,7 +283,10 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
             <AlertDialogAction
               onClick={async () => {
                 if (!deleting) return;
-                await deleteNodeConfig(row.id, deleting.id);
+                if (!(await deleteNodeConfig(row.id, deleting.id))) {
+                  toast.error("Could not finish deleting the configuration");
+                  return;
+                }
                 applyChange(row);
                 toast.success(`${deleting.name} deleted`);
                 setDeleting(null);
@@ -366,6 +392,15 @@ function NodeConfigDialog({
     const groupId = targets.length ? c.groupId || newConfigId() : c.groupId;
     const base = { ...c, groupId, name: c.name.trim(), path: c.path.trim(), updatedAt: Date.now() };
     const ok = await saveNodeConfig(base);
+    // Apply the config on THIS node too. It used to be pushed only to the
+    // additional target nodes, so a freshly added config sat "Pending" on its
+    // own node until some unrelated account/policy push happened to run.
+    if (!ok) {
+      toast.error("The panel did not confirm the save. Try again before applying it to other nodes.");
+      setSaving(false);
+      return;
+    }
+    applyChange(row);
     const skipped: string[] = [];
     for (const nid of targets) {
       const node = fleet.find((n) => n.id === nid);
@@ -374,8 +409,8 @@ function NodeConfigDialog({
       const prev = list.find((x) => x.groupId === groupId);
       const copy = copyForNode(base, row, node, prev);
       if (Object.keys(validateConfig(copy, list.filter((x) => x.id !== copy.id))).length) { skipped.push(nid); continue; }
-      await saveNodeConfig(copy);
-      syncPolicyToNodes(nid);
+      if (await saveNodeConfig(copy)) syncPolicyToNodes(nid);
+      else skipped.push(nid);
     }
     if (groupId) {
       for (const n of others) {
@@ -386,8 +421,7 @@ function NodeConfigDialog({
     }
     if (skipped.length) toast.warning(`Not pushed to ${skipped.join(", ")} — name or port conflicts there`);
     setSaving(false);
-    if (!ok) toast.warning("Saved in this browser, but the panel did not confirm. It will retry on the next save.");
-    else toast.success(`${c.name.trim()} saved — applying on ${row.id}`);
+    toast.success(`${c.name.trim()} saved — applying on ${row.id}`);
     onSaved();
   };
 
@@ -449,7 +483,7 @@ function NodeConfigDialog({
                   value={c.transport}
                   onValueChange={(v) => {
                     const t = v as NodeConfig["transport"];
-                    setC((p) => ({ ...p, transport: t, path: defaultPath(t, p.name), flow: p.security === "reality" && t === "tcp" ? "xtls-rprx-vision" : "" }));
+                    setC((p) => ({ ...p, transport: t, path: t === initial.transport ? initial.path : generatedConfigPath(t), flow: p.security === "reality" && t === "tcp" ? "xtls-rprx-vision" : "" }));
                   }}
                 >
                   <SelectTrigger aria-label="Transport"><SelectValue /></SelectTrigger>
@@ -514,7 +548,11 @@ function NodeConfigDialog({
                 )}
               </div>
               {sharesFront(c) && !errors.port && (
-                <p className="text-xs text-muted-foreground">Shares port {c.port} with the built-in front; traffic is routed to this config by its path.</p>
+                <p className="text-xs text-muted-foreground">
+                  {row.isMaster || row.id === "local-01"
+                    ? "If the panel owns this port, select a dedicated port from Custom."
+                    : `Traffic on port ${c.port} is routed to this config by its path.`}
+                </p>
               )}
             </Field>
 
@@ -545,9 +583,13 @@ function NodeConfigDialog({
                 />
               </Field>
             )}
-            {c.transport !== "tcp" && (
+            {c.transport !== "tcp" ? (
               <Field label={c.transport === "grpc" ? "Service name" : "Path"} error={err("path")}>
-                <Input aria-label="Path" value={c.path} onChange={(e) => set("path", e.target.value)} className="font-mono" />
+                <Input aria-label={c.transport === "grpc" ? "Service name" : "Path"} value={c.path} readOnly className="bg-muted/40 font-mono" />
+              </Field>
+            ) : reality && (
+              <Field label="Spider path">
+                <Input aria-label="Spider path" value={REALITY_TCP_SPIDER_PATH} readOnly className="bg-muted/40 font-mono" />
               </Field>
             )}
             {(c.security === "tls" || reality) && (

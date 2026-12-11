@@ -383,9 +383,9 @@ export function assignedNodesFor(a: Account): NodeRow[] {
   return listNodes().filter(
     (n) =>
       n.status !== "disabled" &&
-      scopeAllowsNode(a.id, n.id, n) &&
+      scopeAllowsNode(a, n.id, n) &&
       nodeRuns(n, group) &&
-      scopeAllowsProtocol(a.id, n.id, group),
+      scopeAllowsProtocol(a, n.id, group),
   );
 }
 
@@ -431,7 +431,7 @@ export function explainNodeGaps(a: Account): { nodeId: string; reason: string }[
       out.push({ nodeId: n.id, reason: "node is disabled" });
       continue;
     }
-    if (!scopeAllowsNode(a.id, n.id, n)) {
+    if (!scopeAllowsNode(a, n.id, n)) {
       out.push({
         nodeId: n.id,
         reason:
@@ -446,7 +446,7 @@ export function explainNodeGaps(a: Account): { nodeId: string; reason: string }[
       out.push({ nodeId: n.id, reason: `node does not run ${group}` });
       continue;
     }
-    if (!scopeAllowsProtocol(a.id, n.id, group)) {
+    if (!scopeAllowsProtocol(a, n.id, group)) {
       out.push({ nodeId: n.id, reason: `${group} not allowed for this user` });
       continue;
     }
@@ -458,7 +458,7 @@ export function explainNodeGaps(a: Account): { nodeId: string; reason: string }[
     if (group === "xray") {
       const nets = xrayNetsForAccount(a);
       const blocked = nets.filter(
-        (net) => !scopeAllowsTransport(a.id, n.id, `${a.protocol}-${net}` as XrayTransport),
+        (net) => !scopeAllowsTransport(a, n.id, `${a.protocol}-${net}` as XrayTransport),
       );
       if (blocked.length === nets.length) {
         out.push({
@@ -468,7 +468,7 @@ export function explainNodeGaps(a: Account): { nodeId: string; reason: string }[
         continue;
       }
       const hidden = nets.filter((net) =>
-        isTransportHiddenOnNode(a.id, n.id, `${a.protocol}-${net}` as XrayTransport),
+        isTransportHiddenOnNode(a, n.id, `${a.protocol}-${net}` as XrayTransport),
       );
       if (hidden.length === nets.length) {
         out.push({ nodeId: n.id, reason: "all transports hidden on this node" });
@@ -540,7 +540,7 @@ function uniqueLabels(profiles: ConnectionProfile[]): ConnectionProfile[] {
  *  protocol because the node only installs matching clients. */
 export function customConfigProfilesFor(a: Account): ConnectionProfile[] {
   if (!["vless", "vmess", "trojan"].includes(a.protocol)) return [];
-  const picked = new Set(accountConfigIds(a.id));
+  const picked = new Set(accountConfigIds(a));
   if (!picked.size) return [];
   const out: ConnectionProfile[] = [];
   for (const n of listNodes()) {
@@ -549,6 +549,7 @@ export function customConfigProfilesFor(a: Account): ConnectionProfile[] {
       if (!c.enabled || !picked.has(c.id) || c.protocol !== a.protocol) continue;
       const root = hostFor(n);
       const host = effectiveHost(c, root);
+      if (!(c.address || host)) continue;
       const remark = `${flagFor(n.country)} ${c.name}`.trim();
       let pbk = "";
       if (c.security === "reality") {
@@ -565,7 +566,7 @@ export function customConfigProfilesFor(a: Account): ConnectionProfile[] {
         uri: link,
         label: configLabel(c),
         network: c.transport,
-        security: c.security === "tls" ? "tls" : "none",
+        security: (c.security === "ntls" ? "none" : c.security) as ConnectionProfile["security"],
         host,
         port: c.port,
         path: c.path,
@@ -603,8 +604,8 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
     nodes.push(n);
   }
 
-  const scope = getScope(a.id);
-  const wantedNodes = nodes.filter((n) => scopeAllowsNode(a.id, n.id, n));
+  const scope = getScope(a);
+  const wantedNodes = nodes.filter((n) => scopeAllowsNode(a, n.id, n));
   if (wantedNodes.length === 0) return finalizeProfiles(customConfigProfilesFor(a));
 
   // Which public port(s) each config is advertised on. A concrete cfTlsPort /
@@ -634,7 +635,7 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
       continue;
     }
     if (a.protocol === "ssh") {
-      if (!scopeAllowsProtocol(a.id, n.id, "ssh")) continue;
+      if (!scopeAllowsProtocol(a, n.id, "ssh")) continue;
       if (!nodeRuns(n, "ssh")) continue;
       const ports = sshPortsFor(n);
       const addSshProfiles = (aliasName?: string, hostOverride?: string) => {
@@ -661,14 +662,14 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
     }
     if (a.protocol === "zivpn") continue;
     if (!["vless", "vmess", "trojan"].includes(a.protocol)) continue;
-    if (!scopeAllowsProtocol(a.id, n.id, "xray")) continue;
+    if (!scopeAllowsProtocol(a, n.id, "xray")) continue;
     if (!nodeRuns(n, "xray")) continue;
 
     const nets = xrayNetsForAccount(a).filter((net) => {
       if (!nodeHasTransport(n, a.protocol, net)) return false;
       const key = `${a.protocol}-${net}` as XrayTransport;
-      if (isTransportHiddenOnNode(a.id, n.id, key)) return false;
-      return scopeAllowsTransport(a.id, n.id, key);
+      if (isTransportHiddenOnNode(a, n.id, key)) return false;
+      return scopeAllowsTransport(a, n.id, key);
     });
     if (nets.length === 0) continue;
 
@@ -677,9 +678,9 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
         // REALITY: VLESS only, :443 only, and only once the node reported keys.
         if (a.protocol !== "vless") continue;
         const host = hostFor(n);
-        const r = realityForNode([n.id, (n as { uuid?: string }).uuid], host);
+        const r = realityForNode([n.id, n.uuid], host);
         const hop = net === "reality-tcp" ? r?.tcp : r?.xhttp;
-        if (!hop || !host) continue;
+        if (!hop || !host || r?.tcpTlsPorts?.length === 0) continue;
         const kind = net === "reality-tcp" ? "TCP" : "XHTTP - stream-one";
         const cc = (n.country || "XX").toUpperCase();
         const label = `${flagFor(cc)} ${countryName(cc) || cc} - VLESS - ${kind} - REALITY - ${a.username}`.trim();
@@ -701,7 +702,7 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
           network: net,
           security: "reality" as any,
           host,
-          port: 443,
+          port: hop.port ?? 443,
           path: net === "reality-xhttp" ? pathFor("vless", "xhttp", "stream-one") : "",
           nodeId: n.id,
           country: n.country,
@@ -783,7 +784,17 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
           // A host alias is an extra ADDRESS, not an extra port set: fan the
           // node's own address out over every allowed port, and keep aliases on
           // the primary port so a CDN alias list does not explode.
-          const ports = portsFor(net, sec);
+          let ports = portsFor(net, sec);
+          if (net === "tcp") {
+            const facts = realityForNode([n.id, n.uuid]);
+            if (facts?.tcpTlsPorts) {
+              const available = a.protocol === "vmess"
+                ? (facts.vmessTcpTlsPort ? [facts.vmessTcpTlsPort] : [])
+                : facts.tcpTlsPorts;
+              ports = ports.filter((port) => available.includes(port));
+              if (!ports.length) ports = available.slice(0, 1);
+            }
+          }
           const seedPorts = s.name ? ports.slice(0, 1) : ports;
           for (const port of seedPorts) {
             // The mode belongs in the key: without it a two-mode xHTTP account
@@ -869,8 +880,8 @@ export function buildCdnProfilesFor(a: Account, cdns: readonly CdnEndpointInput[
       const nets = accountNets.filter((net) => {
         if (!cdnNets.includes(net)) return false;
         const key = `${a.protocol}-${net}` as XrayTransport;
-        if (isTransportHiddenOnNode(a.id, n.id, key)) return false;
-        return scopeAllowsTransport(a.id, n.id, key);
+        if (isTransportHiddenOnNode(a, n.id, key)) return false;
+        return scopeAllowsTransport(a, n.id, key);
       });
       for (const net of nets) {
         const modes: Array<string | undefined> =

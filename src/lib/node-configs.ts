@@ -66,6 +66,10 @@ export const PORT_OWNERS: ReadonlyMap<number, string> = new Map<number, string>(
   [18445, "the REALITY xHTTP loopback"],
   [2086, "built-in VMess TCP (plain)"],
   [2087, "built-in VMess TCP (TLS)"],
+  [2443, "direct Xray TLS"],
+  [2444, "direct VMess TLS"],
+  [2445, "direct Xray TLS fallback"],
+  [2446, "direct VMess TLS fallback"],
   ...[2053, 2083, 2096, 8443].map((p) => [p, "the built-in TLS front"] as [number, string]),
   ...[8080, 8880, 2052, 2082, 2095].map((p) => [p, "the built-in plain front"] as [number, string]),
   ...[10000, 10010, 10020, 10030, 10040, 10050, 10060, 10070, 10080, 10090].flatMap((b) =>
@@ -105,10 +109,23 @@ export function newShortId(bytes = 8): string {
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-export function defaultPath(transport: ConfigTransport, name: string): string {
+export const REALITY_TCP_SPIDER_PATH = "/spider";
+
+export function generatedConfigPath(transport: ConfigTransport): string {
   if (transport === "tcp") return "";
-  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "cfg";
-  return transport === "grpc" ? slug : `/${slug}`;
+  const segment = newConfigId();
+  return transport === "grpc" ? segment : `/${segment}`;
+}
+
+export function matchesConfigTransport(
+  config: Pick<NodeConfig, "protocol" | "transport" | "security">,
+  transports?: readonly string[] | string,
+): boolean {
+  const name = config.security === "reality" && config.transport !== "grpc" ? `reality-${config.transport}` : config.transport;
+  const selected = typeof transports === "string" ? transports.split(",") : transports;
+  return selected?.some((transport) =>
+    transport.trim().toLowerCase().replace(/^(vless|vmess|trojan)-/, "") === name,
+  ) ?? false;
 }
 
 export function configLabel(c: Pick<NodeConfig, "protocol" | "transport" | "security" | "name">): string {
@@ -231,6 +248,7 @@ export function buildConfigLink(
     q.set("sid", (c.realityShortIds ?? [])[0] || "");
     if (net === "tcp") {
       q.set("headerType", "none");
+      q.set("spx", REALITY_TCP_SPIDER_PATH);
       if (c.flow) q.set("flow", c.flow);
     } else if (net === "grpc") {
       q.set("serviceName", c.path);
@@ -248,7 +266,7 @@ export function buildConfigLink(
       v: "2", ps: remark, add: dial, port: String(c.port), id, aid: "0", scy: "auto",
       net, type: net === "grpc" ? "gun" : "none", host, tls: tls ? "tls" : "", sni: tls ? sni : "",
     };
-    if (c.path) cfg.path = c.path;
+    if (net !== "tcp" && c.path) cfg.path = c.path;
     if (tls) {
       cfg.fp = fp;
       if (alpn) cfg.alpn = alpn;
@@ -271,7 +289,7 @@ export function buildConfigLink(
     q.set("serviceName", c.path);
     q.set("mode", "gun");
     q.set("authority", host);
-  } else if (c.path) q.set("path", c.path);
+  } else if (net !== "tcp" && c.path) q.set("path", c.path);
   if (net === "xhttp") q.set("mode", "auto");
   return `${c.protocol}://${id}@${dial}:${c.port}?${q.toString()}#${encodeURIComponent(remark)}`;
 }
@@ -297,7 +315,7 @@ export function normalizeConfig(nodeId: string, r: Partial<NodeConfig>): NodeCon
     host: String(r.host || "").trim().toLowerCase(),
     sni: String(r.sni || "").trim().toLowerCase(),
     port: Number(r.port) || 0,
-    path: String(r.path ?? ""),
+    path: transport === "tcp" ? "" : String(r.path ?? ""),
     allowInsecure: !!r.allowInsecure,
     enabled: r.enabled !== false,
     createdAt: Number(r.createdAt) || Date.now(),

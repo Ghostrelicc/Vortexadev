@@ -136,6 +136,50 @@ describe("account-node-scope-store", () => {
   });
 });
 
+describe("account-node-scope-store · identity aliases", () => {
+  const UUID = "0d6c1f4e-8f2a-4b6e-9a3c-7e5d2b1c0a99";
+  const LOCAL_KEY = "grvpn.accountNodeScope.v1";
+
+  it("finds a UUID-keyed assignment from the protocol-row id", () => {
+    window.localStorage.setItem(
+      LOCAL_KEY,
+      JSON.stringify({ [UUID]: { accountId: UUID, nodes: ["node-A"], restricted: true, protoByNode: {} } }),
+    );
+    const account = { id: "vless-73967b74", accountUuid: UUID, uuid: "cred-uuid" };
+    expect(mod.getScope(account).nodes).toEqual(["node-A"]);
+    expect(mod.scopeAllowsNode(account, "node-A")).toBe(true);
+    expect(mod.accountExplicitlyPicksNode(account, "node-A")).toBe(true);
+  });
+
+  it("a stale empty alias never shadows a real assignment", () => {
+    window.localStorage.setItem(
+      LOCAL_KEY,
+      JSON.stringify({
+        "vless-73967b74": { accountId: "vless-73967b74", nodes: [], restricted: true, protoByNode: {} },
+        [UUID]: { accountId: UUID, nodes: ["node-B"], restricted: true, protoByNode: {} },
+      }),
+    );
+    const account = { id: "vless-73967b74", accountUuid: UUID };
+    expect(mod.getScope(account).nodes).toEqual(["node-B"]);
+  });
+
+  it("saving through one alias updates the stored row and drops the stale copy", () => {
+    window.localStorage.setItem(
+      LOCAL_KEY,
+      JSON.stringify({ [UUID]: { accountId: UUID, nodes: ["node-A"], restricted: true, protoByNode: {} } }),
+    );
+    const account = { id: "vless-73967b74", accountUuid: UUID };
+    void mod.saveScope(
+      { accountId: "vless-73967b74", nodes: ["node-C"], restricted: true, protoByNode: {} },
+      account,
+    );
+    const stored = JSON.parse(window.localStorage.getItem(LOCAL_KEY) ?? "{}");
+    expect(stored[UUID].nodes).toEqual(["node-C"]);
+    expect(stored["vless-73967b74"]).toBeUndefined();
+    expect(mod.getScope(account).nodes).toEqual(["node-C"]);
+  });
+});
+
 describe("account-node-scope-store · unprovisioned nodes", () => {
   it("unscoped account is not allowed on any node", async () => {
     const mod = (vi.resetModules(), await import("./account-node-scope-store"));

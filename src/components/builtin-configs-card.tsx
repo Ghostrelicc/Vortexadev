@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { builtinSpiderPaths, nodeBuiltins, type BuiltinConfig } from "@/lib/node-builtins";
-import { FINGERPRINTS, SECURITY_LABEL, TRANSPORT_LABEL } from "@/lib/node-configs";
+import { REALITY_TCP_SPIDER_PATH, FINGERPRINTS, SECURITY_LABEL, TRANSPORT_LABEL } from "@/lib/node-configs";
 import { getOwnSlotOpts, getSlotDomain, setSlotDomain, setSlotOpts, type Proto, type Transport } from "@/lib/node-proto-roots-store";
 import { syncPolicyToNodes, type NodeRow } from "@/lib/nodes-store";
 import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
@@ -125,10 +125,10 @@ function BuiltinDialog({ row, slot, onClose }: { row: NodeRow; slot: Slot; onClo
               <Input aria-label="SNI" value={sni} onChange={(e) => setSni(e.target.value.trim())} placeholder={host || address || row.vpnDomain} />
             </div>
           )}
-          {tls && builtinSpiderPaths(slot.proto, slot.net).map(({ mode, path }) => (
+          {builtinSpiderPaths(slot.proto, slot.net).map(({ mode, path }) => (
             <div key={mode || path} className="space-y-1.5">
-              <Label htmlFor={`builtin-spider-${mode || "path"}`}>Spider path{mode ? ` · ${mode}` : ""}</Label>
-              <Input id={`builtin-spider-${mode || "path"}`} aria-label={`Spider path${mode ? ` ${mode}` : ""}`} className="font-mono bg-muted/40" value={path} readOnly />
+              <Label htmlFor={`builtin-spider-${mode || "path"}`}>{slot.net === "grpc" ? "Service name" : "Transport path"}{mode ? ` · ${mode}` : ""}</Label>
+              <Input id={`builtin-spider-${mode || "path"}`} aria-label={`Managed transport path${mode ? ` ${mode}` : ""}`} className="font-mono bg-muted/40" value={path} readOnly />
             </div>
           ))}
         </div>
@@ -217,7 +217,7 @@ function RealityDialog({ row, slot, onClose }: { row: NodeRow; slot: Slot; onClo
             <Input aria-label="REALITY server names" value={names} onChange={(e) => setNames(e.target.value)} placeholder="www.cloudflare.com" />
           </div>
           <div className="space-y-1.5"><Label>Fingerprint</Label><Select value={fingerprint} onValueChange={setFingerprint}><SelectTrigger aria-label="REALITY fingerprint"><SelectValue /></SelectTrigger><SelectContent>{FINGERPRINTS.map((f) => <SelectItem key={f} value={f}>{f}</SelectItem>)}</SelectContent></Select></div>
-          <div className="space-y-1.5"><Label htmlFor="reality-spider-path">Spider path</Label><Input id="reality-spider-path" aria-label="REALITY spider path" className="font-mono bg-muted/40" value={spiderX} readOnly placeholder={loaded ? "Not set" : "Loading…"} /></div>
+          <div className="space-y-1.5"><Label htmlFor="reality-spider-path">Spider path</Label><Input id="reality-spider-path" aria-label="REALITY spider path" className="font-mono bg-muted/40" value={net === "reality-tcp" ? REALITY_TCP_SPIDER_PATH : spiderX} readOnly placeholder={loaded ? "Not set" : "Loading…"} /></div>
           <div className="space-y-1.5"><Label>PROXY protocol version</Label><Select value={String(xver)} onValueChange={(v) => setXver(Number(v))}><SelectTrigger aria-label="PROXY protocol version"><SelectValue /></SelectTrigger><SelectContent>{[0, 1, 2].map((v) => <SelectItem key={v} value={String(v)}>{v === 0 ? "Off" : `Version ${v}`}</SelectItem>)}</SelectContent></Select></div>
           <div className="space-y-1.5"><Label>Maximum time difference (ms)</Label><Input aria-label="Maximum time difference" type="number" min={0} value={maxTimeDiff} onChange={(e) => setMaxTimeDiff(Number(e.target.value))} /></div>
           <p className="text-xs text-muted-foreground sm:col-span-2">Keys and short IDs are not changed here. The dest must support TLS 1.3. For a per-node REALITY setup, add a custom REALITY config on that node.</p>

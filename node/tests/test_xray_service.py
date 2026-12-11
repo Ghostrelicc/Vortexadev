@@ -111,3 +111,16 @@ def test_xray_override_has_systemd_log_directory_fallback():
     assert "LogsDirectory=xray" in xray._XRAY_OVERRIDE_BODY
     assert "LogsDirectoryMode=0755" in xray._XRAY_OVERRIDE_BODY
     assert "chmod 0600 /var/log/xray/access.log" in xray._XRAY_OVERRIDE_BODY
+
+def test_config_confirmation_survives_agent_restart(monkeypatch, tmp_path):
+    monkeypatch.setattr(xray, "CONFIG_STATUS_PATH", tmp_path / "custom-status.json")
+    rows = [{"id": "profile", "rev": 44, "error": ""}]
+    monkeypatch.setattr(xray, "_pending_status", rows)
+    monkeypatch.setattr(xray, "last_config_status", [])
+    monkeypatch.setattr(xray, "last_config_warnings", [])
+    xray._finalize_status(True)
+    assert xray._load_config_status() == [{**rows[0], "ok": True}]
+
+    xray._filter_custom_ports({})
+    xray._finalize_status(True)
+    assert xray._load_config_status() == []

@@ -1,5 +1,6 @@
 import { kvGet } from "@/lib/panel-store.server";
 import { normalizeConfig, type NodeConfig } from "@/lib/node-configs";
+import { scopeAccountKeys, type ScopeAccountRef } from "@/lib/account-scope-match";
 
 function parse(v: unknown): Record<string, unknown> {
   if (typeof v === "string") {
@@ -22,18 +23,22 @@ export function nodeCustomConfigs(node: { id: string; uuid?: string }): NodeConf
     .filter((x): x is NodeConfig => !!x);
 }
 
-export function accountConfigIdsFor(accountId: string): string[] {
+export function accountConfigIdsFor(account: string | ScopeAccountRef): string[] {
   const all = parse(kvGet("panel:kv:accountConfigs.v1"));
-  const want = String(accountId).trim().toLowerCase();
-  for (const [k, v] of Object.entries(all)) {
-    if (k.trim().toLowerCase() === want && Array.isArray(v)) return v.map(String);
+  for (const wanted of scopeAccountKeys(account)) {
+    for (const [k, v] of Object.entries(all)) {
+      if (k.trim().toLowerCase() === wanted && Array.isArray(v)) return v.map(String);
+    }
   }
   return [];
 }
 
 /** Match actual node inbound eligibility, not just a dangling config ID. */
-export function assignedConfigsOnNode(account: { id: string; protocol: string }, node: { id: string; uuid?: string }): string[] {
-  const picked = new Set(accountConfigIdsFor(account.id));
+export function assignedConfigsOnNode(
+  account: { id: string; protocol: string } & ScopeAccountRef,
+  node: { id: string; uuid?: string },
+): string[] {
+  const picked = new Set(accountConfigIdsFor(account));
   return nodeCustomConfigs(node)
     .filter((c) => c.enabled && c.protocol === account.protocol && picked.has(c.id))
     .map((c) => c.id);

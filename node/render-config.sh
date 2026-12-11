@@ -87,7 +87,11 @@ _port_taken() {
 }
 _claim_front() {   # $1 = wanted port → echoes the port Xray may bind, or 0
   [ -n "${1:-}" ] || { echo 0; return; }
-  if _port_taken "$1"; then echo 0; else echo "$1"; fi
+  if _port_taken "$1" || [ "$1" = "$AGENT_PORT" ] || [ "$1" = "${GRPC_PORT:-0}" ]; then
+    echo 0
+  else
+    echo "$1"
+  fi
 }
 _claim_fronts() {
   local out="" p claimed
@@ -105,6 +109,26 @@ XRAY_FRONT_TLS_PORTS="$(_claim_fronts "${XRAY_FRONT_TLS_PORTS:-443 2053 2083 209
 XRAY_FRONT_PLAIN_PORTS="$(_claim_fronts "$(printf '%s' "${XRAY_FRONT_PLAIN_PORTS:-8080 8880 2052 2082 2095}" | tr ' ,' '\n\n' | grep -vx '80' | xargs || true)")"
 XRAY_VMESS_TCP_TLS_PORT="$(_claim_front "${XRAY_VMESS_TCP_TLS_PORT:-2087}")"
 XRAY_VMESS_TCP_PLAIN_PORT="$(_claim_front "${XRAY_VMESS_TCP_PLAIN_PORT:-2086}")"
+
+_claim_direct_tls() {
+  local port owner
+  for port in "$@"; do
+    [ "$(_claim_front "$port")" != "0" ] || continue
+    owner="$(ss -ltnpH "sport = :$port" 2>/dev/null || true)"
+    if [ -z "$owner" ] || [[ "$owner" == *'("xray",'* ]]; then
+      printf '%s' "$port"
+      return
+    fi
+  done
+  printf '0'
+}
+if [ -z "$XRAY_FRONT_TLS_PORTS" ]; then
+  direct_tls="$(_claim_direct_tls 2443 2445)"
+  if [ "$direct_tls" != "0" ]; then XRAY_FRONT_TLS_PORTS="$direct_tls"; fi
+fi
+if [ "$XRAY_VMESS_TCP_TLS_PORT" = "0" ]; then
+  XRAY_VMESS_TCP_TLS_PORT="$(_claim_direct_tls 2444 2446)"
+fi
 
 _drop_ports() {   # $1 = list, $2… = ports to remove
   local list="$1"; shift

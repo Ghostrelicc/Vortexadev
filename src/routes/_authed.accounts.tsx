@@ -132,6 +132,7 @@ import { listNodes, flagFor, cityLabel, NODES_CHANGED } from "@/lib/nodes-store"
 import { getSvc } from "@/lib/node-services-store";
 import { onScopesChanged, saveScope } from "@/lib/account-node-scope-store";
 import { MultiNodePicker } from "@/components/accounts/multi-node-picker";
+import { matchesConfigTransport } from "@/lib/node-configs";
 import { NodeConfigPicker } from "@/components/accounts/node-config-picker";
 import { BulkCreateDialog } from "@/components/accounts/bulk-create-dialog";
 import { WgClientOptionsFields } from "@/components/accounts/wg-client-options";
@@ -2267,7 +2268,7 @@ function CreateDialog({
         for (const a of accs ?? []) {
           if (!a?.id) continue;
           scopesPersisted.push(
-            saveScope({ accountId: a.id, nodes: scopeIds.slice(), restricted: true, protoByNode }),
+            saveScope({ accountId: a.id, nodes: scopeIds.slice(), restricted: true, protoByNode }, a),
           );
         }
         // NOTE: assigning a user to a node no longer flips the node to
@@ -2287,7 +2288,7 @@ function CreateDialog({
           for (const nid of scopeIds) protoByNode[nid] = [planeOfKind(kind)];
           persisted = await Promise.all(
             (accs ?? []).filter((a) => a?.id).map((a) =>
-              saveScope({ accountId: a.id, nodes: scopeIds.slice(), restricted: true, protoByNode }),
+              saveScope({ accountId: a.id, nodes: scopeIds.slice(), restricted: true, protoByNode }, a),
             ),
           );
         }
@@ -2303,10 +2304,11 @@ function CreateDialog({
           const okAll = await Promise.all(
             (accs ?? []).filter((a) => a?.id).map((a) =>
               setAccountConfigIds(
-                a.id,
+                a,
                 xrayConfigIds.filter((id) => {
                   const c = findNodeConfig(id);
-                  return !!c && c.protocol === a.protocol && xrayNodeIds.includes(c.nodeId);
+                  return !!c && c.enabled && c.protocol === a.protocol && xrayNodeIds.includes(c.nodeId) &&
+                    matchesConfigTransport(c, protoTransports[c.protocol]);
                 }),
               ),
             ),
@@ -2878,6 +2880,7 @@ function CreateDialog({
                   <NodeConfigPicker
                     nodeIds={xrayNodeIds}
                     protocols={xrayProtos}
+                    transports={protoTransports}
                     value={xrayConfigIds}
                     onChange={setXrayConfigIds}
                   />
@@ -3101,7 +3104,7 @@ function TrialDialog({
           nodes: scopeIds,
           restricted: true,
           protoByNode,
-        });
+        }, acc);
         if (!ok) {
           qc.invalidateQueries({ queryKey: ["accounts"] });
           toast.warning("Trial created, but its node assignment could not be saved yet", {

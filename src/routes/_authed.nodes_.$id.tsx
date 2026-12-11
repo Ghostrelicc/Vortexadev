@@ -630,10 +630,10 @@ function NodeDetailPage() {
       // accounts. De-dupe per plane, exactly like the nodes list and pusher.
       const key = `${svc}:${a.username}`;
       if (seenUsers.has(key)) continue;
-      if (!scopeAllowsNode(a.id, row.id, row)) continue;
+      if (!scopeAllowsNode(a, row.id, row)) continue;
       // Same rule as the server pusher — not the browser-local "installed
       // services" map, which is empty on a newly added node.
-      if (!nodeAcceptsProtocol(row, svc, accountExplicitlyPicksNode(a.id, row))) continue;
+      if (!nodeAcceptsProtocol(row, svc, accountExplicitlyPicksNode(a, row))) continue;
       seenUsers.add(key);
       users += 1;
     }

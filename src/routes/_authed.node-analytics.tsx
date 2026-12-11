@@ -153,7 +153,7 @@ function buildNodeResolver(accounts: Account[], nodes: NodeRow[]) {
   return (key: string): string | null => {
     const matches = accounts.filter((a) => [a.id, a.telegramId, a.username, a.accountUuid, a.uuid].some((value) => value && String(value) === String(key)));
     if (!matches.length) return null;
-    const scopes = matches.map((a) => earningsAssignment(getScope(a.id), nodes));
+    const scopes = matches.map((a) => earningsAssignment(getScope(a), nodes));
     if (scopes.some((scope) => scope.kind !== "node")) return null;
     const ids = new Set(scopes.flatMap((scope) => scope.nodeIds));
     return ids.size === 1 ? [...ids][0] : null;
@@ -165,7 +165,7 @@ function SharedCustomersTab({ accounts, invoices, nodes }: { accounts: Account[]
   const rows = useMemo(() => {
     const grouped = new Map<string, { username: string; nodeIds: Set<string>; accountIds: Set<string>; cents: number }>();
     for (const account of accounts) {
-      const scope = earningsAssignment(getScope(account.id), nodes);
+      const scope = earningsAssignment(getScope(account), nodes);
       const key = account.telegramId || account.accountUuid || account.username || account.id;
       const row = grouped.get(key) ?? { username: account.username, nodeIds: new Set<string>(), accountIds: new Set<string>(), cents: 0 };
       row.accountIds.add(account.id);

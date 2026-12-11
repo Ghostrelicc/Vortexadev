@@ -16,21 +16,15 @@ import { createFileRoute } from "@tanstack/react-router";
 import { overlayAuthoritativeUsage, requireBotToken } from "@/lib/bot-api.server";
 import { upstreamRaw } from "@/lib/panel-upstream.server";
 
-/** Upstream path prefixes the bot is allowed to reach through the panel. */
-const ALLOWED = [
-  "/accounts",
-  "/bot",
-  "/plans",
-  "/settings",
-  "/system",
-  "/wallet",
-  "/payments",
-  "/referrals",
-  "/support",
-];
+const ROUTES: Record<string, RegExp> = {
+  GET: /^(?:\/accounts\/[\w-]+\/(?:detail|traffic|subscription\/hits)|\/bot(?:\/(?:catalog|support-mode|accounts\/\d+|admin\/(?:stats|accounts|live|users\/\d+\/activity)|user\/\d+\/block-status|users\/\d+\/prefs|wallet\/\d+))?|\/plans|\/settings|\/system\/(?:status|totals|traffic)|\/users|\/payments|\/logs|\/support\/mute\/\d+)$/,
+  POST: /^(?:\/accounts|\/bot\/(?:chat-event|trial|user\/(?:start|currency)|ip-appeal\/[\w-]+|order(?:\/(?:screenshot|pay-(?:points|money|mixed|prepaid)))?|wallet\/(?:prepaid-request|topup-proof|topup-request|(?:prepaid|topup)\/\d+\/decide)|admin\/(?:verify|broadcast|backup\/(?:now|restore-from-path)|accounts\/[\w-]+\/(?:extend|lock|unlock|reset-traffic|torrent|unlock-sites)))|\/gift-codes\/redeem|\/payments\/[\w-]+\/(?:approve|reject)|\/support\/(?:append|mute|register)|\/system\/(?:repair|restart\/(?:xray|nginx|ssh|stunnel|zivpn))|\/users\/\d+\/reset-trial)$/,
+  PATCH: /^(?:\/accounts\/[\w-]+|\/users\/\d+\/points)$/,
+  DELETE: /^\/bot\/admin\/accounts\/[\w-]+$/,
+};
 
-function allowed(path: string): boolean {
-  return ALLOWED.some((p) => path === p || path.startsWith(`${p}/`) || path.startsWith(`${p}?`));
+export function isBotRoute(method: string, path: string): boolean {
+  return ROUTES[method]?.test(path) ?? false;
 }
 
 async function proxy(request: Request, splat: string): Promise<Response> {
@@ -39,9 +33,9 @@ async function proxy(request: Request, splat: string): Promise<Response> {
 
   const token = process.env["BOT_INTERNAL_TOKEN"] || "";
   const url = new URL(request.url);
-  const path = `/${String(splat ?? "").replace(/^\/+/, "")}`;
-  if (!allowed(path)) {
-    return Response.json({ ok: false, error: `path not exposed to the bot: ${path}` }, { status: 403 });
+  const path = `/${splat}`;
+  if (!isBotRoute(request.method, path)) {
+    return Response.json({ ok: false, error: "This operation is unavailable in the bot." }, { status: 403 });
   }
 
   const body = request.method === "GET" || request.method === "HEAD" ? "" : await request.text();
@@ -52,9 +46,9 @@ async function proxy(request: Request, splat: string): Promise<Response> {
       body,
       headers: { "x-internal-token": token },
     });
-  } catch (err) {
+  } catch {
     return Response.json(
-      { ok: false, error: `panel could not reach its data store: ${(err as Error).message}` },
+      { ok: false, error: "The panel is temporarily unavailable." },
       { status: 502 },
     );
   }
@@ -64,8 +58,7 @@ async function proxy(request: Request, splat: string): Promise<Response> {
   try {
     parsed = JSON.parse(res.body);
   } catch {
-    // Not JSON (an HTML error page, say) — relay it untouched.
-    return new Response(res.body, { status: res.status, headers: { "cache-control": "no-store" } });
+    return Response.json({ ok: false, error: "The panel returned an invalid response." }, { status: 502 });
   }
   return Response.json(overlayAuthoritativeUsage(parsed), {
     status: res.status,
@@ -79,7 +72,6 @@ export const Route = createFileRoute("/api/public/bot/api/$")({
       GET: async ({ request, params }) => proxy(request, params._splat ?? ""),
       POST: async ({ request, params }) => proxy(request, params._splat ?? ""),
       PATCH: async ({ request, params }) => proxy(request, params._splat ?? ""),
-      PUT: async ({ request, params }) => proxy(request, params._splat ?? ""),
       DELETE: async ({ request, params }) => proxy(request, params._splat ?? ""),
     },
   },

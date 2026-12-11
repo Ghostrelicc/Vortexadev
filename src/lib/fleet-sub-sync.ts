@@ -20,6 +20,8 @@ import {
   unconfirmedScopeIds,
 } from "@/lib/account-node-scope-store";
 
+import { findScopeEntry, scopeAccountKeys } from "@/lib/account-scope-match";
+
 const IS_PREVIEW =
   typeof window !== "undefined" &&
   /lovable\.(app|dev)$|lovableproject\.com$|localhost|127\.0\.0\.1/.test(window.location.hostname);
@@ -102,23 +104,21 @@ export function fleetSubNodes(): FleetSubNode[] {
 }
 
 
-type FleetAccount = string | { id: string; protocol?: string; accountUuid?: string };
+type FleetAccount = string | { id: string; protocol?: string; accountUuid?: string; uuid?: string };
 
 export function fleetScopes(
   accounts: readonly FleetAccount[],
 ): Record<string, string[]> {
   const scopes: Record<string, string[]> = {};
-  const knownScopes = new Map(Object.entries(allScopes()).map(([key, scope]) => [key.trim().toLowerCase(), scope]));
+  const knownScopes = allScopes();
   const pending = unconfirmedScopeIds();
   const nodesByRef = new Map(listNodes().flatMap((node) =>
     [node.id, node.uuid].filter(Boolean).map((ref) => [ref.toLowerCase(), node] as const),
   ));
   for (const entry of accounts) {
     const id = typeof entry === "string" ? entry : String(entry.id);
-    const key = id.trim().toLowerCase();
-    const alias = typeof entry === "string" ? "" : entry.accountUuid?.trim().toLowerCase();
-    const scope = knownScopes.get(key) ?? (alias ? knownScopes.get(alias) : undefined);
-    if (!scope || pending.has(key) || (alias && pending.has(alias))) continue;
+    const scope = findScopeEntry(knownScopes, entry)?.scope;
+    if (!scope || scopeAccountKeys(entry).some((ref) => pending.has(ref))) continue;
     const proto = typeof entry === "string" ? undefined : entry.protocol;
     const group = proto === undefined ? undefined
       : proto === "ssh" ? "ssh" : proto === "zivpn" ? "zivpn" : "xray";

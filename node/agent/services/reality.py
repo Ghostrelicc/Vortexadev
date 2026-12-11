@@ -125,15 +125,21 @@ def ensure_env(server_name: str, path: pathlib.Path = REALITY_ENV, xray: str | N
 def public_params(env: dict | None = None) -> dict:
     """Public REALITY parameters for the heartbeat. Never includes private keys."""
     try:
-        from .xray_config import reality_settings
+        from .xray_config import cert_paths, front_ports, reality_front_port, reality_settings
         hops = reality_settings(env)
+        ports = front_ports(env)
+        has_cert = env is not None or bool(cert_paths()[0])
+        port = reality_front_port(ports) if has_cert else 0
     except Exception:
-        hops = None
-    if not hops:
         return {}
+    hops = hops or {}
     out = {}
+    if env is None:
+        out["tcpTlsPorts"] = ports["tls"] if has_cert else []
+        out["vmessTcpTlsPort"] = ports["vmessTls"] if has_cert else 0
     for name, hop in hops.items():
         out[name] = {
+            **({"port": port} if port else {}),
             "publicKey": hop["publicKey"],
             "shortId": hop["shortIds"][0],
             "serverName": hop["serverNames"][0],

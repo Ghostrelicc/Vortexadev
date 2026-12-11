@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildConfigLink, effectiveSni, validateConfig, type NodeConfig } from "@/lib/node-configs";
+import { buildConfigLink, effectiveSni, generatedConfigPath, matchesConfigTransport, validateConfig, type NodeConfig } from "@/lib/node-configs";
 
 const base: NodeConfig = {
   id: "a1",
@@ -20,12 +20,30 @@ const base: NodeConfig = {
 };
 
 describe("node configs", () => {
+  it("generates opaque transport paths and pathless TCP", () => {
+    expect(generatedConfigPath("tcp")).toBe("");
+    expect(generatedConfigPath("grpc")).toMatch(/^c[0-9a-f]{18}$/);
+    const ws = generatedConfigPath("ws");
+    expect(ws).toMatch(/^\/c[0-9a-f]{18}$/);
+    expect(generatedConfigPath("ws")).not.toBe(ws);
+  });
+
+  it("matches custom profiles to the chosen account transport and REALITY mode", () => {
+    expect(matchesConfigTransport(base, ["vless-tcp"])).toBe(false);
+    expect(matchesConfigTransport(base, ["vless-ws"])).toBe(true);
+    expect(matchesConfigTransport(base, " VLESS-WS,vless-tcp")).toBe(true);
+    const reality = { ...base, transport: "tcp" as const, security: "reality" as const };
+    expect(matchesConfigTransport(reality, ["tcp"])).toBe(false);
+    expect(matchesConfigTransport(reality, ["reality-tcp"])).toBe(true);
+  });
   it("keeps a custom REALITY SNI only when accepted by the server", () => {
     const config = { ...base, transport: "tcp" as const, security: "reality" as const, path: "", realityDest: "www.cloudflare.com:443", realityServerNames: ["www.cloudflare.com"], realityShortIds: ["0011223344556677"], sni: "www.cloudflare.com" };
     expect(validateConfig(config, [])).toEqual({});
     expect(validateConfig({ ...config, sni: "wrong.example.com" }, []).sni).toBe("Client SNI must match one of the REALITY server names");
     const link = new URL(buildConfigLink(config, { protocol: "vless", username: "alice", uuid: "u1" }, "vpn.example.com", "REALITY", "public-key"));
     expect(link.searchParams.get("sni")).toBe("www.cloudflare.com");
+    expect(link.searchParams.get("spx")).toBe("/spider");
+    expect(link.searchParams.has("path")).toBe(false);
   });
   it("rejects a duplicate name on the same node, case-insensitively", () => {
     expect(validateConfig({ ...base, id: "b2", name: "vless ws tls cloudflare", port: 31002 }, [base]).name).toBeTruthy();

@@ -48,8 +48,10 @@ async function patchScopes(patch: Record<string, unknown>, remove: string[] = []
   return result;
 }
 
-export async function saveNodeOutbound(accountId: string, nodeId: string, outboundId: string) {
-  const result = await patchScopes({ [accountId]: { byNode: { [nodeId]: outboundId } } });
+export async function saveNodeOutbound(accountId: string, nodeId: string, outboundId: string, nodeUuid?: string) {
+  const byNode: Record<string, string | null> = { [nodeId]: outboundId };
+  if (nodeUuid && nodeUuid !== nodeId) byNode[nodeUuid] = null;
+  const result = await patchScopes({ [accountId]: { byNode } });
   if (!result) throw new Error("Could not save the outbound assignment. Try again.");
   return result;
 }

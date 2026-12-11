@@ -64,8 +64,8 @@ export function NodeSecurityCard({ row }: { row: NodeRow }) {
   const accountsQ = useQuery({ queryKey: ["accounts"], queryFn: () => api.accounts.list() });
   const affected = useMemo(
     () =>
-      (accountsQ.data ?? []).filter((a: { id: string }) =>
-        scopeAllowsNode(a.id, row.id, { uuid: row.uuid, provisioned: true }),
+      (accountsQ.data ?? []).filter((a) =>
+        scopeAllowsNode(a, row.id, { uuid: row.uuid, provisioned: true }),
       ) as { id: string; username?: string; name?: string }[],
     [accountsQ.data, row.id, row.uuid],
   );

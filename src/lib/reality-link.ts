@@ -5,17 +5,28 @@
 // link. REALITY xHTTP is always `mode=stream-one`. A node that has not
 // reported its public keys gets NO REALITY link.
 
+import { REALITY_TCP_SPIDER_PATH } from "@/lib/node-configs";
 import { XHTTP_MODE_PATHS } from "@/lib/client-paths";
 import { isRealityKey, isFullRealityShortId } from "@/lib/reality-validation";
 
 export type RealityHop = {
   publicKey: string;
+  port?: number;
   shortId: string;
   serverName: string;
   fingerprint?: string;
   spiderX?: string;
 };
-export type NodeReality = { tcp?: RealityHop; xhttp?: RealityHop };
+export type NodeReality = {
+  tcp?: RealityHop;
+  xhttp?: RealityHop;
+  tcpTlsPorts?: number[];
+  vmessTcpTlsPort?: number;
+};
+
+function validPort(port: unknown): port is number {
+  return typeof port === "number" && Number.isInteger(port) && port > 0 && port <= 65535;
+}
 
 
 export function cleanHop(h: unknown): RealityHop | undefined {
@@ -27,7 +38,7 @@ export function cleanHop(h: unknown): RealityHop | undefined {
   if (!isRealityKey(publicKey) || !isFullRealityShortId(shortId) || !/^[a-z0-9.-]+$/.test(serverName))
     return undefined;
   const spx = String(o.spiderX ?? "").trim();
-  return { publicKey, shortId, serverName, fingerprint: String(o.fingerprint ?? "chrome") || "chrome", ...(spx.startsWith("/") ? { spiderX: spx } : {}) };
+  return { publicKey, shortId, serverName, ...(validPort(o.port) ? { port: o.port } : {}), fingerprint: String(o.fingerprint ?? "chrome") || "chrome", ...(spx.startsWith("/") ? { spiderX: spx } : {}) };
 }
 
 let cache: Record<string, NodeReality> = {};
@@ -39,7 +50,13 @@ export function setRealityParams(map: unknown): void {
       const r = v as Record<string, unknown> | undefined;
       const tcp = cleanHop(r?.tcp);
       const xhttp = cleanHop(r?.xhttp);
-      if (tcp || xhttp) next[id] = { ...(tcp ? { tcp } : {}), ...(xhttp ? { xhttp } : {}) };
+      const tcpTlsPorts = Array.isArray(r?.tcpTlsPorts) ? r.tcpTlsPorts.filter(validPort).slice(0, 16) : undefined;
+      if (tcp || xhttp || tcpTlsPorts) next[id] = {
+        tcp,
+        xhttp,
+        tcpTlsPorts,
+        vmessTcpTlsPort: validPort(r?.vmessTcpTlsPort) ? r.vmessTcpTlsPort : undefined,
+      };
     }
   }
   cache = next;
@@ -51,13 +68,15 @@ export function setFleetReality(_pub: unknown): void {}
 export function realityForNode(ids: Array<string | undefined>, _nodeHost?: string): NodeReality | undefined {
   let tcp: RealityHop | undefined;
   let xhttp: RealityHop | undefined;
+  let front: NodeReality | undefined;
   for (const id of ids) {
     if (!id) continue;
     tcp ??= cache[id]?.tcp;
     xhttp ??= cache[id]?.xhttp;
-    if (tcp && xhttp) break;
+    if (!front && cache[id]?.tcpTlsPorts) front = cache[id];
+    if (tcp && xhttp && front) break;
   }
-  return tcp || xhttp ? { tcp, xhttp } : undefined;
+  return tcp || xhttp || front ? { ...front, tcp, xhttp } : undefined;
 }
 
 export function realityLink(args: {
@@ -72,15 +91,16 @@ export function realityLink(args: {
   // Built by hand (not URLSearchParams) so the order and encoding are identical
   // to the Python generator.
   const e = encodeURIComponent;
+  const spiderPath = net === "reality-tcp" ? REALITY_TCP_SPIDER_PATH : hop.spiderX;
   let q =
     `encryption=none&type=${net === "reality-xhttp" ? "xhttp" : "tcp"}` +
     `&security=reality&sni=${e(hop.serverName)}&fp=${e(hop.fingerprint || "chrome")}` +
     `&pbk=${e(hop.publicKey)}&sid=${e(hop.shortId)}` +
-    (hop.spiderX ? `&spx=${e(hop.spiderX)}` : "");
+    (spiderPath ? `&spx=${e(spiderPath)}` : "");
   if (net === "reality-tcp") {
     q += `&flow=${e(flow === "xtls-rprx-vision-udp443" ? flow : "xtls-rprx-vision")}&headerType=none`;
   } else {
     q += `&path=${e(XHTTP_MODE_PATHS["stream-one"].vless)}&mode=stream-one&host=${e(hop.serverName)}`;
   }
-  return `vless://${uuid}@${host}:443?${q}#${e(remark)}`;
+  return `vless://${uuid}@${host}:${hop.port ?? 443}?${q}#${e(remark)}`;
 }

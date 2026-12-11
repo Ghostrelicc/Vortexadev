@@ -74,6 +74,7 @@ async function build(protocol: string): Promise<P[]> {
 }
 
 beforeEach(async () => {
+  node.protocols = ["xray"];
   profiles = await build("vless");
 });
 
@@ -153,5 +154,23 @@ describe("SSH connection profiles", () => {
       expect.objectContaining({ host: "vpn.example.com", port: 8443, network: "ws", security: "tls", link: "ssh-ws://newbarnd-u1:s3cret-pass@vpn.example.com:8443/?security=tls" }),
       expect.objectContaining({ host: "vpn.example.com", port: 8080, network: "ws", security: "none", link: "ssh-ws://newbarnd-u1:s3cret-pass@vpn.example.com:8080/?security=none" }),
     ]));
+  });
+});
+
+
+describe("reported raw TLS ports", () => {
+  it("uses the reported TCP listener for each protocol", async () => {
+    const { setRealityParams } = await import("@/lib/reality-link");
+    try {
+      setRealityParams({ n1: { tcpTlsPorts: [2443], vmessTcpTlsPort: 2444 } });
+      for (const protocol of PROTOCOLS) {
+        const tcp = (await build(protocol)).filter((profile) => profile.network === "tcp");
+        expect(tcp.map((profile) => profile.port)).toEqual([protocol === "vmess" ? 2444 : 2443]);
+      }
+      setRealityParams({ n1: { tcpTlsPorts: [], vmessTcpTlsPort: 0 } });
+      expect((await build("vless")).some((profile) => profile.network === "tcp")).toBe(false);
+    } finally {
+      setRealityParams({});
+    }
   });
 });

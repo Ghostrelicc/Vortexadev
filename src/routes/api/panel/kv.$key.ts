@@ -87,6 +87,22 @@ export const Route = createFileRoute('/api/panel/kv/$key')({
         } catch {
           return Response.json({ ok: false, error: 'invalid_json' }, { status: 400 });
         }
+        if (params.key === 'nodeConfigs.v1' || params.key === 'accountConfigs.v1') {
+          const incoming = body?.patch ?? body?.value;
+          if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming) ||
+              Object.values(incoming).some((entry) => !Array.isArray(entry))) {
+            return Response.json({ ok: false, error: 'invalid_config_patch' }, { status: 400 });
+          }
+          const removals = body.patch && Array.isArray(body.remove) ? body.remove.filter((key) => typeof key === 'string') : [];
+          const value = await kvMergeEntries(
+            `panel:kv:${params.key}`,
+            incoming as Record<string, unknown>,
+            removals,
+            (previous, next) => body.patch ? next : previous ?? next,
+          );
+          cache.bodies.delete(params.key);
+          return Response.json({ ok: true, value });
+        }
         if (params.key === 'accountOutbounds.v1' && body?.patch && typeof body.patch === 'object') {
           const remove = Array.isArray(body.remove) ? body.remove.map(String) : [];
           const merged = await kvMergeEntries(`panel:kv:${params.key}`, body.patch, remove, (previous, next) => {

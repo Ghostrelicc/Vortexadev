@@ -508,7 +508,7 @@ export async function buildNodeUserSet(
   } catch {
     policy = readNodeUserSet(node.id)?.users.policy ?? null;
   }
-  if (customConfigs.length) {
+  if (customConfigs.length || (policy && typeof policy === "object" && "customConfigs" in policy)) {
     policy = {
       ...((policy && typeof policy === "object" ? policy : {}) as Record<string, unknown>),
       customConfigs: customConfigs.filter((c) => c.enabled),
@@ -866,7 +866,8 @@ async function pushUsersToNodeInner(
   // empty. Save the empty revision for the heartbeat path and report the node
   // ready. A later explicit account assignment performs the first real apply.
   const empty = !counts.xray && !counts.ssh && !counts.zivpn && !counts.wireguard && !counts.mtproto;
-  if (empty && previousCount === 0 && !opts.allowEmpty) {
+  if (empty && previousCount === 0 && !opts.allowEmpty &&
+      !(set.policy && typeof set.policy === "object" && "customConfigs" in set.policy)) {
     return {
       nodeId: node.id,
       ok: true,

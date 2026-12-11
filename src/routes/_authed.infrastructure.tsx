@@ -37,7 +37,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import {
-  listNodes,
+  displayVersion,
+  useNodes,
   flagFor,
   liveStatus,
   isNodeUp,
@@ -60,6 +61,8 @@ import { EmptyState } from "@/components/patterns/empty-state";
 import { PageBody, PageHeader, GRID_3 } from "@/components/patterns/page";
 import { StatCard } from "@/components/patterns/stat-card";
 import { cn } from "@/lib/utils";
+import { subscribeFeed } from "@/lib/node-feed";
+import type { Entry } from "@/lib/heartbeat/types";
 
 export const Route = createFileRoute("/_authed/infrastructure")({
   head: () => ({
@@ -92,7 +95,9 @@ function fleetStatus(online: number, total: number): ChipStatus {
 }
 
 function InfraPage() {
-  const [rows, setRows] = useState<NodeRow[]>([]);
+  const rows = useNodes();
+  const [beats, setBeats] = useState<Record<string, Partial<Entry> & { reportedFingerprint?: string }>>({});
+  useEffect(() => subscribeFeed((snapshot) => setBeats(snapshot.beats)), []);
   const [upgrading, setUpgrading] = useState(false);
   const [regionRows, setRegionRows] = useState<Region[]>([]);
   const [providers, setProviders] = useState<InfraProvider[]>([]);
@@ -101,7 +106,6 @@ function InfraPage() {
   const [editing, setEditing] = useState<Region | null>(null);
 
   const refresh = () => {
-    setRows(listNodes());
     setRegionRows(listRegions());
     setProviders(listProviders());
   };
@@ -134,13 +138,13 @@ function InfraPage() {
     return Array.from(map.entries()).sort((a, b) => b[1].length - a[1].length);
   }, [rows]);
 
-  const versions = useMemo(() => {
-    const map = new Map<string, number>();
-    rows.forEach((r) =>
-      map.set(r.version || "unknown", (map.get(r.version || "unknown") ?? 0) + 1),
-    );
-    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
-  }, [rows]);
+  const versionRows = rows.map((row) => {
+    const observed = String(beats[row.id]?.version ?? "").trim().replace(/^v/i, "");
+    const stored = displayVersion(row);
+    const version = [observed, stored].find((value) => /^\d+\.\d+/.test(value));
+    return { row, version };
+  });
+  const knownVersions = new Set(versionRows.flatMap(({ version }) => version ? [version] : []));
 
   const totals = useMemo(() => {
     const online = rows.filter((r) => isNodeUp(liveStatus(r))).length;
@@ -417,81 +421,53 @@ function InfraPage() {
       </Card>
 
       <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-5">
-        <Card className="p-0 overflow-hidden lg:col-span-2">
+        <Card className="overflow-hidden p-0 lg:col-span-2">
           <CardHeaderRow
             icon={Package}
             title="Agent versions"
-            meta={
-              <span className="text-[10px] font-medium text-muted-foreground">
-                {versions.length} distinct
-              </span>
-            }
+            meta={<Badge variant="outline">{knownVersions.size} installed {knownVersions.size === 1 ? "version" : "versions"}</Badge>}
           />
-          <div className="space-y-2 p-4">
-            {versions.map(([v, n], i) => {
-              const rail =
-                v === "unknown" ? "rail-warning" : i === 0 ? "rail-primary" : "rail-offline";
+          <div className="divide-y divide-border/60 px-4">
+            {versionRows.map(({ row, version }) => (
+              <div key={row.id} className="flex items-center justify-between gap-3 py-3">
+                <Link to="/nodes/$id" params={{ id: row.uuid || row.id }} className="min-w-0 truncate text-sm font-medium hover:underline">
+                  {flagFor(row.country)} {row.tag || row.id}
+                </Link>
+                <Badge variant={version ? "secondary" : "outline"} className="shrink-0 font-mono">
+                  {version || "Awaiting report"}
+                </Badge>
+              </div>
+            ))}
+            {!versionRows.length && <EmptyState inset icon={Package} title="No nodes registered" />}
+          </div>
+        </Card>
+        <Card className="overflow-hidden p-0 lg:col-span-3">
+          <CardHeaderRow icon={ShieldCheck} title="Node TLS identity" />
+          <div className="divide-y divide-border/60 px-4">
+            {rows.map((row) => {
+              const beat = beats[row.id];
+              const normalize = (fingerprint?: string) => fingerprint?.toLowerCase().replaceAll(":", "").trim() || "";
+              const pinned = normalize(beat?.fingerprint || row.mTlsFingerprint);
+              const reported = normalize(beat?.reportedFingerprint);
+              const local = row.isMaster || row.id === "local-01";
+              const mismatch = !local && !!(pinned && reported && pinned !== reported);
+              const stopped = ["disabled", "offline"].includes(liveStatus(row));
+              const label = local ? "Local node"
+                : mismatch ? "Pin mismatch"
+                  : pinned ? "Pinned"
+                    : stopped ? "Offline · unpinned"
+                      : "Awaiting enrollment";
+              const status: ChipStatus = local ? "active" : mismatch ? "pending" : pinned ? "active" : stopped ? "offline" : "pending";
               return (
-                <div
-                  key={v}
-                  className={cn(
-                    "rail flex items-center justify-between rounded-lg border border-border/50 bg-muted/15 px-3 py-2.5 text-sm",
-                    rail,
-                  )}
-                >
-                  <span className="mono text-xs font-semibold text-foreground/90">{v}</span>
-                  <div className="flex items-center gap-2">
-                    {i === 0 && v !== "unknown" && (
-                      <span className="stat-label text-primary/80">most deployed</span>
-                    )}
-                    <Badge variant={v === "unknown" ? "warning" : "secondary"} size="sm">
-                      {n} node{n === 1 ? "" : "s"}
-                    </Badge>
-                  </div>
+                <div key={row.id} className="flex items-center justify-between gap-3 py-3">
+                  <Link to="/nodes/$id" params={{ id: row.uuid || row.id }} className="min-w-0 truncate text-sm font-medium hover:underline">
+                    {flagFor(row.country)} {row.tag || row.id}
+                  </Link>
+                  <StatusChip status={status} label={label} pulse={false} />
                 </div>
               );
             })}
-            {versions.length === 0 && (
-              <EmptyState inset icon={Package} title="No version telemetry yet" />
-            )}
-          </div>
-        </Card>
-        <Card className="p-0 overflow-hidden lg:col-span-3">
-          <CardHeaderRow
-            icon={ShieldCheck}
-            title="Cert & TLS posture"
-            subtitle={
-              <span className="text-[11px] text-muted-foreground">
-                Master polls each node's acme.sh renewals. Nodes without a pinned fingerprint are
-                still handshaking.
-              </span>
-            }
-          />
-          <div className="space-y-2 p-4">
-            {rows.map((r) => (
-              <div
-                key={r.id}
-                className={cn(
-                  "rail flex items-center justify-between gap-3 rounded-lg border border-border/50 bg-muted/15 px-3 py-2.5 text-sm",
-                  r.mTlsFingerprint ? "rail-success" : "rail-warning",
-                )}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-base leading-none">{flagFor(r.country)}</span>
-                  <span className="mono truncate text-xs font-semibold text-foreground/90">
-                    {r.id}
-                  </span>
-                </div>
-                {r.mTlsFingerprint ? (
-                  <StatusChip status="active" label="pinned" icon={ShieldCheck} pulse={false} />
-                ) : (
-                  <StatusChip status="pending" label="handshaking" />
-                )}
-              </div>
-            ))}
-            {rows.length === 0 && (
-              <EmptyState inset icon={ShieldCheck} title="No nodes to poll yet" />
-            )}
+            {!rows.length && <EmptyState inset icon={ShieldCheck} title="No nodes registered" />}
           </div>
         </Card>
       </div>

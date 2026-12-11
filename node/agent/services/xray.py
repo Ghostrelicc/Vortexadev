@@ -1,6 +1,8 @@
 """Xray control surface on the node side."""
 from __future__ import annotations
+import json
 import os
+import tempfile
 import re
 import pathlib
 import shutil
@@ -390,7 +392,31 @@ def _open_port(port: int) -> None:
 
 _opened_ports: set[int] = set()
 last_config_warnings: list[str] = []
-last_config_status: list[dict] = []
+CONFIG_STATUS_PATH = pathlib.Path("/var/lib/autoscript-node/xray-config-status.json")
+
+
+def _load_config_status() -> list[dict]:
+    try:
+        rows = json.loads(CONFIG_STATUS_PATH.read_text(encoding="utf-8"))
+        return [row for row in rows[:100] if isinstance(row, dict)] if isinstance(rows, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+last_config_status: list[dict] = _load_config_status()
+
+
+def _store_config_status(rows: list[dict]) -> None:
+    path = None
+    try:
+        CONFIG_STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CONFIG_STATUS_PATH.parent, delete=False) as file:
+            path = pathlib.Path(file.name)
+            json.dump(rows[:100], file)
+        path.replace(CONFIG_STATUS_PATH)
+    except OSError:
+        if path is not None:
+            path.unlink(missing_ok=True)
 
 
 def _ensure_reality(policy: dict) -> None:
@@ -408,8 +434,7 @@ def _ensure_reality(policy: dict) -> None:
 
 def _filter_custom_ports(policy: dict | None) -> dict | None:
     if not policy or not policy.get("customConfigs"):
-        last_config_warnings[:] = []
-        last_config_status[:] = []
+        _pending_status.clear()
         return policy
     from . import xray_config
     _ensure_reality(policy)
@@ -445,7 +470,9 @@ def _finalize_status(ok: bool, err: str = "") -> None:
     for s in _pending_status:
         e = s["error"] or build_errors.get(s["id"], "") or ("" if ok else err or "xray rejected the config")
         out.append({**s, "error": e, "ok": not e})
-    last_config_status[:] = out
+    if out != last_config_status:
+        last_config_status[:] = out
+        _store_config_status(out)
     last_config_warnings[:] = [x["error"] for x in out if x["error"]]
 
 
@@ -495,13 +522,16 @@ def apply_users(users: list[dict], policy: dict | None = None) -> None:
     every managed inbound (ws / xhttp / httpupgrade for vmess, vless, trojan)
     and place each user only on the transports the panel granted, then reload
     only when something actually changed."""
-    if not shutil.which("xray"):
+    from . import svcoff, xray_config
+
+    if not shutil.which("xray") or svcoff.is_off("xray"):
+        _pending_status[:] = [
+            {"id": str(c["id"]), "rev": int(c.get("updatedAt") or 0), "error": "Xray is disabled or unavailable on this node"}
+            for c in (policy or {}).get("customConfigs") or []
+            if isinstance(c, dict) and c.get("id") and c.get("enabled", True)
+        ]
+        _finalize_status(False)
         return
-
-    import json
-    import pathlib
-
-    from . import xray_config
 
     policy = _filter_custom_ports(policy)
 
@@ -542,6 +572,11 @@ def apply_users(users: list[dict], policy: dict | None = None) -> None:
             _reality.ensure_env(_name)
     except Exception as _e:
         print(f"[warn] reality key setup skipped: {_e}", flush=True)
+    ports = xray_config.front_ports()
+    for port in [*ports["tls"], ports["vmessTls"]]:
+        if port in (2443, 2444, 2445, 2446) and port not in _opened_ports:
+            _open_port(port)
+            _opened_ports.add(port)
     changed = xray_config.write(users or [], policy or {})
     if changed:
         checked = subprocess.run(
@@ -585,9 +620,12 @@ def apply_users(users: list[dict], policy: dict | None = None) -> None:
     # A privilege repair also needs a restart, even when the config is
     # byte-identical: without CAP_NET_ADMIN the running process is still
     # dropping every SO_MARK and no speed cap is being enforced.
-    _finalize_status(True)
-    if ensure_privileges() or changed or returning:
+    if ensure_privileges() or changed or returning or (_pending_status and not is_up()):
         restart()
+        if _pending_status and not wait_until_up():
+            _finalize_status(False, "Xray did not start after applying the configuration")
+            raise RuntimeError("Xray did not start after applying the configuration")
+    _finalize_status(True)
 
 
 # ── version management ──────────────────────────────────────────────────

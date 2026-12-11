@@ -12,7 +12,7 @@ const U = "11111111-1111-4111-8111-111111111111";
 describe("realityLink (matches backend _reality_uri)", () => {
   it("REALITY TCP", () => {
     expect(realityLink({ uuid: U, host: "vpn.test", net: "reality-tcp", hop, remark: "alice" })).toBe(
-      `vless://${U}@vpn.test:443?encryption=none&type=tcp&security=reality&sni=vpn.test&fp=chrome&pbk=${hop.publicKey}&sid=${hop.shortId}&flow=xtls-rprx-vision&headerType=none#alice`,
+      `vless://${U}@vpn.test:443?encryption=none&type=tcp&security=reality&sni=vpn.test&fp=chrome&pbk=${hop.publicKey}&sid=${hop.shortId}&spx=%2Fspider&flow=xtls-rprx-vision&headerType=none#alice`,
     );
   });
   it("REALITY xHTTP is stream-one, no flow", () => {

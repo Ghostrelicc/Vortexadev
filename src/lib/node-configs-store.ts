@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { normalizeConfig, type NodeConfig } from "./node-configs";
+import { scopeAccountKeys, type ScopeAccountRef } from "./account-scope-match";
 
 export const NODE_CONFIGS_KV = "nodeConfigs.v1";
 export const ACCOUNT_CONFIGS_KV = "accountConfigs.v1";
@@ -23,7 +24,45 @@ function readJson<T>(key: string): T | null {
 }
 
 const localWrites = new Map<string, number>();
-const pendingWrites = new Set<string>();
+const pendingWrites = new Map<string, Map<string, unknown>>();
+const queues = new Map<string, Promise<boolean>>();
+
+function withPending<T extends Record<string, unknown>>(localKey: string, saved: T): T {
+  const merged: Record<string, unknown> = { ...saved };
+  for (const [key, value] of pendingWrites.get(localKey) ?? []) {
+    if (value === null) delete merged[key];
+    else merged[key] = value;
+  }
+  return merged as T;
+}
+
+function persistMap(localKey: string, remoteKey: string, patch: Record<string, unknown>, remove: string[] = []) {
+  const pending = pendingWrites.get(localKey) ?? new Map<string, unknown>();
+  for (const key of remove) pending.set(key, null);
+  for (const [key, value] of Object.entries(patch)) pending.set(key, value);
+  pendingWrites.set(localKey, pending);
+  const run = async () => {
+    const attempted = new Map(pending);
+    if (!attempted.size) return true;
+    const entries = Object.fromEntries([...attempted].filter(([, value]) => value !== null));
+    const removals = [...attempted].filter(([, value]) => value === null).map(([key]) => key);
+    const { kvPatch } = await import("./panel-kv");
+    let merged: Record<string, unknown> | null = null;
+    for (let attempt = 0; attempt < 3 && merged === null; attempt++) {
+      merged = await kvPatch(remoteKey, entries, removals);
+    }
+    if (!merged) return false;
+    const committed = withPending(localKey, merged);
+    for (const [key, value] of attempted) {
+      if (pending.get(key) === value) pending.delete(key);
+    }
+    writeJson(localKey, committed, false);
+    return true;
+  };
+  const next = (queues.get(localKey) ?? Promise.resolve(true)).then(run, run);
+  queues.set(localKey, next);
+  return next;
+}
 
 function writeJson(key: string, v: unknown, local = true) {
   const serialized = JSON.stringify(v);
@@ -68,9 +107,9 @@ export function hydrateNodeConfigs(force = false) {
     try {
       const { kvGet } = await import("./panel-kv");
       const [c, a] = await Promise.all([kvGet<CfgStore>(NODE_CONFIGS_KV), kvGet<AccStore>(ACCOUNT_CONFIGS_KV)]);
-      const unchanged = (key: string) => !pendingWrites.has(key) && (localWrites.get(key) ?? 0) === (revisions.get(key) ?? 0);
-      if (c && typeof c === "object" && unchanged(LOCAL_CFG)) writeJson(LOCAL_CFG, cleanCfg(c), false);
-      if (a && typeof a === "object" && unchanged(LOCAL_ACC)) writeJson(LOCAL_ACC, cleanAcc(a), false);
+      const unchanged = (key: string) => (localWrites.get(key) ?? 0) === (revisions.get(key) ?? 0);
+      if (c && typeof c === "object" && unchanged(LOCAL_CFG)) writeJson(LOCAL_CFG, withPending(LOCAL_CFG, cleanCfg(c)), false);
+      if (a && typeof a === "object" && unchanged(LOCAL_ACC)) writeJson(LOCAL_ACC, withPending(LOCAL_ACC, cleanAcc(a)), false);
       hydrated = Boolean(c && a);
     } catch {
       return;
@@ -102,11 +141,7 @@ export function findNodeConfig(id: string): NodeConfig | undefined {
 }
 
 async function pushNode(nodeId: string, rows: NodeConfig[]) {
-  pendingWrites.add(LOCAL_CFG);
-  const { kvPatch } = await import("./panel-kv");
-  const ok = await kvPatch(NODE_CONFIGS_KV, { [nodeId]: rows });
-  if (ok !== null) pendingWrites.delete(LOCAL_CFG);
-  return ok !== null;
+  return persistMap(LOCAL_CFG, NODE_CONFIGS_KV, { [nodeId]: rows });
 }
 
 export async function saveNodeConfig(cfg: NodeConfig): Promise<boolean> {
@@ -133,18 +168,30 @@ export async function deleteNodeConfig(nodeId: string, id: string): Promise<bool
       patch[aid] = acc[aid];
     }
   }
-  writeJson(LOCAL_ACC, acc);
-  const { kvPatch } = await import("./panel-kv");
-  if (Object.keys(patch).length) await kvPatch(ACCOUNT_CONFIGS_KV, patch);
-  return pushNode(nodeId, all[nodeId]);
+  const saved = await pushNode(nodeId, all[nodeId]);
+  if (!saved) return false;
+  if (!Object.keys(patch).length) return true;
+  writeJson(LOCAL_ACC, { ...accountConfigMap(), ...patch });
+  return persistMap(LOCAL_ACC, ACCOUNT_CONFIGS_KV, patch);
 }
 
 export function accountConfigMap(): AccStore {
   return cleanAcc(readJson(LOCAL_ACC));
 }
 
-export function accountConfigIds(accountId: string): string[] {
-  return accountConfigMap()[accountId] ?? [];
+/** Resolve the map key for an account across its known identities. */
+function findAccountKey(map: AccStore, account: string | ScopeAccountRef): string | undefined {
+  for (const wanted of scopeAccountKeys(account)) {
+    const hit = Object.keys(map).find((key) => key.trim().toLowerCase() === wanted);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+export function accountConfigIds(account: string | ScopeAccountRef): string[] {
+  const map = accountConfigMap();
+  const key = findAccountKey(map, account);
+  return key ? map[key] ?? [] : [];
 }
 
 export function accountsUsingConfig(id: string): string[] {
@@ -153,20 +200,30 @@ export function accountsUsingConfig(id: string): string[] {
     .map(([aid]) => aid);
 }
 
-export async function setAccountConfigIds(accountId: string, ids: string[]): Promise<boolean> {
-  pendingWrites.add(LOCAL_ACC);
+export async function setAccountConfigIds(
+  account: string | ScopeAccountRef,
+  ids: string[],
+): Promise<boolean> {
   const acc = accountConfigMap();
   const clean = [...new Set(ids.filter(Boolean))];
-  acc[accountId] = clean;
-  writeJson(LOCAL_ACC, acc);
-  const { kvPatch } = await import("./panel-kv");
-  for (let i = 0; i < 3; i++) {
-    if ((await kvPatch(ACCOUNT_CONFIGS_KV, { [accountId]: clean })) !== null) {
-      pendingWrites.delete(LOCAL_ACC);
-      return true;
+  // Keep one entry per account even when an older build stored the picks under
+  // the account UUID while this save names the protocol-row id.
+  const existing = findAccountKey(acc, account);
+  const target = existing ?? (typeof account === "string"
+    ? account.trim()
+    : scopeAccountKeys(account)[0] ?? "");
+  if (!target) return false;
+  const removed: string[] = [];
+  for (const wanted of scopeAccountKeys(account)) {
+    const key = Object.keys(acc).find((k) => k.trim().toLowerCase() === wanted);
+    if (key && key !== target) {
+      delete acc[key];
+      removed.push(key);
     }
   }
-  return false;
+  acc[target] = clean;
+  writeJson(LOCAL_ACC, acc);
+  return persistMap(LOCAL_ACC, ACCOUNT_CONFIGS_KV, { [target]: clean }, removed);
 }
 
 function subscribe(fn: () => void) {

@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { req } from "@/lib/api";
 import { setRealityParams, setFleetReality } from "@/lib/reality-link";
-import { scopeAllowsNode, getScope, onScopesChanged, saveScope } from "@/lib/account-node-scope-store";
+import { scopeAllowsNode, getScope, onScopesChanged, saveScope, scopesHydrated } from "@/lib/account-node-scope-store";
 import {
   loadOutboundScopes,
   saveNodeOutbound,
@@ -206,10 +206,11 @@ function AccountDetail() {
   // only for nodes listed here. Re-render once they arrive.
   const { data: realityMap } = useQuery({
     queryKey: ["reality-nodes"],
-    queryFn: () => req<Record<string, unknown>>("/reality/nodes").catch(() => ({})),
-    staleTime: 60_000,
+    queryFn: () => req<Record<string, unknown>>("/reality/nodes"),
+    staleTime: 15_000,
+    refetchInterval: 30_000,
   });
-  setRealityParams(realityMap ?? {});
+  if (realityMap) setRealityParams(realityMap);
   const { data: fleetReality } = useQuery({
     queryKey: ["panel-reality"],
     queryFn: async () => {
@@ -255,7 +256,14 @@ function AccountDetail() {
   const matchesRoute = (a: Account) =>
     [a.accountUuid, a.uuid, a.id].some((v) => v && String(v).toLowerCase() === routeKeyLc);
   const cachedAccount = accounts.find(matchesRoute);
-  const data = detail?.account ?? cachedAccount;
+  const data = useMemo(() => detail?.account
+    ? {
+        ...cachedAccount,
+        ...detail.account,
+        accountUuid: detail.account.accountUuid || cachedAccount?.accountUuid,
+        uuid: detail.account.uuid || cachedAccount?.uuid,
+      }
+    : cachedAccount, [detail?.account, cachedAccount]);
   // Both sources answered and neither knows this key: it is genuinely gone.
   const accountMissing = !data && detailFetched && !detailIsError && accountsFetched;
   // A bare skeleton gives the operator no way out when the panel API is slow.
@@ -277,6 +285,10 @@ function AccountDetail() {
   // URLs stay on the stable UUID, while every API action uses the canonical
   // internal id returned by GET /accounts (for example vless-73967b74).
   const id = data?.id ?? routeKey;
+  // Scope rows may be keyed by the internal row id, the account UUID or the
+  // credential UUID (older builds wrote different aliases). Resolve the same
+  // set the panel server resolves when it builds the node user set.
+  const scopeAccount = { id, accountUuid: data?.accountUuid, uuid: data?.uuid };
   const [f, setF] = useState<Partial<Account>>({});
   // Seed the form once per account id — refetches (every 4s) must NOT clobber
   // in-progress edits like a protocol switch to VMess/Trojan.
@@ -289,24 +301,27 @@ function AccountDetail() {
   // account-node-scope-store.ts): every account must have an explicit node
   // selection. An empty selection is intentionally unassigned and cannot be
   // delivered to any node.
-  const [scopeNodes, setScopeNodes] = useState<string[]>(() => getScope(id).nodes);
+  const [scopeNodes, setScopeNodes] = useState<string[]>(() => getScope(scopeAccount).nodes);
   const scopeRestricted = true;
   const scopeEdits = useRef(false);
-  const [configIds, setConfigIds] = useState<string[]>(() => accountConfigIds(id));
+  const [configIds, setConfigIds] = useState<string[]>(() => accountConfigIds(scopeAccount));
   const configVersion = useNodeConfigsVersion();
   const configEdits = useRef(false);
   useEffect(() => {
     configEdits.current = false;
-    setConfigIds(accountConfigIds(id));
-  }, [id]);
+    setConfigIds(accountConfigIds({ id, accountUuid: data?.accountUuid, uuid: data?.uuid }));
+  }, [id, data?.accountUuid, data?.uuid]);
   useEffect(() => {
-    if (!configEdits.current) setConfigIds(accountConfigIds(id));
-  }, [id, configVersion]);
+    if (!configEdits.current) {
+      setConfigIds(accountConfigIds({ id, accountUuid: data?.accountUuid, uuid: data?.uuid }));
+    }
+  }, [id, configVersion, data?.accountUuid, data?.uuid]);
   useEffect(() => {
     scopeEdits.current = false;
     const refresh = () => {
       if (scopeEdits.current) return;
-      const stored = getScope(id);
+      const ref = { id, accountUuid: data?.accountUuid, uuid: data?.uuid };
+      const stored = getScope(ref);
       const scope = stored.nodes.length || !routeKey || id === routeKey ? stored : getScope(routeKey);
       const nodeIds = new Map(listNodes().map((node) => [node.uuid, node.id]));
       setScopeNodes(Array.from(new Set(scope.nodes.map((key) => nodeIds.get(key) ?? key))));
@@ -318,7 +333,7 @@ function AccountDetail() {
       offScopes();
       window.removeEventListener(NODES_CHANGED, refresh);
     };
-  }, [id, routeKey]);
+  }, [id, routeKey, data?.accountUuid, data?.uuid]);
   const save = useMutation({
     mutationFn: async () => {
       if (scopeNodes.length === 0) {
@@ -332,7 +347,7 @@ function AccountDetail() {
       // the push is computed from the previous scope ("0 accounts scoped").
       const nodeUuids = new Map(listNodes().map((node) => [node.id, node.uuid]));
       const scopeSaved = await saveScope({
-        ...getScope(id),
+        ...getScope(scopeAccount),
         accountId: id,
         nodes: scopeNodes.map((ref) => nodeUuids.get(ref) || ref),
         restricted: scopeRestricted,
@@ -344,25 +359,32 @@ function AccountDetail() {
           ? ["ssh"]
           : proto === "zivpn"
             ? ["zivpn"]
-            : getScope(id).protocols) as any,
+            : getScope(scopeAccount).protocols) as any,
         protoByNode: {},
         transportsByNode: {},
-      } as any);
+      } as any, scopeAccount);
       if (!scopeSaved) {
         throw new Error("The assigned-node selection could not be saved to the panel");
       }
+      const selectedNodes = listNodes().filter((node) =>
+        scopeNodes.some((key) => [node.id, node.uuid].some((ref) => ref?.toLowerCase() === key.toLowerCase())),
+      );
       const keepIds = configIds.filter((cid) => {
         const c = findNodeConfig(cid);
-        return !!c && scopeNodes.includes(c.nodeId) && c.protocol === proto;
+        return !c || (c.protocol === proto && selectedNodes.some((node) =>
+          [node.id, node.uuid].some((ref) => ref?.toLowerCase() === c.nodeId.toLowerCase()),
+        ));
       });
-      if (!(await setAccountConfigIds(id, keepIds))) {
+      if (!(await setAccountConfigIds(scopeAccount, keepIds))) {
         throw new Error("The config selection could not be saved to the panel");
       }
       configEdits.current = false;
       scopeEdits.current = false;
       setConfigIds(keepIds);
       void import("@/lib/fleet-sub-sync").then(({ syncFleetToAgent }) =>
-        syncFleetToAgent([{ id: String(data?.id ?? id), protocol: String(proto) }], { merge: true }),
+        syncFleetToAgent([{
+          id: String(data?.id ?? id), accountUuid: data?.accountUuid, uuid: data?.uuid, protocol: String(proto),
+        }], { merge: true }),
       );
       // NOTE: assigning this account to a node deliberately does NOT flip the
       // node to "provisioned". Doing so used to auto-assign every existing
@@ -616,6 +638,7 @@ function AccountDetail() {
     nodeAwareProfiles.length || knownNodes.length
       ? nodeAwareProfiles
       : (detail?.connectionProfiles ?? []);
+  const directProfiles = profiles.filter((profile) => !(profile.cdn || "").trim());
   const cdnProfiles = buildCdnProfilesFor(data, detail?.cdns as CdnEndpointInput[] | undefined);
 
   const hasEverConnected = usedBytes > 0;
@@ -992,6 +1015,8 @@ function AccountDetail() {
               </div>
               <AssignedNodesCard
                 accountId={String(data.id)}
+                accountUuid={data.accountUuid}
+                uuid={data.uuid}
                 username={data.username}
                 loginUsername={detail?.loginUsername}
                 protocol={data.protocol}
@@ -1213,6 +1238,8 @@ function AccountDetail() {
         >
           <AssignedNodesCard
             accountId={String(data.id)}
+            accountUuid={data.accountUuid}
+            uuid={data.uuid}
             username={data.username}
             loginUsername={detail?.loginUsername}
             protocol={data.protocol}
@@ -1231,6 +1258,8 @@ function AccountDetail() {
           <ActiveIpsCard
             ips={activeIps}
             accountId={String(data.id)}
+            accountUuid={data.accountUuid}
+            uuid={data.uuid}
             ipNodes={ipNodes}
             ipConns={ipConns}
           />
@@ -1789,18 +1818,20 @@ function AccountDetail() {
                       ? "This SSH user is provisioned on every ticked node. Unticking a node removes the Linux user (and its host) from that node."
                       : "The protocol + transports selected above apply to every selected node. Unticking a node removes its configs from this user."}
                   </p>
-                  {["vless", "vmess", "trojan"].includes(String(data.protocol)) && (
-                    <div className="mt-3">
-                      <NodeConfigPicker
-                        nodeIds={scopeNodes}
-                        protocols={[String(data.protocol)]}
-                        value={configIds}
-                        onChange={(ids) => { configEdits.current = true; setConfigIds(ids); }}
-                      />
-                    </div>
-                  )}
                 </div>
               </div>
+
+              {isXrayProto(data.protocol) && (
+                <div className="col-span-full">
+                  <NodeConfigPicker
+                    nodeIds={scopeNodes}
+                    protocols={[data.protocol]}
+                    transports={{ [data.protocol]: f.transports ?? data.transports ?? ["ws"] }}
+                    value={configIds}
+                    onChange={(ids) => { configEdits.current = true; setConfigIds(ids); }}
+                  />
+                </div>
+              )}
 
               {data.protocol !== "zivpn" && data.protocol !== "mtproto" && (
                 <div className="col-span-full rounded-lg border border-border bg-muted/10 p-4">
@@ -1846,10 +1877,13 @@ function AccountDetail() {
                         <div className="absolute left-1 h-4 w-4 rounded-full bg-background transition peer-checked:translate-x-5" />
                       </label>
                     </div>
-                    {(isXrayProto(data.protocol) || data.protocol === "ssh") && (
-                      <OutboundPicker accountId={id} protocol={data.protocol} nodeIds={scopeRestricted ? scopeNodes : undefined} />
-                    )}
                   </div>
+                </div>
+              )}
+
+              {(isXrayProto(data.protocol) || data.protocol === "ssh") && (
+                <div className="col-span-full">
+                  <OutboundPicker accountId={id} protocol={data.protocol} nodeIds={getScope(scopeAccount).nodes} />
                 </div>
               )}
 
@@ -2041,10 +2075,10 @@ function AccountDetail() {
           {data.protocol !== "ssh" && data.protocol !== "zivpn" && !isNodeOnlyProtocol(data.protocol) && (
             <SectionCard
               icon={Waypoints}
-              title="Connection settings"
+              title="Connection profiles"
               subtitle={
                 <CardHeaderHint>
-                  Ports 443 · TLS / 80 · nTLS — clients pick their own
+                  {directProfiles.length} direct {directProfiles.length === 1 ? "profile" : "profiles"}
                 </CardHeaderHint>
               }
               meta={
@@ -2057,19 +2091,17 @@ function AccountDetail() {
                 />
               }
             >
-              {profiles.filter((p) => !(p.cdn || "").trim()).length === 0 ? (
+              {directProfiles.length > 0 ? (
+                <ConnectionList profiles={directProfiles} username={data.username} />
+              ) : (
                 <EmptyState
                   inset
                   icon={Waypoints}
-                  title="No configurations exposed yet"
-                  description="Enable at least one transport (WS / xHTTP / HTTPUpgrade / gRPC) above, or assign a CDN endpoint, then Save changes."
+                  title={scopesHydrated() ? "No connection profiles yet" : "Loading assigned profiles"}
+                  description={scopesHydrated() ? "Check the assigned nodes, enabled transports, and saved custom profiles." : undefined}
                 />
-              ) : (
-                <>
-                  <ConnectionList profiles={profiles.filter((p) => !(p.cdn || "").trim())} username={data.username} />
-                  <NodeGaps account={data} />
-                </>
               )}
+              {scopesHydrated() && <NodeGaps account={data} />}
             </SectionCard>
           )}
 
@@ -2102,6 +2134,9 @@ function AccountDetail() {
           <SubscriptionCard
             accountId={data.id}
             isSsh={data.protocol === "ssh" || data.protocol === "zivpn"}
+            online={nodeOnline}
+            devices={onlineCount}
+            nodes={nodeSpread}
           />
         </PageSection>
       )}
@@ -2487,11 +2522,13 @@ function OutboundPicker({ accountId, protocol, nodeIds }: { accountId: string; p
   const assignments = useQuery({ queryKey: ["account-outbounds"], queryFn: loadOutboundScopes });
   const byNode = assignments.data?.[accountId]?.byNode ?? {};
   const nodes = listNodes().filter((node) =>
-    node.status !== "disabled" && (!nodeIds || nodeIds.includes(node.id)),
+    node.status !== "disabled" && (!nodeIds || nodeIds.some((id) =>
+      [node.id, node.uuid].some((ref) => ref?.toLowerCase() === id.toLowerCase()),
+    )),
   );
   const save = useMutation({
     mutationFn: ({ nodeId, outboundId }: { nodeId: string; outboundId: string }) =>
-      saveNodeOutbound(accountId, nodeId, outboundId),
+      saveNodeOutbound(accountId, nodeId, outboundId, nodes.find((node) => node.id === nodeId)?.uuid),
     onSuccess: (scopes, { nodeId }) => {
       qc.setQueryData(["account-outbounds"], scopes);
       toast.success("Outbound preference saved");
@@ -2506,25 +2543,30 @@ function OutboundPicker({ accountId, protocol, nodeIds }: { accountId: string; p
   });
 
   return (
-    <div className="space-y-3 rounded-lg border bg-background/60 p-3">
+    <div className="space-y-3 rounded-xl border border-border bg-muted/10 p-4">
       <div>
-        <h3 className="text-sm font-medium">Outbound by node</h3>
+        <h3 className="text-sm font-semibold">Outbound routing</h3>
         <p className="text-xs text-muted-foreground">Choose a route for this account on each node.</p>
       </div>
-      {nodes.length === 0 && <p className="text-xs text-muted-foreground">Assign this account to a node first.</p>}
+      {nodes.length === 0 && <p className="text-xs text-muted-foreground">Save a node assignment before choosing an outbound.</p>}
+      {assignments.isError && <button type="button" className="text-xs text-destructive underline" onClick={() => void assignments.refetch()}>Retry loading assignments</button>}
       {nodes.map((node) => {
         const usable = outbounds.filter((outbound) => {
           const installed = outbound.config?.nodeId;
           const supported = protocol !== "ssh" || ["warp", "warp_cf"].includes(outbound.kind);
-          return supported && outbound.status === "active" && (!installed || installed === node.id);
+          return supported && outbound.status === "active" &&
+            (!installed || [node.id, node.uuid].includes(installed));
         });
-        const selected = byNode[node.id] ?? "";
+        const selected = byNode[node.id] ?? byNode[node.uuid] ?? "";
+        const custom = usable.filter((outbound) => outbound.kind !== "direct");
+        const direct = usable.filter((outbound) => outbound.kind === "direct");
         return (
           <label key={node.id} className="grid gap-1.5 rounded-md border px-3 py-2 sm:grid-cols-2 sm:items-center">
             <span className="truncate text-xs font-medium">{flagFor(node.country)} {node.tag || node.id}</span>
             <select
               className="h-9 w-full rounded-md border bg-background px-2 text-xs focus-visible:outline-2 focus-visible:outline-ring"
-              disabled={save.isPending || assignments.isPending || !loaded}
+              aria-label={`Outbound for ${node.tag || node.id}`}
+              disabled={save.isPending || assignments.isPending || assignments.isError || !loaded}
               value={selected}
               onChange={(event) => save.mutate({ nodeId: node.id, outboundId: event.target.value })}
             >
@@ -2532,7 +2574,12 @@ function OutboundPicker({ accountId, protocol, nodeIds }: { accountId: string; p
               {selected && !usable.some(({ id }) => id === selected) && (
                 <option value={selected} disabled>Saved outbound unavailable</option>
               )}
-              {usable.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+              {direct.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+              {custom.length > 0 && (
+                <optgroup label="Custom outbounds">
+                  {custom.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                </optgroup>
+              )}
             </select>
           </label>
         );
@@ -2607,6 +2654,8 @@ function NodeMeasuredUsageCard({
 function ActiveIpsCard({
   ips,
   accountId,
+  accountUuid,
+  uuid,
   ipNodes,
   ipConns,
 }: {
@@ -2620,6 +2669,8 @@ function ActiveIpsCard({
     port?: string;
   }[];
   accountId: string;
+  accountUuid?: string;
+  uuid?: string;
   ipNodes?: Record<string, string[]>;
   ipConns?: Record<string, number>;
 }) {
@@ -2632,8 +2683,8 @@ function ActiveIpsCard({
   const allNodes = listNodes();
   // Only nodes this account is actually scoped to can serve its traffic.
   const nodes = useMemo(
-    () => allNodes.filter((n) => scopeAllowsNode(accountId, n.id, n)),
-    [allNodes, accountId],
+    () => allNodes.filter((n) => scopeAllowsNode({ id: accountId, accountUuid, uuid }, n.id, n)),
+    [allNodes, accountId, accountUuid, uuid],
   );
   const nodesOf = (r: { ip: string; host?: string }) => {
     // The node itself told us which IP it serves — that beats any guess.
@@ -2800,7 +2851,21 @@ function ActiveIpsCard({
   );
 }
 
-function SubscriptionCard({ accountId, isSsh }: { accountId: string; isSsh?: boolean }) {
+function SubscriptionCard({
+  accountId,
+  isSsh,
+  online,
+  devices,
+  nodes,
+}: {
+  accountId: string;
+  isSsh?: boolean;
+  /** Live connection state, so the subscription surface reports the same
+   *  connected/active signal the account page and the public page do. */
+  online?: boolean;
+  devices?: number;
+  nodes?: number;
+}) {
   const qc = useQueryClient();
   const sub = useQuery({
     queryKey: ["sub", accountId],
@@ -2846,15 +2911,42 @@ function SubscriptionCard({ accountId, isSsh }: { accountId: string; isSsh?: boo
         ) : undefined
       }
       meta={
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => rotate.mutate()}
-          disabled={rotate.isPending}
-        >
-          <RotateCcw className="mr-1 h-3.5 w-3.5" />
-          {rotate.isPending ? "Rotating…" : "Rotate token"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge
+            variant="outline"
+            className={online ? "gap-1.5 border-success/40 text-success" : "gap-1.5"}
+          >
+            {online ? (
+              <>
+                <span className="relative h-1.5 w-1.5">
+                  <span className="absolute inset-0 animate-ping rounded-full bg-success" />
+                  <span className="absolute inset-0 rounded-full bg-success" />
+                </span>
+                Connected
+              </>
+            ) : (
+              <>
+                <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/50" />
+                Idle
+              </>
+            )}
+          </Badge>
+          {online && devices ? (
+            <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+              {devices} device{devices === 1 ? "" : "s"}
+              {nodes ? ` · ${nodes} node${nodes === 1 ? "" : "s"}` : ""}
+            </span>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => rotate.mutate()}
+            disabled={rotate.isPending}
+          >
+            <RotateCcw className="mr-1 h-3.5 w-3.5" />
+            {rotate.isPending ? "Rotating…" : "Rotate token"}
+          </Button>
+        </div>
       }
     >
       {sub.isError ? (
@@ -2949,6 +3041,21 @@ function SubscriptionCard({ accountId, isSsh }: { accountId: string; isSsh?: boo
                 />
               </div>
             )}
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs">
+            <span className="text-muted-foreground">Live status</span>
+            <span className={"inline-flex items-center gap-1.5 font-medium " + (online ? "text-success" : "text-muted-foreground")}>
+              <span className={"h-1.5 w-1.5 rounded-full " + (online ? "bg-success" : "bg-muted-foreground/50")} />
+              {online
+                ? `Connected${devices ? ` · ${devices} device${devices === 1 ? "" : "s"}` : ""}${nodes ? ` · ${nodes} node${nodes === 1 ? "" : "s"}` : ""}`
+                : "No device connected right now"}
+            </span>
+            {hits.data?.[0]?.ts ? (
+              <span className="text-muted-foreground">
+                Last fetch {new Date(hits.data[0].ts).toLocaleString()}
+              </span>
+            ) : null}
           </div>
 
           <SubscriptionAccessSummary hits={hits.data ?? []} />

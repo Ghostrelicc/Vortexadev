@@ -173,7 +173,7 @@ export function GlobalInfraMap() {
     // Assigned users per node, resolved through the account node scope.
     const userCount = new Map<string, number>();
     for (const a of accounts) {
-      for (const nid of homeNodesFor(a.id, ids, masterId)) {
+      for (const nid of homeNodesFor(a, ids, masterId)) {
         userCount.set(nid, (userCount.get(nid) ?? 0) + 1);
       }
     }

@@ -35,6 +35,7 @@ def test_reality_tcp_link():
     assert link.startswith(f"vless://{UUID}@vpn.test:443?")
     assert p["type"] == "tcp" and p["security"] == "reality"
     assert p["pbk"] == HOP["publicKey"] and p["sid"] == HOP["shortId"] and p["sni"] == "vpn.test"
+    assert p["spx"] == "/spider" and "path" not in p
     assert p["flow"] == "xtls-rprx-vision-udp443" and p["headerType"] == "none" and p["fp"] == "chrome"
 
 
@@ -82,3 +83,18 @@ def test_fleet_tcp_tls_and_reality_use_the_assigned_node_listener(monkeypatch):
     assert q(reality["link"])["pbk"] == HOP["publicKey"]
     assert m._raw_tcp_tls_port("vmess", 443) == 2087
     assert m._raw_tcp_tls_port("trojan", 2053) == 2053
+
+
+def test_fleet_profiles_keep_reported_alternate_ports(monkeypatch):
+    node = {"id": "node-a", "aliases": [], "host": "vpn.test", "label": "Node A"}
+    monkeypatch.setattr(m, "_fleet_nodes_for_account", lambda *_args, **_kwargs: [node])
+    monkeypatch.setattr(m, "kv_get", lambda *_: json.dumps({
+        "node-a": {"tcpTlsPorts": [2443], "vmessTcpTlsPort": 2444, "tcp": {**HOP, "port": 2443}}
+    }))
+    account = {"protocol": "vless", "username": "alice", "uuid": UUID,
+               "transports": ["tcp", "reality-tcp"], "cfTlsPort": 443}
+    profiles = m._fleet_xray_profiles(account)
+    assert [(profile["network"], profile["port"]) for profile in profiles] == [
+        ("tcp", 2443), ("reality-tcp", 2443),
+    ]
+    assert all(urlsplit(profile["link"]).port == 2443 for profile in profiles)

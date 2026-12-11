@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Activity, ArrowDown, ArrowDownToLine, ArrowRight, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronDown,
-  Clipboard, Globe2, KeyRound, Link2, MessageCircle, QrCode, Radio, RefreshCw, Search, Server, ShieldCheck, X,
+  Clipboard, Globe2, KeyRound, Link2, MessageCircle, QrCode, Radio, RefreshCw, Search, Server, ShieldCheck, Wifi, X,
 } from "lucide-react";
 
 export const Route = createFileRoute("/sub/$token")({
@@ -234,6 +234,14 @@ function Overview({ data, stats, name, servers }: { data: Subscription; stats: S
       <Field label={metered ? (capped ? "Data remaining" : "Total data used") : "Protocol"}>{metered ? formatSize(capped ? remaining : stats.usedBytes) : "ZIVPN · UDP"}</Field>
       <Field label="Expires"><CalendarDays aria-hidden="true" />{displayDate(data.expiresAt) || "No expiry"}</Field>
       <Field label="Assigned servers"><Globe2 aria-hidden="true" />{servers}</Field>
+      <Field label={stats.online ? "Connected devices" : "Devices"}>
+        <Wifi aria-hidden="true" />
+        {stats.onlineIps || 0}{stats.ipLimit > 0 ? " / " + stats.ipLimit : ""}
+      </Field>
+      <Field label="Live speed">
+        <Activity aria-hidden="true" />
+        {active && stats.online ? formatSize((stats.downBps || 0) + (stats.upBps || 0), true) : "—"}
+      </Field>
     </dl>
   </section>;
 }

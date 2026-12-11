@@ -2,6 +2,8 @@ import { createHmac } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { requireAdmin } from "@/lib/panel-security";
 import panelServer from "@/server";
+import { Route as KvRoute } from "@/routes/api/panel/kv.$key";
+import { kvGet, kvPut } from "@/lib/panel-store.server";
 import { Route as TrafficRoute } from "@/routes/api/traffic";
 
 const secret = "test-panel-jwt-secret";
@@ -34,6 +36,38 @@ describe("admin API authentication", () => {
     for (const path of ["/api/traffic/totals", "/dash/api/traffic/totals"]) {
       const response = await panelServer.fetch(new Request(`https://panel.example${path}`), {}, {});
       expect(response.status).toBe(401);
+    }
+  });
+
+  it.each(["nodeConfigs.v1", "accountConfigs.v1"])("patches %s without clearing unrelated rows", async (key) => {
+    const token = session({ sub: "operator", exp: Date.now() / 1000 + 60 });
+    const storageKey = `panel:kv:${key}`;
+    const previous = kvGet(storageKey);
+    kvPut(storageKey, { first: ["first-profile"] });
+    const route = KvRoute as unknown as {
+      options: { server: { handlers: { PUT: (context: {
+        request: Request;
+        params: { key: string };
+      }) => Promise<Response> } } };
+    };
+    const put = (patch: object, remove: string[] = []) => route.options.server.handlers.PUT({
+      params: { key },
+      request: new Request(`https://panel.example/api/panel/kv/${key}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ patch, remove }),
+      }),
+    });
+    try {
+      const responses = await Promise.all([put({ second: ["second-profile"] }), put({ third: ["third-profile"] })]);
+      expect(responses.map((response) => response.status)).toEqual([200, 200]);
+      expect(kvGet(storageKey)).toEqual({
+        first: ["first-profile"], second: ["second-profile"], third: ["third-profile"],
+      });
+      const removal = await put({}, ["second"]);
+      expect((await removal.json()).value).toEqual({ first: ["first-profile"], third: ["third-profile"] });
+    } finally {
+      kvPut(storageKey, previous);
     }
   });
 

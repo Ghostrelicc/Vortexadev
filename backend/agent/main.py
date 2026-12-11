@@ -2345,6 +2345,11 @@ def _clean_reality(raw: Any) -> dict:
     out: dict = {}
     if not isinstance(raw, dict):
         return out
+    front_ports = raw.get("tcpTlsPorts")
+    if isinstance(front_ports, list):
+        out["tcpTlsPorts"] = [p for p in front_ports[:16] if type(p) is int and 0 < p <= 65535]
+        vmess_port = raw.get("vmessTcpTlsPort")
+        out["vmessTcpTlsPort"] = vmess_port if type(vmess_port) is int and 0 < vmess_port <= 65535 else 0
     for hop in ("tcp", "xhttp"):
         h = raw.get(hop)
         if not isinstance(h, dict):
@@ -2355,7 +2360,13 @@ def _clean_reality(raw: Any) -> dict:
         fp = str(h.get("fingerprint") or "chrome").strip() or "chrome"
         if _REALITY_KEY_RE.match(pbk) and re.fullmatch(r"[0-9a-fA-F]{16}", sid) and re.fullmatch(r"[a-z0-9.-]+", sni or "-"):
             if sni:
+                port = h.get("port")
                 out[hop] = {"publicKey": pbk, "shortId": sid, "serverName": sni, "fingerprint": fp}
+                if type(port) is int and 0 < port <= 65535:
+                    out[hop]["port"] = port
+                spx = str(h.get("spiderX") or "")[:160]
+                if spx.startswith("/"):
+                    out[hop]["spiderX"] = spx
     return out
 
 
@@ -2714,6 +2725,9 @@ def wireguard_settings_load() -> dict:
     return _wgconf.clean_panel_settings(raw, strict=False)
 
 
+REALITY_TCP_SPIDER_PATH = "/spider"
+
+
 def _reality_uri(username: str, dial: str, uid: str, network: str, params: dict, *,
                  flow: str = "", remark: str = "") -> str:
     """VLESS REALITY share link. On the wire REALITY is type=tcp / type=xhttp
@@ -2722,12 +2736,15 @@ def _reality_uri(username: str, dial: str, uid: str, network: str, params: dict,
     q = (f"encryption=none&type={'xhttp' if network == 'reality-xhttp' else 'tcp'}"
          f"&security=reality&sni={quote(sni)}&fp={quote(params.get('fingerprint') or 'chrome')}"
          f"&pbk={quote(params['publicKey'], safe='')}&sid={quote(params.get('shortId') or '', safe='')}")
+    spider_path = REALITY_TCP_SPIDER_PATH if network == "reality-tcp" else params.get("spiderX")
+    if spider_path:
+        q += f"&spx={quote(spider_path, safe='')}"
     if network == "reality-tcp":
         vision = flow if flow in ("xtls-rprx-vision", "xtls-rprx-vision-udp443") else "xtls-rprx-vision"
         q += f"&flow={quote(vision, safe='')}&headerType=none"
     else:
         q += f"&path={quote(_xray_path('vless', 'xhttp', 'stream-one'), safe='')}&mode=stream-one&host={quote(sni)}"
-    return f"vless://{uid}@{dial}:443?{q}#{quote(remark or username, safe='')}"
+    return f"vless://{uid}@{dial}:{params.get('port') or 443}?{q}#{quote(remark or username, safe='')}"
 
 
 def _xray_uri(proto: str, username: str, host: str, port: int, uid: str, *, tls: bool,
@@ -2873,11 +2890,9 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
         return []
     if not isinstance(cfgs, list) or not isinstance(acc, dict):
         return []
-    want_keys = {str(a.get("id") or "").lower(), str(a.get("uuid") or "").lower()} - {""}
-    picked: list[str] = []
-    for k, v in acc.items():
-        if str(k).lower() in want_keys and isinstance(v, list):
-            picked += [str(x) for x in v]
+    refs = (a.get("id"), a.get("accountUuid"), a.get("uuid"))
+    selections = {str(k).strip().lower(): v for k, v in acc.items() if isinstance(v, list)}
+    picked = next((selections[ref] for value in refs if (ref := str(value or "").strip().lower()) in selections), [])
     if not picked:
         return []
     node_by_id: dict[str, dict[str, Any]] = {}
@@ -2910,9 +2925,11 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
         remark = f"{node_label} · {c['name']}" if node_label else c["name"]
         pbk = sid = ""
         if reality:
-            rp = _reality_for_node(str(node.get("id") or ""), (
-                str(c.get("nodeId") or ""), *(node.get("aliases") or ()),
-            ))
+            node_id = str(node.get("id") or "")
+            aliases = tuple(dict.fromkeys(str(ref) for ref in (c.get("nodeId"), *(node.get("aliases") or ())) if ref and str(ref) != node_id))
+            rp = _reality_for_node(node_id)
+            if aliases and not rp.get("tcp"):
+                rp = _reality_for_node(node_id, aliases)
             pbk = str(((rp or {}).get("tcp") or {}).get("publicKey") or "")
             sids = c.get("realityShortIds") or []
             sid = sids[0] if sids else str(((rp or {}).get("tcp") or {}).get("shortId") or "")
@@ -2945,13 +2962,13 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
 def _custom_config_link(proto: str, c: dict, uid: str, password: str, dial: str, host: str,
                         sni: str, tls: bool, remark: str, pbk: str = "", sid: str = "") -> str:
     net = c["transport"]
-    path = c.get("path") or ""
+    path = "" if net == "tcp" else (c.get("path") or "")
     insecure = tls and bool(c.get("allowInsecure"))
     fp = c.get("fingerprint") or "chrome"
     if c.get("security") == "reality":
         q = [("encryption", "none"), ("type", net), ("security", "reality"), ("sni", sni), ("fp", fp), ("pbk", pbk), ("sid", sid)]
         if net == "tcp":
-            q.append(("headerType", "none"))
+            q += [("headerType", "none"), ("spx", REALITY_TCP_SPIDER_PATH)]
             if c.get("flow"):
                 q.append(("flow", c["flow"]))
         elif net == "grpc":
@@ -3110,7 +3127,12 @@ _VMESS_TCP_TLS_PORT = 2087
 _VMESS_TCP_PLAIN_PORT = 2086
 
 
-def _raw_tcp_tls_port(protocol: str, port: int) -> int:
+def _raw_tcp_tls_port(protocol: str, port: int, facts: Optional[dict] = None) -> int:
+    if facts is not None and "tcpTlsPorts" in facts:
+        if protocol == "vmess":
+            return facts.get("vmessTcpTlsPort") or 0
+        available = facts["tcpTlsPorts"]
+        return port if port in available else next(iter(available), 0)
     if protocol == "vmess":
         return _VMESS_TCP_TLS_PORT
     return port if port != _VMESS_TCP_TLS_PORT else 443
@@ -3164,7 +3186,7 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
             continue
         node_id = str(n.get("id") or "")
         node_label = str(n.get("label") or "").strip() or node_display_label(host)
-        reality = _reality_for_node(node_id, tuple(n.get("aliases") or ())) if allowed & set(_REALITY_TRANSPORTS) else {}
+        reality = _reality_for_node(node_id, tuple(n.get("aliases") or ())) if allowed & {"tcp", *_REALITY_TRANSPORTS} else {}
 
         def emit(net: str, sec: str, port: int, mode: str = "", *, label: str = "",
                  remark: str = "", link: str = "", reality_sni: str = "") -> None:
@@ -3214,7 +3236,7 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                 if proto != "vless":
                     continue
                 hop = reality.get("tcp" if net == "reality-tcp" else "xhttp")
-                if not hop:
+                if not hop or reality.get("tcpTlsPorts") == []:
                     continue
                 kind = "TCP" if net == "reality-tcp" else "XHTTP - stream-one"
                 label = f"{node_label} - VLESS - {kind} - REALITY - {username}".strip()
@@ -3223,10 +3245,12 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                                         flow=str(a.get("flow") or ""), remark=label)
                 except Exception:
                     continue
-                emit(net, "tls", 443, "stream-one" if net == "reality-xhttp" else "", label=label, remark=label, link=link, reality_sni=hop["serverName"])
+                emit(net, "tls", hop.get("port") or 443, "stream-one" if net == "reality-xhttp" else "", label=label, remark=label, link=link, reality_sni=hop["serverName"])
                 continue
             if net == "tcp":
-                emit(net, "tls", _raw_tcp_tls_port(proto, tls_port))
+                port = _raw_tcp_tls_port(proto, tls_port, reality)
+                if port:
+                    emit(net, "tls", port)
                 continue
             if net == "grpc":
                 # gRPC needs HTTP/2, which only the TLS listeners negotiate.
@@ -3443,8 +3467,9 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         for network in ("ws", "httpupgrade", "tcp"):
             if network not in allowed:
                 continue
-            port = _raw_tcp_tls_port(proto, direct_tls_port) if network == "tcp" else direct_tls_port
-            out.append(_mk(port, True, network))
+            port = _raw_tcp_tls_port(proto, direct_tls_port, _reality_for_node(LOCAL_NODE_ID)) if network == "tcp" else direct_tls_port
+            if port:
+                out.append(_mk(port, True, network))
             if network != "tcp":
                 out.append(_mk(direct_plain_port, False, network))
         # xHTTP: emit one profile per selected mode (both TLS & nTLS).
@@ -3631,8 +3656,10 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         for network in ("ws", "httpupgrade", "tcp"):
             if network not in allowed:
                 continue
-            port = _raw_tcp_tls_port(proto, direct_tls_port) if network == "tcp" else direct_tls_port
-            out.append(_mk_node(fnode, port, True, network))
+            facts = _reality_for_node(fnode["id"], tuple(fnode.get("aliases") or ())) if network == "tcp" else None
+            port = _raw_tcp_tls_port(proto, direct_tls_port, facts) if network == "tcp" else direct_tls_port
+            if port:
+                out.append(_mk_node(fnode, port, True, network))
             if network != "tcp":
                 out.append(_mk_node(fnode, direct_plain_port, False, network))
         if "xhttp" in allowed:
@@ -3656,17 +3683,18 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
             _rp = _reality_for_node(_nid, _aliases)
             for network in _REALITY_TRANSPORTS:
                 hop = _rp.get("tcp" if network == "reality-tcp" else "xhttp")
-                if network not in allowed or not hop:
+                if network not in allowed or not hop or _rp.get("tcpTlsPorts") == []:
                     continue
                 kind = "TCP" if network == "reality-tcp" else "xHTTP · stream-one"
                 remark = f"{_nlabel} - VLESS - {kind} - REALITY - {a['username']}"
                 link = _reality_uri(a["username"], _nhost, uid, network, hop,
                                     flow=(a.get("flow") or ""), remark=remark)
+                port = hop.get("port") or 443
                 out.append({
-                    "label": f"VLESS · {kind} · REALITY :443", "node": _nlabel, "nodeId": _nid,
+                    "label": f"VLESS · {kind} · REALITY :{port}", "node": _nlabel, "nodeId": _nid,
                     "network": network, "security": "reality",
                     "mode": "stream-one" if network == "reality-xhttp" else "",
-                    "host": _nhost, "address": _nhost, "sni": hop["serverName"], "port": 443,
+                    "host": _nhost, "address": _nhost, "sni": hop["serverName"], "port": port,
                     "path": _xray_path("vless", "xhttp", "stream-one") if network == "reality-xhttp" else "",
                     "link": link, "text": link,
                 })
@@ -16730,10 +16758,13 @@ def _plan_provision_map(plan_row, custom_protocol: str = "", custom_transports: 
                 if narrowed: tr_by_proto[p] = narrowed
         return protos, tr_by_proto
 
-    raw_proto = (_col(plan_row, "protocol") or "ssh").strip() if plan_row else "ssh"
+    raw_proto = (_col(plan_row, "protocol") or "").strip() if plan_row else ""
     tokens = [t.strip().lower() for t in raw_proto.split(",") if t.strip()] or ["ssh"]
     if cust_pr:
-        tokens = [t for t in cust_pr if t in tokens] or tokens
+        eligible = set(tokens)
+        if "xray" in eligible or not raw_proto:
+            eligible.update(("vless", "vmess", "trojan"))
+        tokens = [t for t in cust_pr if t in eligible] or tokens
     protos: list[str] = []
     for t in tokens:
         if t == "xray": protos.append("vless")
@@ -19837,6 +19868,24 @@ def bot_trial_create(inp: BotTrialIn, _: None = Depends(require_internal)):
 
 
 
+@app.get("/bot/catalog")
+def bot_catalog(telegram_id: str, _: None = Depends(require_internal)):
+    if not re.fullmatch(r"[0-9]{1,20}", telegram_id):
+        raise HTTPException(400, "Invalid Telegram user")
+    with db() as c:
+        user = c.execute("SELECT currency FROM bot_users WHERE telegram_id = ?", (telegram_id,)).fetchone()
+        rows = c.execute("SELECT * FROM plans WHERE active = 1 ORDER BY price_cents, id").fetchall()
+    currency = (user["currency"] or "") if user else ""
+    ctx = _currency_ctx(currency)
+    plans = []
+    for row in rows:
+        plan = row_to_plan(row)
+        amount, _ = _plan_price_user_cents(row, currency)
+        plans.append({**plan, "amountUserCents": amount})
+    plans.sort(key=lambda p: (p["amountUserCents"], p["name"].casefold(), p["id"]))
+    return {"plans": plans, "currency": ctx["currency"], "symbol": ctx["symbol"]}
+
+
 class BotOrderIn(BaseModel):
     telegramId: str
     telegramName: str = ""
@@ -20625,13 +20674,14 @@ def bot_admin_verify(inp: BotAdminCheck, _: None = Depends(require_internal)):
 @app.get("/bot/admin/stats")
 def bot_admin_stats(_: None = Depends(require_internal)):
     with db() as c:
+        users = c.execute("SELECT COUNT(*) c FROM bot_users").fetchone()["c"]
         total = c.execute("SELECT COUNT(*) c FROM accounts").fetchone()["c"]
         active = c.execute("SELECT COUNT(*) c FROM accounts WHERE status='active'").fetchone()["c"]
         locked = c.execute("SELECT COUNT(*) c FROM accounts WHERE status IN ('locked','suspended')").fetchone()["c"]
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         today = c.execute("SELECT COALESCE(SUM(rx_bytes+tx_bytes),0) s FROM account_traffic WHERE day=?", (day,)).fetchone()["s"]
     online = sum(1 for v in _LIVE_RATE.values() if (v.get("upBps") or 0) + (v.get("downBps") or 0) > 0)
-    return {"total": int(total), "active": int(active), "locked": int(locked),
+    return {"users": int(users), "total": int(total), "active": int(active), "locked": int(locked),
             "onlineNow": online, "todayBytes": int(today)}
 
 
@@ -22832,6 +22882,7 @@ async def public_node_heartbeat(request: Request):
     explicit_vpn_counters = "vpnSessions" in body and ("rxBytes" in body or "txBytes" in body)
     services = body.get("services") if isinstance(body.get("services"), dict) else None
     nics = body.get("nics") if isinstance(body.get("nics"), list) else None
+    config_status = body.get("configStatus")
     sessions = body.get("sessions") if isinstance(body.get("sessions"), list) else None
     # The node sends the agent server certificate fingerprint on every beat.
     # Keep it here too: this route rewrites the whole beat entry, so omitting
@@ -22870,6 +22921,12 @@ async def public_node_heartbeat(request: Request):
         "installed": True if node_id == LOCAL_NODE_ID else (bool(body.get("installed")) if "installed" in body else bool(prev.get("installed", False))),
         "services": services if services is not None else prev.get("services", {}),
         "nics": nics[:8] if nics is not None else prev.get("nics", []),
+        "configStatus": [
+            {"id": str(item["id"])[:64], "rev": int(_num(item.get("rev"))),
+             "ok": item.get("ok") is True, "error": str(item.get("error") or "")[:500]}
+            for item in config_status[:100]
+            if isinstance(item, dict) and item.get("id")
+        ] if isinstance(config_status, list) else prev.get("configStatus", []),
         "cores": _num(body.get("cores"), _num(prev.get("cores"), 0)),
         "ramTotalBytes": _num(body.get("ramTotalBytes"), _num(prev.get("ramTotalBytes"), 0)),
         "ramUsedBytes": _num(body.get("ramUsedBytes"), _num(prev.get("ramUsedBytes"), 0)),
@@ -24045,7 +24102,7 @@ async def fleet_sub_nodes(request: Request, _: str = Depends(require_auth)):
             existing_configs = json.loads(kv_get(FLEET_ACCOUNT_CONFIGS_KEY, "") or "{}")
         except (TypeError, ValueError):
             existing_configs = {}
-        if isinstance(existing_configs, dict):
+        if isinstance(existing_configs, dict) and body.get("replaceAccountConfigs") is not True:
             acc_clean = {**existing_configs, **acc_clean}
         kv_set(FLEET_ACCOUNT_CONFIGS_KEY, json.dumps(acc_clean, separators=(",", ":")))
     return {"ok": True, "nodes": len(_fleet_nodes_all())}

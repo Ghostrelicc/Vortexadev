@@ -559,12 +559,12 @@ function NodesPage() {
         // old username-only key hid one of them from the node's count.
         const key = `${svc}:${a.username}`;
         if (seen.has(key)) continue;
-        if (!scopeAllowsNode(a.id, r.id, r)) continue;
+        if (!scopeAllowsNode(a, r.id, r)) continue;
         // Count with the SAME rule the server pusher uses (node row protocols
         // + explicit assignment), not the browser-local "service installed"
         // map — that map is empty on a freshly added node, which is what made
         // every new node card read "0 / 0" while accounts were really assigned.
-        if (!nodeAcceptsProtocol(r, svc, accountExplicitlyPicksNode(a.id, r))) continue;
+        if (!nodeAcceptsProtocol(r, svc, accountExplicitlyPicksNode(a, r))) continue;
         seen.add(key);
         b.assigned.push(a);
       }

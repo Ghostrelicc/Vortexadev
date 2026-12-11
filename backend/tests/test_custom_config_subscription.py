@@ -11,8 +11,14 @@ NAMES = {"_clean_fleet_configs", "_custom_config_profiles", "_custom_config_link
 
 
 def load(store):
-    tree = ast.parse(MAIN.read_text())
-    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in NAMES]
+    tree = ast.parse(MAIN.read_text(encoding="utf-8"))
+    body = [
+        node for node in tree.body
+        if (isinstance(node, ast.FunctionDef) and node.name in NAMES)
+        or (isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "REALITY_TCP_SPIDER_PATH" for target in node.targets
+        ))
+    ]
     ns = {
         "json": json, "re": re, "base64": base64, "quote": quote, "Any": Any,
         "kv_get": lambda k, d="": store.get(k, d),
@@ -90,6 +96,7 @@ def test_reality_config_link_uses_node_public_key_and_config_short_id():
     assert len(rows) == 1
     q = parse_qs(urlsplit(rows[0]["link"]).query)
     assert q["security"] == ["reality"] and q["pbk"] == ["PUBKEY123"] and q["sid"] == ["0123456789abcdef"]
+    assert q["spx"] == ["/spider"] and "path" not in q
     assert q["sni"] == ["www.cloudflare.com"] and q["fp"] == ["firefox"] and q["flow"] == ["xtls-rprx-vision"]
     assert urlsplit(rows[0]["link"]).port == 31500
     assert unquote(urlsplit(rows[0]["link"]).fragment) == "DE · Reality CF"

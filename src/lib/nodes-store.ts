@@ -1694,7 +1694,7 @@ export function syncAccountToNodes(
     // `vless-<hex>` id is a display key that no longer exists on panels that
     // migrated to account UUIDs, which is what produced 404s on push.
     const key = String(opts?.accountUuid || accountId || "").trim();
-    const scope = getScope(accountId);
+    const scope = getScope({ id: accountId, accountUuid: opts?.accountUuid });
     intendedNodeIds = Array.isArray(scope?.nodes) ? scope.nodes.slice() : [];
     const res = await fetch(`/api/accounts/${encodeURIComponent(key)}/push-users`, {
       method: "POST",

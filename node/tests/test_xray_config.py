@@ -401,3 +401,16 @@ def test_xhttp_auto_50_mbps_uses_account_mark_and_keeps_inherited_outbound():
     assert marked["protocol"] == source["protocol"]
     assert marked["settings"] == source["settings"]
     assert marked["streamSettings"]["sockopt"]["mark"] > 0
+
+
+def test_reality_uses_only_the_available_public_tls_port(monkeypatch):
+    monkeypatch.setattr(xray_config, "front_ports", lambda: {"tls": [2443], "plain": [], "vmessTls": 2444, "vmessPlain": 0})
+    monkeypatch.setattr(xray_config, "cert_paths", lambda: ("cert", "key"))
+    hop = {"privateKey": "a" * 43, "serverNames": ["vpn.test"], "shortIds": ["0123456789abcdef"]}
+    monkeypatch.setattr(xray_config, "reality_settings", lambda: {"tcp": hop, "xhttp": hop})
+    buckets = {("vless", k): [] for k in ("tcp", "rtcp", "rxh")}
+    buckets[("vmess", "tcp")] = []
+    out = xray_config._front_inbounds(buckets, False)
+    assert [(inbound["tag"], inbound["port"]) for inbound in out if inbound["listen"] == "0.0.0.0"] == [
+        ("reality-tcp", 2443), ("vmess-tcp-tls", 2444),
+    ]

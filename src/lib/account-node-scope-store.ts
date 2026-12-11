@@ -22,13 +22,16 @@
 import type { NodeProtocol, XrayTransport } from "@/lib/nodes-store";
 import { retainEarningsHistory } from "@/lib/node-earnings";
 import {
+  findScopeEntry,
+  scopeAccountKeys,
   scopeAllowsNodeRef,
   scopeListMatchesNode,
+  type ScopeAccountRef,
   type ScopeNodeRef,
 } from "@/lib/account-scope-match";
 
-export { scopeListMatchesNode, scopeExplicitlyPicksNode, scopeAllowsNodeRef } from "@/lib/account-scope-match";
-export type { ScopeNodeRef, ScopeLike } from "@/lib/account-scope-match";
+export { scopeAccountKeys, scopeListMatchesNode, scopeExplicitlyPicksNode, scopeAllowsNodeRef } from "@/lib/account-scope-match";
+export type { ScopeAccountRef, ScopeNodeRef, ScopeLike } from "@/lib/account-scope-match";
 
 export interface AccountNodeScope {
   accountId: string;
@@ -152,7 +155,7 @@ function hydrateFromServer(force = false): Promise<void> {
       const local = readRaw();
       const merged: Record<string, AccountNodeScope> = value && typeof value === "object" && !Array.isArray(value)
         ? { ...value }
-        : {};
+        : { ...local };
       for (const [id, scope] of unconfirmedScopes) {
         if (scope) merged[id] = scope;
         else delete merged[id];
@@ -305,13 +308,13 @@ function readAndMigrate(): Record<string, AccountNodeScope> {
   return migrate(readRaw());
 }
 
-export function getScope(accountId: string): AccountNodeScope {
+export function getScope(accountOrId: string | ScopeAccountRef): AccountNodeScope {
   const all = readAndMigrate();
-  // Decisions key off the canonical account uuid, and nothing else.
-  const storedKey = findScopeKey(all, accountId);
-  const hit = storedKey ? all[storedKey] : undefined;
-  if (hit) return hit;
-  const canon = normalizeAccountKey(accountId);
+  // Decisions use every identity the account is known by — the UUID, its
+  // credential UUID and the protocol-row id are aliases of the same account.
+  const hit = findScopeEntry(all, accountOrId);
+  if (hit) return hit.scope;
+  const canon = scopeAccountKeys(accountOrId)[0] ?? "";
   // A brand-new account is deliberately unassigned. It cannot be pushed until
   // the admin selects at least one concrete node.
   return { accountId: canon, nodes: [], restricted: true, protoByNode: {} };
@@ -323,23 +326,34 @@ export function getScope(accountId: string): AccountNodeScope {
  * await it, otherwise the server rebuilds the node user set from the previous
  * scope and reports "0 accounts scoped to this node".
  */
-export function saveScope(scope: AccountNodeScope): Promise<boolean> {
+export function saveScope(
+  scope: AccountNodeScope,
+  account?: string | ScopeAccountRef,
+): Promise<boolean> {
   const all = readAndMigrate();
-  // Auto-set `restricted` when the caller persists a non-empty nodes list.
-  // The UI is expected to set it explicitly too, but this belt-and-braces
-  // step means a scope committed with a real picked list can never fall
-  // back to an unassigned state just because the caller forgot the flag.
-  const canon = normalizeAccountKey(scope.accountId);
-  const previousKey = findScopeKey(all, scope.accountId);
-  const previous = previousKey ? all[previousKey] : undefined;
-  if (previousKey && previousKey !== canon) delete all[previousKey];
+  // Resolve the entry the admin is editing. Legacy panels keyed assignments by
+  // the account UUID; newer saves pass the protocol-row id. Updating the row
+  // that already exists (instead of creating a second alias) keeps one
+  // authoritative entry, and clearing the other aliases stops a stale non-empty
+  // duplicate from shadowing a later "remove every node" save on the server.
+  const ref = account ?? scope.accountId;
+  const existing = findScopeEntry(all, ref);
+  const canon = normalizeAccountKey(existing?.key || scope.accountId || scopeAccountKeys(ref)[0]);
+  const previous = existing?.scope;
+  const stale = new Set<string>();
+  for (const alias of scopeAccountKeys(ref)) {
+    const key = findScopeKey(all, alias);
+    if (key && key !== canon) stale.add(key);
+  }
+  if (existing?.key && existing.key !== canon) stale.add(existing.key);
+  for (const key of stale) delete all[key];
   const next: AccountNodeScope = { ...scope, accountId: canon };
   next.earningsNodeHistory = retainEarningsHistory(previous, next);
   if (!next.restricted && Array.isArray(next.nodes) && next.nodes.length > 0) {
     next.restricted = true;
   }
   all[canon] = next;
-  const persisted = write(all, previousKey && previousKey !== canon ? [previousKey] : []);
+  const persisted = write(all, [...stale]);
   // Assigning an account to a node IS the admin action that provisions it.
   // Without this, auto-discovered nodes stayed `provisioned: false` forever and
   // `scopeAllowsNode()` reported "0 accounts scoped to this node" no matter what
@@ -352,24 +366,28 @@ export function saveScope(scope: AccountNodeScope): Promise<boolean> {
   return persisted;
 }
 
-export function clearScope(accountId: string): Promise<boolean> {
+export function clearScope(accountOrId: string | ScopeAccountRef): Promise<boolean> {
   const all = readAndMigrate();
-  const storedKey = findScopeKey(all, accountId);
-  if (storedKey) delete all[storedKey];
-  // Always name the account as removed, even when this tab holds no entry for
+  const keys = new Set<string>();
+  for (const alias of scopeAccountKeys(accountOrId)) {
+    const storedKey = findScopeKey(all, alias);
+    if (storedKey) keys.add(storedKey);
+  }
+  for (const key of keys) delete all[key];
+  // Always name every alias as removed, even when this tab holds no entry for
   // it: the write merges onto the panel's map, and a removal it does not know
   // about would simply come back.
-  const removed = [...new Set([storedKey, normalizeAccountKey(accountId)].filter(Boolean) as string[])];
+  const removed = [...new Set([...keys, ...scopeAccountKeys(accountOrId)])];
   return write(all, removed);
 }
 
 export function scopeAllowsNode(
-  accountId: string,
+  accountOrId: string | ScopeAccountRef,
   nodeId: string,
   node?: ScopeNodeRef,
 ): boolean {
   // One rule, shared with the panel process — see account-scope-match.ts.
-  return scopeAllowsNodeRef(getScope(accountId), {
+  return scopeAllowsNodeRef(getScope(accountOrId), {
     id: nodeId,
     uuid: node?.uuid,
     provisioned: node?.provisioned,
@@ -377,8 +395,11 @@ export function scopeAllowsNode(
 }
 
 /** True when the admin explicitly ticked this node for this account. */
-export function accountExplicitlyPicksNode(accountId: string, node: ScopeNodeRef | string): boolean {
-  const s = getScope(accountId);
+export function accountExplicitlyPicksNode(
+  accountOrId: string | ScopeAccountRef,
+  node: ScopeNodeRef | string,
+): boolean {
+  const s = getScope(accountOrId);
   return !!s.restricted && scopeListMatchesNode(s.nodes, node);
 }
 
@@ -403,18 +424,22 @@ export function accountExplicitlyPicksNode(accountId: string, node: ScopeNodeRef
  * Always go through this helper.
  */
 export function homeNodesFor(
-  accountId: string,
+  accountOrId: string | ScopeAccountRef,
   availableIds: Set<string> | Iterable<string>,
   _masterId: string,
 ): string[] {
-  const s = getScope(accountId);
+  const s = getScope(accountOrId);
   if (!s.restricted) return [];
   const idSet = availableIds instanceof Set ? availableIds : new Set(availableIds);
   return s.nodes.filter((n) => idSet.has(n));
 }
 
-export function scopeAllowsProtocol(accountId: string, nodeId: string, proto: NodeProtocol): boolean {
-  const s = getScope(accountId);
+export function scopeAllowsProtocol(
+  accountOrId: string | ScopeAccountRef,
+  nodeId: string,
+  proto: NodeProtocol,
+): boolean {
+  const s = getScope(accountOrId);
   if (s.protocols && s.protocols.length) return s.protocols.includes(proto);
   const list = s.protoByNode[nodeId];
   if (!list) return true;
@@ -422,13 +447,21 @@ export function scopeAllowsProtocol(accountId: string, nodeId: string, proto: No
 }
 
 /** True when the admin has explicitly hidden this transport's config on this node. */
-export function isTransportHiddenOnNode(accountId: string, nodeId: string, transport: XrayTransport): boolean {
-  const s = getScope(accountId);
+export function isTransportHiddenOnNode(
+  accountOrId: string | ScopeAccountRef,
+  nodeId: string,
+  transport: XrayTransport,
+): boolean {
+  const s = getScope(accountOrId);
   return Boolean(s.hiddenByNode?.[nodeId]?.includes(transport));
 }
 
-export function scopeAllowsTransport(accountId: string, nodeId: string, transport: XrayTransport): boolean {
-  const s = getScope(accountId);
+export function scopeAllowsTransport(
+  accountOrId: string | ScopeAccountRef,
+  nodeId: string,
+  transport: XrayTransport,
+): boolean {
+  const s = getScope(accountOrId);
   if (s.transports && s.transports.length) return s.transports.includes(transport);
   const list = s.transportsByNode?.[nodeId];
   if (!list) return true;

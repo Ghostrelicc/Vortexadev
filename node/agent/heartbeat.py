@@ -2146,6 +2146,7 @@ async def run(cfg: Config, interval: float = 3.0) -> None:
                     "installed": _install_complete(),
                     **_install_domains(),
                     "reality": _reality_public(),
+                    "configStatus": _config_status(),
                     "wireguard": _wireguard_public(),
                     "mtproto": _mtproto_public(),
                     "services": svcstat.sample(),

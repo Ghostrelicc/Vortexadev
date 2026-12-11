@@ -2,6 +2,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { requireAdmin } from "@/lib/panel-security";
 import { agentCallFrom, agentFetch } from "@/lib/fleet.server";
+import { kvGet } from "@/lib/panel-store.server";
+import { nodeCustomConfigs } from "@/lib/node-configs.server";
 
 /**
  * Mirror the panel's node fleet (and per-account node scope) into the MASTER
@@ -33,10 +35,28 @@ export const Route = createFileRoute("/api/fleet/sub-nodes")({
         if (!parsed.success) {
           return Response.json({ ok: false, error: "invalid fleet payload" }, { status: 400 });
         }
+        const savedAccountConfigs = kvGet("panel:kv:accountConfigs.v1");
+        const nodes = parsed.data.nodes;
+        const configs = nodes?.flatMap((node) =>
+          typeof node.id === "string"
+            ? nodeCustomConfigs({
+                id: node.id,
+                uuid: Array.isArray(node.aliases) ? node.aliases.find((ref) => typeof ref === "string" && ref !== node.id) : undefined,
+              }).filter((config) => config.enabled)
+            : [],
+        );
         const result = await agentFetch<Record<string, unknown>>(
           agentCallFrom(request),
           "/fleet/sub-nodes",
-          { method: "POST", body: JSON.stringify(parsed.data) },
+          {
+            method: "POST",
+            body: JSON.stringify({
+              ...parsed.data,
+              configs,
+              accountConfigs: savedAccountConfigs ?? undefined,
+              replaceAccountConfigs: savedAccountConfigs != null,
+            }),
+          },
         );
         if (!result) {
           return Response.json({ ok: false, error: "agent unreachable" }, { status: 502 });

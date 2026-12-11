@@ -179,8 +179,10 @@ def _env_values() -> dict:
 
 def front_ports(env: dict | None = None) -> dict:
     """Public ports Xray may bind directly; omitted ports stay with nginx."""
-    env = _env_values() if env is None else env
+    return _configured_front_ports(_env_values() if env is None else env)
 
+
+def _configured_front_ports(env: dict) -> dict:
     def nums(key: str, legacy_key: str, defaults: tuple[int, ...]) -> list[int]:
         # An explicitly empty plural value is meaningful: render-config.sh
         # writes it when nginx (for example the co-located panel) owns every
@@ -411,11 +413,16 @@ def reality_settings(env: dict | None = None) -> dict[str, dict] | None:
         if port == "443" and target.rsplit(":", 1)[-1] != "80" and not forward_dest:
             forward_dest = target
             selected_names = [n.strip() for n in names.split(";") if re.fullmatch(r"[A-Za-z0-9.-]+", n.strip())]
-    if str(env.get("REALITY_FORWARD") or "").strip() == "1" and forward_dest:
+    if str(env.get("REALITY_FORWARD") or "").strip() == "1" and forward_dest and 443 in _configured_front_ports(env)["tls"]:
         hops["xhttp"]["forwardDest"] = forward_dest
         for hop in hops.values():
             hop["serverNames"] = selected_names + [n for n in hop["serverNames"] if n not in selected_names]
     return hops
+
+
+def reality_front_port(ports: dict) -> int:
+    tls = ports["tls"]
+    return 443 if 443 in tls else (tls[0] if tls else 0)
 
 
 def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
@@ -455,14 +462,15 @@ def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
         return {"tag": tag, "listen": "127.0.0.1" if kind == "rxh" else "0.0.0.0", "port": port, "protocol": "vless", "settings": {"clients": clients, "decryption": "none"}, "streamSettings": stream, "sniffing": sniffing}
 
     if cert[0]:
+        reality_port = reality_front_port(ports)
         for port in ports["tls"]:
             # Only :443 is moved behind REALITY, and only when BOTH hop envs validate.
-            if port == 443 and reality:
+            if port == reality_port and reality:
                 if reality["tcp"]["privateKey"] == reality["xhttp"]["privateKey"]:
                     # Shared fleet credentials authenticate at the first TLS hop.
                     # Dispatch decrypted HTTP to XHTTP rather than asking a second
                     # REALITY hop to authenticate the identical ClientHello.
-                    tcp = reality_front("reality-tcp", 443, "rtcp", reality["tcp"], FRONT_TLS_LOOPBACK_PORT)
+                    tcp = reality_front("reality-tcp", port, "rtcp", reality["tcp"], FRONT_TLS_LOOPBACK_PORT)
                     tcp["settings"]["fallbacks"] = [{"dest": f"127.0.0.1:{REALITY_XHTTP_LOOPBACK_PORT}", "xver": 1}]
                     tls_settings = tcp["streamSettings"]["realitySettings"]
                     for key in ("serverNames", "shortIds"):
@@ -475,7 +483,7 @@ def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
                         tcp["streamSettings"]["realitySettings"]["xver"] = 0
                     out += [tcp, xh, vless_front("front-tls-443", FRONT_TLS_LOOPBACK_PORT, True, "127.0.0.1")]
                 else:
-                    out += [reality_front("reality-tcp", 443, "rtcp", reality["tcp"], REALITY_XHTTP_LOOPBACK_PORT), reality_front("reality-xhttp", REALITY_XHTTP_LOOPBACK_PORT, "rxh", reality["xhttp"], FRONT_TLS_LOOPBACK_PORT), vless_front("front-tls-443", FRONT_TLS_LOOPBACK_PORT, True, "127.0.0.1")]
+                    out += [reality_front("reality-tcp", port, "rtcp", reality["tcp"], REALITY_XHTTP_LOOPBACK_PORT), reality_front("reality-xhttp", REALITY_XHTTP_LOOPBACK_PORT, "rxh", reality["xhttp"], FRONT_TLS_LOOPBACK_PORT), vless_front("front-tls-443", FRONT_TLS_LOOPBACK_PORT, True, "127.0.0.1")]
             else: out.append(vless_front(f"front-tls-{port}", port, True))
     for port in ports["plain"]: out.append(vless_front(f"front-plain-{port}", port, False))
     if ports["vmessTls"] and cert[0]: out.append({"tag":"vmess-tcp-tls","listen":"0.0.0.0","port":ports["vmessTls"],"protocol":"vmess","settings":{"clients":buckets[("vmess","tcp")],"disableInsecureEncryption":False},"streamSettings":_tcp_stream(cert,["http/1.1"]),"sniffing":sniffing})
