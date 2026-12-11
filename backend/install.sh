@@ -957,129 +957,119 @@ build_web_ui || warn "SPA build failed — panel will not load until you run 'vo
 
 # --------------------------------------------------------------------------
 say "Installing acme.sh"
-if [[ ! -x "$HOME/.acme.sh/acme.sh" ]]; then
+ACME_HOME="$HOME/.acme.sh"
+ACME="$ACME_HOME/acme.sh"
+if [[ ! -x "$ACME" ]]; then
   curl -fsSL https://get.acme.sh | sh -s email=admin@"${PANEL_DOMAIN#*.}"
 fi
-ACME=~/.acme.sh/acme.sh
 "$ACME" --set-default-ca --server letsencrypt
 
 mkdir -p "$CONF_DIR/certs" "$CONF_DIR/uploads" /var/lib/autoscript
 CERT_DIR="$CONF_DIR/certs"
 
-cert_exists() {
-  # returns 0 if acme.sh already has a cert directory for $1 (ecc or rsa)
-  [[ -d "$HOME/.acme.sh/${1}_ecc" ]] || [[ -d "$HOME/.acme.sh/${1}" ]]
-}
-
-cert_file_for() {
-  local d="$1"
-  for p in "$HOME/.acme.sh/${d}_ecc/fullchain.cer" "$HOME/.acme.sh/${d}/fullchain.cer"; do
-    [[ -s "$p" ]] && { printf '%s' "$p"; return 0; }
+cert_cache_kind() {
+  local primary="$1" min_seconds="$2"
+  shift 2
+  local kind cache file names need usable
+  for kind in ecc rsa; do
+    cache="$ACME_HOME/$primary"
+    [[ "$kind" == ecc ]] && cache="${cache}_ecc"
+    file="$cache/fullchain.cer"
+    [[ -s "$file" && -s "$cache/$primary.key" ]] || continue
+    openssl x509 -in "$file" -checkend "$min_seconds" -noout >/dev/null 2>&1 || continue
+    names="$(openssl x509 -in "$file" -noout -ext subjectAltName 2>/dev/null | grep -oE 'DNS:[^,[:space:]]+' | sed 's/^DNS://')" || continue
+    usable=1
+    for need in "$@"; do
+      if grep -Fqix -- "$need" <<< "$names"; then
+        continue
+      fi
+      if [[ "$need" != \*.* && "$need" == *.* ]] && grep -Fqix -- "*.${need#*.}" <<< "$names"; then
+        continue
+      fi
+      usable=0
+      break
+    done
+    if [[ "$usable" == 1 ]]; then
+      printf '%s' "$kind"
+      return 0
+    fi
   done
   return 1
 }
 
-# Is there already a live cert that covers every domain we need and is valid
-# for more than 30 days? If so we reuse it instead of asking Let's Encrypt for
-# a new one (avoids burning rate limits on every reinstall).
-cert_is_usable() {
-  local primary="$1"; shift
-  local file
-  file="$(cert_file_for "$primary")" || return 1
-  openssl x509 -in "$file" -checkend 2592000 >/dev/null 2>&1 || return 1
-  local names
-  names="$(openssl x509 -in "$file" -noout -text 2>/dev/null | tr -d ' ' | grep -o 'DNS:[^,]*' | sed 's/^DNS://')"
-  local need
-  for need in "$@"; do
-    [[ -z "$need" ]] && continue
-    if ! printf '%s\n' "$names" | grep -qix -e "$need" -e "\*.${need#*.}"; then
-      return 1
-    fi
-  done
-  return 0
-}
+issue_http01() (
+  if systemctl is-active --quiet nginx; then
+    trap 'systemctl start nginx >/dev/null 2>&1 || warn "Could not restart nginx after HTTP-01."' EXIT
+    systemctl stop nginx || return 1
+  fi
+  "$ACME" --issue --standalone "$@"
+)
 
 issue_cert() {
-  # $1 = "wildcard"|"single". Only pass --force when a cert already exists,
-  # so fresh installs run a normal issuance and reinstalls refresh cleanly
-  # (e.g. a cert issued 10 min ago won't abort with "domain already exists").
-  local mode="$1" rc=0 force=""
-  if [[ "$mode" == "wildcard" ]]; then
-    if cert_is_usable "$ROOT_DOMAIN" "$ROOT_DOMAIN" "*.$ROOT_DOMAIN"; then
-      ok "Existing wildcard cert for ${ROOT_DOMAIN} is still valid — reusing it"
-      return 0
-    fi
-    cert_exists "$ROOT_DOMAIN" && { force="--force"; say "Existing cert for ${ROOT_DOMAIN} found — reissuing with --force"; }
-    "$ACME" --issue --dns "$DNS_API" -d "$ROOT_DOMAIN" -d "*.$ROOT_DOMAIN" --keylength ec-256 $force || rc=$?
-  else
-    # Include VPN_DOMAIN and SUB_DOMAIN as SANs so xray/nginx present a valid
-    # cert on every hostname served by this box (fixes TLS handshake failures
-    # on the VPN or subscription hostname when they differ from the panel).
-    local san_args=(-d "$PANEL_DOMAIN") need=("$PANEL_DOMAIN")
-    if [[ -n "${VPN_DOMAIN:-}" && "$VPN_DOMAIN" != "$PANEL_DOMAIN" ]]; then
-      san_args+=(-d "$VPN_DOMAIN"); need+=("$VPN_DOMAIN")
-    fi
-    if [[ -n "${SUB_DOMAIN:-}" && "$SUB_DOMAIN" != "$PANEL_DOMAIN" && "$SUB_DOMAIN" != "${VPN_DOMAIN:-}" ]]; then
-      san_args+=(-d "$SUB_DOMAIN"); need+=("$SUB_DOMAIN")
-    fi
-    if cert_is_usable "$PANEL_DOMAIN" "${need[@]}"; then
-      ok "Existing cert for ${PANEL_DOMAIN} already covers ${need[*]} and is still valid — reusing it"
-      return 0
-    fi
-    cert_exists "$PANEL_DOMAIN" && { force="--force"; say "Existing cert for ${PANEL_DOMAIN} (+SANs) found — reissuing with --force"; }
-    # Standalone http-01 needs :80. Free it, but ALWAYS put nginx back: if the
-    # issuance fails or the script is interrupted here, a stopped nginx leaves
-    # the panel domain answering nothing at all.
-    local nginx_was_running=0
-    systemctl is-active --quiet nginx && nginx_was_running=1
-    systemctl stop nginx 2>/dev/null || true
-    # Anything else still squatting :80 (a stale node vhost worker, an aborted
-    # standalone acme run) makes issuance fail with a confusing bind error.
-    fuser -k 80/tcp >/dev/null 2>&1 || true
-    "$ACME" --issue --standalone "${san_args[@]}" --keylength ec-256 $force || rc=$?
-    if [[ "$nginx_was_running" == "1" ]]; then
-      nginx -t >/dev/null 2>&1 && systemctl start nginx >/dev/null 2>&1 || true
-    fi
+  local mode="$1" primary="$2" rc=0 domain
+  shift 2
+  local args=() force=()
+  if cert_cache_kind "$primary" 2592000 "$@" >/dev/null; then
+    ok "Existing certificate for ${primary} still covers $* — reusing it"
+    return 0
   fi
-  # rc=2 means "cert not renewed yet" — fine, we just install the existing one.
-  if [[ $rc -ne 0 && $rc -ne 2 ]]; then
-    warn "acme.sh issue failed (rc=$rc). If the cert already exists this is safe to ignore."
+  if [[ -s "$ACME_HOME/${primary}_ecc/fullchain.cer" ]]; then
+    force=(--force)
+  fi
+  for domain in "$@"; do
+    args+=(-d "$domain")
+  done
+  if [[ "$mode" == wildcard ]]; then
+    "$ACME" --issue --dns "$DNS_API" "${args[@]}" --keylength ec-384 "${force[@]}" || rc=$?
+  else
+    issue_http01 "${args[@]}" --keylength ec-384 "${force[@]}" || rc=$?
+  fi
+  if [[ "$rc" != 0 && "$rc" != 2 ]]; then
+    warn "acme.sh could not issue a certificate (exit code $rc)."
+    return "$rc"
   fi
 }
 
-
-# TLS must never hard-fail the install on the spot. If issuance or install
-# doesn't produce usable cert files (bad DNS, domain not pointed here yet,
-# rate limit...), we explain what happened and let the operator enter a
-# different domain and try again, as many times as they need.
 tls_attempt() {
-  umask 077
-  rm -f "$CERT_DIR/fullchain.pem" "$CERT_DIR/privkey.pem" 2>/dev/null || true
+  local mode=single primary="$PANEL_DOMAIN" kind
+  local required=("$PANEL_DOMAIN") install_args=()
   if [[ "$TLS_MODE" == "2" ]]; then
+    mode=wildcard
+    primary="$ROOT_DOMAIN"
+    required=("$ROOT_DOMAIN" "*.$ROOT_DOMAIN")
     say "Issuing wildcard cert for *.${ROOT_DOMAIN} via ${DNS_API}"
-    issue_cert wildcard
-    "$ACME" --install-cert -d "$ROOT_DOMAIN" --ecc \
-       --fullchain-file "$CERT_DIR/fullchain.pem" \
-       --key-file       "$CERT_DIR/privkey.pem"  \
-       --reloadcmd     "systemctl reload-or-restart nginx; systemctl restart autoscript-agent xray 2>/dev/null || true" \
-       || true
   else
-    say "Issuing single-domain cert for ${PANEL_DOMAIN}${VPN_DOMAIN:+, ${VPN_DOMAIN}}${SUB_DOMAIN:+, ${SUB_DOMAIN}} via HTTP-01"
-    issue_cert single
-    "$ACME" --install-cert -d "$PANEL_DOMAIN" --ecc \
-       --fullchain-file "$CERT_DIR/fullchain.pem" \
-       --key-file       "$CERT_DIR/privkey.pem"  \
-       --reloadcmd     "systemctl reload-or-restart nginx; systemctl restart autoscript-agent xray 2>/dev/null || true" \
-       || true
+    if [[ -n "${VPN_DOMAIN:-}" && "$VPN_DOMAIN" != "$PANEL_DOMAIN" ]]; then
+      required+=("$VPN_DOMAIN")
+    fi
+    if [[ -n "${SUB_DOMAIN:-}" && "$SUB_DOMAIN" != "$PANEL_DOMAIN" && "$SUB_DOMAIN" != "${VPN_DOMAIN:-}" ]]; then
+      required+=("$SUB_DOMAIN")
+    fi
+    say "Issuing certificate for ${required[*]} via HTTP-01"
   fi
+  issue_cert "$mode" "$primary" "${required[@]}" || return 1
+  kind="$(cert_cache_kind "$primary" 0 "${required[@]}")" || {
+    warn "acme.sh has no usable certificate and key for ${required[*]}."
+    return 1
+  }
+  if [[ "$kind" == ecc ]]; then
+    install_args=(--ecc)
+  fi
+  "$ACME" --install-cert -d "$primary" "${install_args[@]}" \
+     --fullchain-file "$CERT_DIR/fullchain.pem" \
+     --key-file "$CERT_DIR/privkey.pem" \
+     --reloadcmd "systemctl reload-or-restart nginx; systemctl restart autoscript-agent xray 2>/dev/null || true" || return 1
   [[ -s "$CERT_DIR/fullchain.pem" && -s "$CERT_DIR/privkey.pem" ]]
 }
 
 while ! tls_attempt; do
   echo
   warn "TLS could not be issued for ${BLD}${PANEL_DOMAIN}${RST}."
-  echo "  Common causes: the domain's A record doesn't point to this server yet,"
-  echo "  port 80 is blocked, or Let's Encrypt rate-limited this hostname."
+  if [[ "$TLS_MODE" == "2" ]]; then
+    echo "  Check the DNS provider credentials and any DNS-01 error above."
+  else
+    echo "  Check the exact ACME error above, the hostname's DNS records, and port 80."
+  fi
   echo "  The installer has NOT failed — you can point DNS and retry, or use a"
   echo "  different domain right now."
   echo

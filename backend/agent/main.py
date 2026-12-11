@@ -25276,7 +25276,7 @@ def settings_subscription_cert(user: str = Depends(require_auth)):
             root = root_guess
             issue = subprocess.run(
                 [acme, "--issue", "--dns", dns_provider, "-d", root, "-d", f"*.{root}",
-                 "--keylength", "ec-256"],
+                 "--keylength", "ec-384"],
                 capture_output=True, text=True, timeout=180,
             )
             install_domain = root
@@ -25285,7 +25285,7 @@ def settings_subscription_cert(user: str = Depends(require_auth)):
             subprocess.run(["systemctl", "stop", "nginx"], capture_output=True, timeout=30)
             try:
                 issue = subprocess.run(
-                    [acme, "--issue", "--standalone", "-d", domain, "--keylength", "ec-256"],
+                    [acme, "--issue", "--standalone", "-d", domain, "--keylength", "ec-384"],
                     capture_output=True, text=True, timeout=180,
                 )
             finally:
@@ -25397,13 +25397,13 @@ def _reissue_vpn_cert(actor: str = "system") -> dict:
             # panel would leak the admin hostname into the SAN of a VPN cert.
             if tls_mode == "wildcard" and host != panel_host:
                 parent = ".".join(host.split(".")[-2:])
-                args = [acme, "--issue", "--dns", dns_provider, "--keylength", "ec-256",
+                args = [acme, "--issue", "--dns", dns_provider, "--keylength", "ec-384",
                         "-d", host, "-d", f"*.{parent}"]
                 r = subprocess.run(args, capture_output=True, text=True, timeout=240)
             else:
                 # nginx mode keeps :80 up for other hostnames on this same VPS
                 r = subprocess.run(
-                    [acme, "--issue", "--nginx", "--keylength", "ec-256", "-d", host],
+                    [acme, "--issue", "--nginx", "--keylength", "ec-384", "-d", host],
                     capture_output=True, text=True, timeout=240,
                 )
                 if r.returncode not in (0, 2):
@@ -25411,7 +25411,7 @@ def _reissue_vpn_cert(actor: str = "system") -> dict:
                     subprocess.run(["systemctl", "stop", "nginx"], capture_output=True, timeout=30)
                     try:
                         r = subprocess.run(
-                            [acme, "--issue", "--standalone", "--keylength", "ec-256", "-d", host],
+                            [acme, "--issue", "--standalone", "--keylength", "ec-384", "-d", host],
                             capture_output=True, text=True, timeout=240,
                         )
                     finally:
