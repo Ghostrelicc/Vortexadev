@@ -437,3 +437,67 @@ def test_remote_only_zivpn_plan_stays_out_of_local_passwords(monkeypatch):
             {"id": "local-01", "master": True, "aliases": ["uuid-local"]},
         ])
         assert main._zivpn_account_passwords() == ["local-pass"]
+
+
+def test_home_exposes_referral_and_redemption_outside_wallet():
+    markup = bot.user_home_kb({"referralEnabled": True, "features": {
+        "buy": True, "wallet": True, "referrals": True, "giftCodes": True, "coupons": True,
+    }})
+    actions = {button.callback_data for row in markup.inline_keyboard for button in row}
+    assert {"u:buy", "u:wal", "u:ref", "u:gift", "u:coup"} <= actions
+
+
+def test_wallet_funding_separates_deposits_and_gifts(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE wallet_txns (id INTEGER, ts TEXT, telegram_id TEXT, track TEXT,
+                delta INTEGER, balance_after INTEGER, kind TEXT, ref TEXT, note TEXT, admin_actor TEXT);
+            CREATE TABLE bot_users (telegram_id TEXT PRIMARY KEY, currency TEXT);
+            CREATE TABLE referral_earnings_log (telegram_id TEXT, points INTEGER);
+            CREATE TABLE topup_requests (status TEXT);
+            CREATE TABLE prepaid_requests (status TEXT);
+            INSERT INTO bot_users VALUES ('42','USD'), ('43','PKR');
+            INSERT INTO wallet_txns VALUES
+                (1,'','42','money',5000,5000,'topup','','','admin'),
+                (2,'','42','money',105000,110000,'gift','','','admin'),
+                (3,'','42','money',-5000,105000,'spend','','',''),
+                (4,'','43','money',25000,25000,'topup','','','admin');
+        """)
+
+        @contextmanager
+        def database():
+            yield connection
+
+        monkeypatch.setattr(main, "db", database)
+        monkeypatch.setattr(main, "_currency_ctx", lambda: {"baseCurrency": "USD"})
+        funding = {row["currency"]: row for row in main.wallet_summary()["funding"]}
+        assert funding["USD"] == {"currency": "USD", "paidCents": 5000, "giftedCents": 105000}
+        assert funding["PKR"]["paidCents"] == 25000
+
+
+def test_purchased_accounts_are_paginated_without_exposing_credentials(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE accounts (id TEXT PRIMARY KEY, username TEXT, status TEXT,
+                plan_id TEXT, payment_order_id TEXT, created_at TEXT, password TEXT);
+            CREATE TABLE plans (id TEXT PRIMARY KEY, name TEXT);
+            CREATE TABLE payments (id TEXT PRIMARY KEY, status TEXT);
+            INSERT INTO plans VALUES ('plan-a','Monthly');
+            INSERT INTO payments VALUES ('approved','approved'), ('pending','pending');
+            INSERT INTO accounts VALUES ('trial','Trial','trial','plan-a','','2026-12-12','secret'),
+              ('awaiting','Pending','pending','plan-a','pending','2026-12-12','secret');
+        """)
+        connection.executemany("INSERT INTO accounts VALUES (?,?,'active','plan-a','approved','2026-12-12','secret')",
+                               [(f"paid-{number}", f"Buyer {number}") for number in range(9)])
+
+        @contextmanager
+        def database():
+            yield connection
+
+        monkeypatch.setattr(main, "db", database)
+        first = main.bot_admin_purchased_accounts(0)
+        second = main.bot_admin_purchased_accounts(1)
+        assert len(first["items"]) == 8 and first["hasMore"]
+        assert second == {"items": [{"id": "paid-0", "username": "Buyer 0", "status": "active", "planName": "Monthly"}], "hasMore": False}

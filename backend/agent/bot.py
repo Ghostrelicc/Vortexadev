@@ -24,7 +24,7 @@ import uuid as _uuid
 from datetime import datetime
 
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 import httpx
 from telegram import (
@@ -523,21 +523,29 @@ def _section_buttons(u: dict, section_id: str) -> list[InlineKeyboardButton]:
 
 def user_home_kb(u: dict) -> InlineKeyboardMarkup:
     actions = (
-        ("Buy a plan", "u:buy", "buy"),
-        ("My subscriptions", "u:me", "myAccounts"),
-        ("Wallet", "u:wal", "wallet"),
-        ("Support", "u:sup", "support"),
+        ("🛒 Buy a plan", "u:buy", "buy"),
+        ("📱 My subscriptions", "u:me", "myAccounts"),
+        ("💳 Wallet", "u:wal", "wallet"),
+        ("💬 Get support", "u:sup", "support"),
+        ("🤝 Invite & earn", "u:ref", "referrals"),
+        ("🎁 Redeem gift", "u:gift", "giftCodes"),
+        ("🏷 Use coupon", "u:coup", "coupons"),
+        ("📊 My usage", "u:usage:24h", "usageLogs"),
     )
     available = [InlineKeyboardButton(label, callback_data=callback)
-                 for label, callback, feature in actions if feat(u, feature)]
-    rows = [available[i:i + 2] for i in range(0, len(available), 2)]
+                 for label, callback, feature in actions
+                 if feat(u, feature) and (feature != "referrals" or u.get("referralEnabled"))]
     if u.get("canTrial") and feat(u, "trial"):
-        rows.append([InlineKeyboardButton("Try for free", callback_data="u:trial")])
+        available.append(InlineKeyboardButton("✨ Try for free", callback_data="u:trial"))
+    if feat(u, "currencySwitch"):
+        target = "PKR" if str(u.get("currency") or "USD").upper() == "USD" else "USD"
+        available.append(InlineKeyboardButton(f"💱 Switch to {target}", callback_data=f"u:cur:{target}"))
+    if feat(u, "topup") and not feat(u, "wallet"):
+        available.append(InlineKeyboardButton("➕ Top up balance", callback_data="u:wtop"))
+    if feat(u, "profile"):
+        available.append(InlineKeyboardButton("👤 My profile", callback_data="u:prof"))
+    rows = [available[i:i + 2] for i in range(0, len(available), 2)]
     more = []
-    if _section_buttons(u, "manage"):
-        more.append(InlineKeyboardButton("Account tools", callback_data="u:manage"))
-    if not feat(u, "wallet") and _section_buttons(u, "billing"):
-        more.append(InlineKeyboardButton("Billing & rewards", callback_data="u:billing"))
     if u.get("isAdmin") and feat(u, "adminPanel"):
         more.append(InlineKeyboardButton("Admin console", callback_data="a:home"))
     if more:
@@ -621,7 +629,7 @@ async def user_home(update: Update, context: ContextTypes.DEFAULT_TYPE, ref: str
         body += "\n\nOpen My subscriptions to review or renew your plans."
     rstat = (u.get("referralStatus") or "").lower()
     if rstat == "attributed":
-        body += "\n\n🤝 <i>Invited by a friend — open <b>Referrals</b> to see your bonus and invite others.</i>"
+        body += "\n\n🤝 <i>Invited by a friend — open <b>Invite &amp; earn</b> to see your bonus and invite others.</i>"
     elif rstat == "already":
         body += "\n\n⚠️ <i>You’ve already been referred by someone — a user can only be referred once.</i>"
     elif rstat == "notnew":
@@ -868,7 +876,7 @@ def _acc_action_kb(aid: str, *, is_ssh: bool, proto: str,
         rows.append([InlineKeyboardButton("Show QR", callback_data=f"u:qr:{aid}"),
                      InlineKeyboardButton("Download setup", callback_data=f"u:dl:{aid}")])
     rows.append([InlineKeyboardButton("Renew plan", callback_data="u:buy"),
-                 InlineKeyboardButton("Usage history", callback_data=f"u:hi:{aid}")])
+                 InlineKeyboardButton("📊 Usage history", callback_data=f"u:hi:{aid}")])
     rows.append([InlineKeyboardButton("🗑 Delete account", callback_data=f"u:delc:{aid}")])
     rows.append(nav_row(home_cb="u:home", back_cb="u:me", refresh_cb=f"u:acc:{aid}"))
     return InlineKeyboardMarkup(rows)
@@ -1967,193 +1975,59 @@ def _rewards_received_block(u: dict) -> str:
 
 
 def _referral_howto(u: dict) -> str:
+    rewards = u.get("referralRewards") or {}
+    per = rewards.get("perReferrer") or {}
+    enabled = rewards.get("enabled") is not False
+    symbol = h(u.get("currencySymbol") or "$")
 
-    """Plain-language explainer: how to earn from referrals."""
-    sym = u.get("currencySymbol") or "$"
-    ppu = int(u.get("pointsPerUnit") or 300)
-    signup = int(u.get("pointsPerSignup") or 0)
-    per_ref = int(u.get("pointsPerReferrer") or 0)
-    per_referee = int(u.get("pointsPerReferee") or 0)
-    max_per = int(u.get("refMaxPerUser") or 0)
-    wb = u.get("welcomeBonus") or {}
-    wb_on = bool(wb.get("enabled"))
-    wb_pts = int(wb.get("points") or 0)
-    wb_top = int(wb.get("topupCents") or 0)
-    rr = u.get("referralRewards") or {}
-    rr_on = rr.get("enabled") is not False  # default on
-    per = (rr.get("perReferrer") or {})
-    per_pts = int(per.get("points") or 0) if rr_on else 0
-    per_top = int(per.get("topupCents") or 0) if rr_on else 0
-    per_plans = (per.get("planIds") or []) if rr_on else []
-    ms = (rr.get("milestones") or []) if rr_on else []
+    def benefit(rule: dict) -> str:
+        parts = []
+        if int(rule.get("points") or 0) > 0:
+            parts.append(f"{int(rule['points']):,} points")
+        if int(rule.get("topupCents") or 0) > 0:
+            parts.append(f"{_fmt_money_cents(int(rule['topupCents']), symbol)} wallet credit")
+        plans = rule.get("planIds") or ([rule["planId"]] if rule.get("planId") else [])
+        if plans:
+            parts.append(f"{len(plans)} prepaid plan credit{'s' if len(plans) != 1 else ''}")
+        return " + ".join(parts)
 
-    out = [section("📖 How referrals work"), ""]
-    out.append("1️⃣ <b>Share your invite link</b> with a friend.")
-    out.append("2️⃣ They tap it and press <b>Start</b> — your code auto-attaches.")
-    out.append("3️⃣ They <b>create a free trial</b> or top-up (confirms it's a real user).")
-    out.append("4️⃣ You get credited <b>automatically</b> in your wallet.")
-
-    out.append("")
-    out.append(section("🎁 What you earn"))
-    if not rr_on:
-        out.append("• <i>Referral rewards are currently paused by the admin.</i>")
-    if per_ref > 0:
-        out.append(f"• <b>+{per_ref} pts</b> per confirmed friend")
-    if per_pts > 0 or per_top > 0:
-        bits = []
-        if per_pts > 0: bits.append(f"+{per_pts} pts")
-        if per_top > 0: bits.append(f"+{_fmt_money_cents(per_top, sym)} top-up")
-        out.append(f"• Extra each referral: <b>{' + '.join(bits)}</b>")
-    if per_plans:
-        out.append(f"• Plan gift each referral: <b>{len(per_plans)}× prepaid credit</b>")
-    if per_referee > 0:
-        out.append(f"• Your friend gets <b>+{per_referee} pts</b> as a thank-you")
-    if signup > 0:
-        out.append(f"• Signup bonus for them: <b>+{signup} pts</b>")
-    if wb_on and (wb_pts > 0 or wb_top > 0):
-        bits = []
-        if wb_pts > 0: bits.append(f"+{wb_pts} pts")
-        if wb_top > 0: bits.append(f"+{_fmt_money_cents(wb_top, sym)} top-up")
-        out.append(f"• Welcome pack for new users: <b>{' + '.join(bits)}</b>")
-    out.append(f"• Redeem rate: <b>{ppu} pts = {sym}1</b> off any plan")
-
-    if ms:
-        out.append("")
-        out.append(section("🏆 Milestone rewards (active)"))
-        out.append("<i>Hit these targets to auto-unlock the extras below:</i>")
-        for m in ms[:8]:
-            if not isinstance(m, dict): continue
-            need = int(m.get("count") or m.get("target") or 0)
-            if need <= 0: continue
-            mp = int(m.get("points") or 0)
-            mt = int(m.get("topupCents") or 0)
-            plans_n = len(m.get("planIds") or ([m.get("planId")] if m.get("planId") else []))
-            bits = []
-            if mp > 0: bits.append(f"+{mp} pts")
-            if mt > 0: bits.append(f"+{_fmt_money_cents(mt, sym)} top-up")
-            if plans_n: bits.append(f"🎁 <b>{plans_n}× plan gift</b>")
-            plan = (m.get("planName") or m.get("plan") or "").strip()
-            if plan: bits.append(f"🎁 <b>{h(plan)}</b> plan")
-            if bits:
-                out.append(f"• <b>{need} referrals</b> → {' + '.join(bits)}")
-
-    out.append("")
-    out.append(section("⚖️ Rules"))
-    out.append("• Self-referrals don't count.")
-    out.append("• Rewards trigger once the friend confirms via <b>trial</b> or <b>top-up</b>.")
-    if max_per > 0:
-        out.append(f"• Limit: <b>{max_per}</b> referrals per user.")
-    out.append("• Fraud, duplicate accounts, or abuse voids all rewards.")
-    return "\n".join(out)
+    lines = ["📌 Share your link. When a new friend opens it and taps <b>Start</b>, the bot records the invite."]
+    if enabled and benefit(per):
+        lines.append(f"🎁 <b>Per friend</b>  {benefit(per)}")
+    elif int(u.get("pointsPerReferrer") or 0) > 0:
+        lines.append(f"🎁 <b>Per eligible friend</b>  {int(u['pointsPerReferrer']):,} points")
+    for level in (rewards.get("milestones") or [])[:8] if enabled else []:
+        reward = benefit(level)
+        count = int(level.get("count") or 0)
+        if count > 0 and reward:
+            lines.append(f"🏆 <b>{count} invites</b>  {reward}")
+    lines.append("⭐ Apply points at checkout. Only new users can be referred.")
+    return "\n".join(lines)
 
 
 async def user_ref(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u = await get_user_ctx(update)
-    tg = str(update.effective_user.id)
-    bot_username = (await context.bot.get_me()).username
-    code = u.get("referralCode", "") or ""
-    link = f"https://t.me/{bot_username}?start={code}"
-    ppu = int(u.get("pointsPerUnit") or 300)
-    sym = u.get("currencySymbol") or "$"
-    cur = u.get("currency") or "USD"
-    # invite stats
-    referred = 0
-    earned = 0
-    try:
-        act = as_dict(await agent("GET", f"/bot/admin/users/{tg}/activity?limit=200"))
-        referred = int(act.get("referredCount") or 0)
-        # referral_earnings_log reasons written by _grant_points are:
-        # "purchase:<id>", "signup:<id>", "trial:<id>", "referee-bonus".
-        # (activity rows use the "points" field, not "delta".)
-        REF_PREFIXES = ("referral", "purchase:", "signup:", "trial:", "referee-bonus")
-        for p in as_list(act.get("points")):
-            if not isinstance(p, dict):
-                continue
-            reason = str(p.get("reason") or "").lower()
-            if any(reason.startswith(pref) for pref in REF_PREFIXES):
-                try: earned += int(p.get("points") or p.get("delta") or 0)
-                except Exception: pass
-    except Exception:
-        pass
-    pitch = f"🚀 Join {BRAND_NAME} — premium VPN with fast servers and rock-solid uptime."
-    share_url = (
-        f"https://t.me/share/url?url={link}"
-        f"&text={pitch.replace(' ', '%20')}"
-    )
-    pts_now = int(u.get("points", 0) or 0)
-    off_cur = (pts_now / ppu) if ppu > 0 else 0.0
-    per_ref = int(u.get("pointsPerReferrer") or 0)
-    per_referee = int(u.get("pointsPerReferee") or 0)
-    rr = u.get("referralRewards") or {}
-    rr_on = rr.get("enabled") is not False
-    ms_on = bool(rr_on and (rr.get("milestones") or []))
-    plain_lines = [
-        section("💡 What this means for you"),
-        f"• You already have <b>{pts_now}</b> pts in your wallet"
-        + (f" — worth about <b>{sym}{off_cur:.2f}</b> off any plan." if pts_now > 0 and ppu > 0
-           else f" (redeem rate: <b>{ppu} pts = {sym}1</b>)."),
-        "• <b>Every friend who joins with your link</b> tops up your points automatically — "
-        + (f"you get <b>+{per_ref} pts</b> each time" if per_ref > 0 else "you earn rewards each time")
-        + (f", and your friend gets <b>+{per_referee} pts</b> too" if per_referee > 0 else "")
-        + ".",
-        "• Use these points at checkout to <b>pay for a new account</b> — full or partial, "
-        "no cash needed. Any leftover stays in your wallet for next time.",
-    ]
-    if ms_on:
-        plain_lines.append(
-            "• Keep inviting to unlock <b>milestone bonuses</b> (extra points, top-up, "
-            "or even free plan gifts) — details below."
-        )
-    plain_lines.append(
-        "• <i>Coming soon:</i> convert points into wallet top-up directly from the panel."
-    )
-    plain = "\n".join(plain_lines)
-
-    capped = bool(u.get("referralCapped"))
-    max_per = int(u.get("refMaxPerUser") or 0)
-    if capped:
-        text = (
-            hero("🤝 Referral Program", "You’ve hit your referral cap")
-            + f"\n\n🔒 <b>Referrals disabled</b>\n"
-            + f"You’ve reached the maximum of <b>{max_per}</b> invited friends. "
-            + f"Your invite link no longer attributes new users.\n\n"
-            + f"⭐ <b>{pts_now}</b> pts in your wallet"
-            + (f"   ·   +{earned} earned from referrals" if earned else "")
-            + f"\n👥 <b>{referred}</b> friends invited"
-            + "\n\n<i>Thanks for spreading the word! 💛</i>"
-        )
-        controls = kb(
-            [InlineKeyboardButton("🛒 Use points on a plan", callback_data="u:buy"),
-             InlineKeyboardButton("💼 Wallet", callback_data="u:wal")],
-            nav_row(home_cb="u:home"),
-        )
-        await screen(update, text, controls)
-        return
-
-    text = (
-        hero("🤝 Referral Program", "Invite friends, earn points on every top-up")
-        + f"\n🎟  <b>Your code</b>\n<code>{h(code)}</code>"
-        + section("📊 Your progress")
-        + f"\n⭐ <b>{pts_now}</b> pts"
-        + (f"   ·   +{earned} from referrals" if earned else "")
-        + f"\n👥 <b>{referred}</b> invited users"
-        + (f"   ·   cap <b>{max_per}</b>" if max_per > 0 else "")
-        + f"\n💱 <b>Rate</b>   {ppu} pts = {sym}1 {cur}"
-        + "\n\n" + plain
-        + section("🔗 Your invite link")
-        + f"\n<code>{h(link)}</code>\n\n<i>Tap Share below — points land automatically.</i>\n\n"
-        + _referral_howto(u)
-    )
-    controls = kb(
-        [InlineKeyboardButton("📤 Share invite", url=share_url)],
-        [InlineKeyboardButton("🛒 Use points on a plan", callback_data="u:buy"),
-         InlineKeyboardButton("💼 Wallet", callback_data="u:wal")],
-        [InlineKeyboardButton("🎁 Redeem code", callback_data="u:gift"),
-         InlineKeyboardButton("🕓 Activity", callback_data="u:act")],
-        nav_row(home_cb="u:home", refresh_cb="u:ref"),
-    )
-    await screen(update, text, controls)
-
+    code = str(u.get("referralCode") or "")
+    if not u.get("referralEnabled") or not code:
+        return await screen(update, hero("🤝 Invite & earn", "Referrals are currently unavailable."), kb(nav_row(home_cb="u:home")))
+    username = context.bot.username
+    link = f"https://t.me/{username}?start={code}"
+    points = int(u.get("points") or 0)
+    count = int(u.get("referralCount") or 0)
+    cap = int(u.get("refMaxPerUser") or 0)
+    body = hero("🤝 Invite & earn", f"👥 {count:,} invited   ·   ⭐ {points:,} points available")
+    body += "\n\n" + _referral_howto(u)
+    if cap > 0:
+        body += f"\n👥 Invite limit  <b>{cap:,}</b>"
+    rows = []
+    if u.get("referralCapped"):
+        body += "\n\n🔒 You’ve reached your invite limit."
+    else:
+        body += f"\n\n🔗 <b>Your invite link</b>\n<code>{h(link)}</code>"
+        share = urlencode({"url": link, "text": f"Join me on {BRAND_NAME}"})
+        rows.append([InlineKeyboardButton("📤 Share invite link", url=f"https://t.me/share/url?{share}")])
+    rows.append(nav_row(home_cb="u:home", refresh_cb="u:ref"))
+    await screen(update, body, kb(*rows))
 
 
 async def user_currency(update: Update, context: ContextTypes.DEFAULT_TYPE, cur: str):
@@ -2875,17 +2749,18 @@ async def _maybe_user_support_chat(update: Update, context: ContextTypes.DEFAULT
 # ============================================================================
 def admin_home_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("Review payments", callback_data="a:pay")],
-        [InlineKeyboardButton("Find customers or subscriptions", callback_data="a:find")],
-        [InlineKeyboardButton("Customer list", callback_data="a:users:0"),
-         InlineKeyboardButton("Manage subscriptions", callback_data="a:accs:0")],
-        [InlineKeyboardButton("Create a subscription", callback_data="a:new"),
-         InlineKeyboardButton("Send announcement", callback_data="a:bcast")],
-        [InlineKeyboardButton("Live connections", callback_data="a:live"),
-         InlineKeyboardButton("Usage history", callback_data="a:usage:24h")],
-        [InlineKeyboardButton("Dashboard", callback_data="a:dash"),
-         InlineKeyboardButton("Server tools", callback_data="a:srv")],
-        [InlineKeyboardButton("Return to customer menu", callback_data="u:home")],
+        [InlineKeyboardButton("💳 Payments", callback_data="a:pay"),
+         InlineKeyboardButton("🛍 Purchased accounts", callback_data="a:accs:0:paid")],
+        [InlineKeyboardButton("🔎 Find a customer or subscription", callback_data="a:find")],
+        [InlineKeyboardButton("👥 Customers", callback_data="a:users:0"),
+         InlineKeyboardButton("📱 All subscriptions", callback_data="a:accs:0")],
+        [InlineKeyboardButton("➕ New subscription", callback_data="a:new"),
+         InlineKeyboardButton("📢 Broadcast", callback_data="a:bcast")],
+        [InlineKeyboardButton("🟢 Live connections", callback_data="a:live"),
+         InlineKeyboardButton("📊 Usage history", callback_data="a:usage:24h")],
+        [InlineKeyboardButton("📈 Dashboard", callback_data="a:dash"),
+         InlineKeyboardButton("⚙️ Server tools", callback_data="a:srv")],
+        [InlineKeyboardButton("🏠 Customer menu", callback_data="u:home")],
     ])
 
 
@@ -3427,6 +3302,8 @@ async def admin_user_dm(update: Update, context: ContextTypes.DEFAULT_TYPE, tg_i
 
 # ---- Accounts (paginated) ---------------------------------------------------
 async def admin_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0, flt: str = "all"):
+    if flt == "paid":
+        return await admin_purchased_accounts(update, page)
     try:
         accts = [a for a in as_list(await agent("GET", "/bot/admin/accounts?search=&limit=200")) if isinstance(a, dict)]
     except Exception as e:
@@ -3465,6 +3342,26 @@ async def admin_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE, pag
                  InlineKeyboardMarkup(rows))
 
 
+async def admin_purchased_accounts(update: Update, page: int):
+    page = max(0, min(page, 10000))
+    try:
+        data = as_dict(await agent("GET", f"/bot/admin/purchased-accounts?page={page}"))
+    except Exception as exc:
+        return await screen(update, hero("🛍 Purchased accounts", h(_clean_err(exc))), kb(nav_row(home_cb="a:home")))
+    accounts = as_list(data.get("items"))
+    rows = [[InlineKeyboardButton(
+        f"{a['username'][:22]} · {a['planName'][:22]} · {a['status']}",
+        callback_data=f"a:acc:{a['id']}",
+    )] for a in accounts]
+    pager = []
+    if page:
+        pager.append(InlineKeyboardButton("‹ Previous", callback_data=f"a:accs:{page-1}:paid"))
+    if data.get("hasMore"):
+        pager.append(InlineKeyboardButton("Next ›", callback_data=f"a:accs:{page+1}:paid"))
+    await screen(update, hero("🛍 Purchased accounts", "Select a customer’s subscription to review it." if accounts else "No purchased subscriptions on this page."),
+                 kb(*rows, pager, nav_row(home_cb="a:home", refresh_cb=f"a:accs:{page}:paid")))
+
+
 def _account_card(a: dict) -> str:
     used = fmt_bytes(a.get("usedBytes"))
     quota = a.get("quotaGb") or 0
@@ -3484,6 +3381,10 @@ def _account_card(a: dict) -> str:
     ]
     if a.get("telegramId"):
         lines.append(f"💬 <b>TG</b>        <code>{h(a.get('telegramId'))}</code>")
+    if a.get("planName"):
+        lines.append(f"🛍 <b>Plan</b>  {h(a['planName'])}")
+    if a.get("paymentOrderId"):
+        lines.append(f"🧾 <b>Order</b>  <code>{h(a['paymentOrderId'])}</code>")
     flags = []
     if a.get("blockTorrent") is False: flags.append("🧲 torrents allowed")
     if flags:
@@ -3501,8 +3402,7 @@ def _account_kb(a: dict) -> InlineKeyboardMarkup:
          InlineKeyboardButton("+30d", callback_data=f"a:ext:{aid}:30"),
          InlineKeyboardButton("+1y", callback_data=f"a:ext:{aid}:365")],
         [InlineKeyboardButton("♻️ Reset traffic", callback_data=f"a:cf:rst:{aid}"),
-         InlineKeyboardButton("🔒 Lock", callback_data=f"a:cf:lock:{aid}"),
-         InlineKeyboardButton("🔓 Unlock", callback_data=f"a:unlk:{aid}")],
+         InlineKeyboardButton("▶️ Resume", callback_data=f"a:unlk:{aid}") if a.get("status") == "locked" else InlineKeyboardButton("⏸ Hold access", callback_data=f"a:cf:lock:{aid}")],
     ]
     if a.get("protocol") == "ssh":
         # Note: "Unlock all sites" is intentionally panel-only. Admins manage the
@@ -3513,14 +3413,16 @@ def _account_kb(a: dict) -> InlineKeyboardMarkup:
     rows.append([InlineKeyboardButton("📈 Usage logs", callback_data=f"a:ausg:{aid}:30d"),
                  InlineKeyboardButton("👁 Show config", callback_data=f"a:scfg:{aid}"),
                  InlineKeyboardButton("📋 Send to user", callback_data=f"a:cfg:{aid}")])
-    rows.append([InlineKeyboardButton("Cancel subscription", callback_data=f"a:cf:del:{aid}")])
+    rows.append([InlineKeyboardButton("🗑 Delete subscription", callback_data=f"a:cf:del:{aid}")])
     rows.append(nav_row(home_cb="a:home", back_cb="a:accs:0", refresh_cb=f"a:acc:{aid}"))
     return InlineKeyboardMarkup(rows)
 
 
 async def _fetch_account(aid: str) -> Optional[dict]:
-    accts = [x for x in as_list(await agent("GET", "/bot/admin/accounts?search=&limit=500")) if isinstance(x, dict)]
-    return next((x for x in accts if x.get("id") == aid), None)
+    try:
+        return as_dict(await agent("GET", f"/bot/admin/accounts/{aid}"))
+    except Exception:
+        return None
 
 
 async def admin_account_show(update: Update, context: ContextTypes.DEFAULT_TYPE, aid: str, note: str = ""):
@@ -3544,7 +3446,7 @@ async def admin_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE, verb
     """Show confirmation for destructive actions."""
     labels = {"del": ("Cancel subscription", "The customer will lose access and receive a Telegram message."),
               "rst": ("♻️ Reset traffic", "This zeroes the user's counted traffic."),
-              "lock": ("🔒 Lock account", "The user won't be able to connect until unlocked.")}
+              "lock": ("⏸ Hold subscription", "Access pauses until you resume the subscription.")}
     title, desc = labels.get(verb, (verb, ""))
     await screen(update, f"<b>{title}</b>\n\n{desc}\n\nAre you sure?",
         kb([InlineKeyboardButton("✅ Yes, do it", callback_data=f"a:go:{verb}:{aid}"),
@@ -3895,10 +3797,11 @@ async def admin_payments(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardButton("❌ Reject", callback_data=f"a:pyno:{p['id']}"),
             ])
     if recent:
-        lines.append("\n<b>Recent history</b>")
+        lines.append("\n<b>Recent payment decisions</b>")
         for p in recent:
-            emo = "✅" if p.get("status") == "approved" else "❌"
-            lines.append(f"{emo} <code>{h(p.get('id'))}</code> · {h(p.get('status'))}")
+            states = {"approved": "✅ Received", "rejected": "❌ Rejected", "on_hold": "⏸ On hold", "failed": "⚠️ Failed"}
+            label = states.get(p.get("status"), "• " + h(p.get("status") or "Unknown"))
+            lines.append(f"{label} · {h(p.get('planName') or 'Plan')} · {h(p.get('telegramName') or p.get('telegramId') or '')} · ${(p.get('amountCents') or 0)/100:,.2f}")
     rows.append(nav_row(home_cb="a:home", refresh_cb="a:pay"))
     await screen(update, "\n".join(lines), InlineKeyboardMarkup(rows))
 
@@ -4357,14 +4260,14 @@ async def user_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE, histor
             else:
                 parts.append(f"\n• {h(track)} {amt} · {h(r.get('kind', ''))}")
     rows = [
-        [InlineKeyboardButton("Top up", callback_data="u:wtop"),
-         InlineKeyboardButton("Buy prepaid credits", callback_data="u:wpre")],
-        [InlineKeyboardButton("Wallet overview" if history else "Transaction history",
+        [InlineKeyboardButton("➕ Top up balance", callback_data="u:wtop"),
+         InlineKeyboardButton("🎟 Buy prepaid credits", callback_data="u:wpre")],
+        [InlineKeyboardButton("💳 Wallet overview" if history else "🧾 Transactions",
                               callback_data="u:wal" if history else "u:wal:history"),
-         InlineKeyboardButton("Rewards & settings", callback_data="u:billing")],
+         InlineKeyboardButton("🔄 Refresh balance", callback_data="u:wal")],
     ]
     await screen(update, "".join(parts),
-                 kb(*rows, nav_row(home_cb="u:home", refresh_cb="u:wal")))
+                 kb(*rows, nav_row(home_cb="u:home")))
 
 
 async def user_wallet_topup_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -5103,29 +5006,33 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if topup_id:
         photo = update.message.photo[-1]
         caption = (update.message.caption or "").strip()
+        telegram_id = str(update.effective_user.id)
         try:
-            f = await photo.get_file()
-            await agent("POST", "/bot/wallet/topup-proof",
-                        json={"topupId": topup_id, "fileId": f.file_id,
-                              "caption": caption})
-        except Exception as e:
-            log.warning("topup proof post failed: %s", e)
-        cents = context.user_data.pop("topup_pending_cents", 0)
+            await agent("POST", "/bot/wallet/topup-proof", json={
+                "topupId": topup_id, "telegramId": telegram_id, "fileId": photo.file_id, "caption": caption,
+            })
+        except Exception as exc:
+            log.warning("top-up proof submission failed: %s", _clean_err(exc))
+            return await update.message.reply_text("⚠️ Screenshot could not be saved. Please send it again.")
+        context.user_data.pop("topup_pending_cents", None)
         context.user_data.pop("topup_pending_id", None)
         context.user_data.pop("awaiting", None)
-        await update.message.reply_text(
-            "✅ Payment screenshot received. Admin will approve shortly — "
-            "you'll get a notification here.")
-        await _notify_admins(context, (
-            f"🖼 <b>New top-up proof</b> <code>#{h(str(topup_id))}</code>"
-            + (f" for <b>${cents/100:.2f}</b>" if cents else "") + "\n"
-            f"From: {h(update.effective_user.full_name)} "
-            f"(<code>{update.effective_user.id}</code>)\n"
-            + (f"Caption: {h(caption)}\n" if caption else "")
-        ), reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("✅ Approve", callback_data=f"a:tuok:{topup_id}"),
-            InlineKeyboardButton("❌ Reject",  callback_data=f"a:tuno:{topup_id}"),
-        ]]))
+        await update.message.reply_text("✅ Screenshot received. We’ll message you once your top-up is reviewed.")
+        details = (
+            f"🧾 <b>Top-up proof #{topup_id}</b>\n"
+            f"From {h(update.effective_user.full_name)} (<code>{telegram_id}</code>)"
+            + (f"\n{h(caption[:350])}" if caption else "")
+        )
+        controls = kb([
+            InlineKeyboardButton("✅ Approve top-up", callback_data=f"a:tuok:{topup_id}"),
+            InlineKeyboardButton("❌ Reject", callback_data=f"a:tuno:{topup_id}"),
+        ])
+        for admin_id in await _admin_chat_ids():
+            try:
+                await context.bot.send_photo(int(admin_id), photo.file_id, caption=details,
+                                             parse_mode=ParseMode.HTML, reply_markup=controls)
+            except Exception as exc:
+                log.warning("top-up photo notification failed: %s", _clean_err(exc))
         return
     await _submit_order_proof(update, context, update.message.photo[-1].file_id)
 

@@ -371,7 +371,6 @@ function UsersPage() {
     let couponTopup = 0,
       couponPrepaid = 0,
       giftCodePoints = 0;
-    let liveRealTopup = 0;
     for (const u of users) pts += u.points;
     let paidTopupSpent = 0, giftedTopupSpent = 0, directPayments = 0, planSales = 0;
     for (const p of payments) {
@@ -392,12 +391,7 @@ function UsersPage() {
       couponTopup += w.discountTopupCents;
       couponPrepaid += w.discountPrepaid;
       giftCodePoints += w.giftCodePoints;
-      // Live real balance = current wallet money minus the still-held gifted share.
-      const giftCredited = Math.max(w.giftedMoneyCents, w.adminTopupCents);
-      const realCredited = w.topupTotalCents;
-      const totalCredited = realCredited + giftCredited;
-      const realShare = totalCredited > 0 ? realCredited / totalCredited : 1;
-      liveRealTopup += Math.max(0, Math.round(w.moneyCents * realShare));
+
     }
     return {
       pts,
@@ -415,9 +409,14 @@ function UsersPage() {
       couponTopup,
       couponPrepaid,
       giftCodePoints,
-      liveRealTopup,
     };
   }, [users, payments, walletSummary, byTg]);
+
+  const walletFunding = walletSummary?.funding ?? [];
+  const formatFunding = (key: "paidCents" | "giftedCents") =>
+    walletFunding.filter((bucket) => bucket[key] > 0).map((bucket) =>
+      new Intl.NumberFormat(undefined, { style: "currency", currency: bucket.currency === "PKR" ? "PKR" : "USD" }).format(bucket[key] / 100)
+    ).join(" · ");
 
   const resetTrial = useMutation({
     mutationFn: (id: string) => api.users.resetTrial(id),
@@ -660,21 +659,20 @@ function UsersPage() {
           }
         />
         <StatCard
-          label="Cash top-up"
-          value={formatMoney(totals.realTopup)}
+          label="Paid wallet deposits"
+          value={walletSummary ? formatFunding("paidCents") || "None" : "—"}
           icon={Banknote}
           trend="up"
           tone="success"
           hint={
             <>
-              {formatMoney(totals.liveRealTopup)} live ·{" "}
               <Link
-                to="/payments"
+                to="/wallet-tracks" search={{ tab: "approvals" }}
                 className="underline decoration-dotted underline-offset-2 hover:text-primary"
               >
                 {walletSummary?.pending?.topup ?? 0} pending
               </Link>
-              {totals.giftedTopup > 0 ? ` · ${formatMoney(totals.giftedTopup)} gifted` : ""}
+              {formatFunding("giftedCents") ? ` · ${formatFunding("giftedCents")} gifted` : ""}
             </>
           }
         />
@@ -691,12 +689,12 @@ function UsersPage() {
           }
         />
         <StatCard
-          label="Cash received"
-          value={formatMoney(totals.spent + totals.realTopup)}
+          label="Direct payments received"
+          value={formatMoney(totals.spent)}
           icon={TrendingUp}
           trend="up"
           tone="success"
-          hint={`${totals.directPayments} direct payments · ${formatMoney(totals.realTopup)} in paid top-ups`}
+          hint={`${totals.directPayments} approved payments`}
         />
         <StatCard
           label="Plan purchases"

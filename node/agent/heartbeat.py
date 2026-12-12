@@ -99,17 +99,27 @@ def _reality_rev() -> str:
 
 
 def _apply_reality_keys(bundle: dict, secret: bytes) -> None:
-    """Apply public camouflage settings while preserving node-owned keys."""
-    try:
-        from .services import reality
-        if not reality.apply_panel(bundle, secret):
-            return
-        print("[info] reality: public panel settings applied", flush=True)
+    from .services import enforce, reality, xray
+
+    with _enforce_lock:
         cached = _last_user_set[0]
-        if cached:
-            _apply_user_set(cached, _users_rev[0])
-    except Exception as e:
-        print(f"[warn] reality key apply failed: {e}", flush=True)
+        if not cached:
+            return
+        previous = reality._read(reality.REALITY_ENV)
+        try:
+            if not reality.apply_panel(bundle, secret):
+                return
+        except Exception as exc:
+            print(f"[warn] REALITY settings could not be saved: {exc}", flush=True)
+            return
+        try:
+            users, _ = enforce.filter_active(cached.get("xray") or [])
+            xray.apply_users(users, cached.get("policy") or {}, keep_previous=True)
+        except Exception as exc:
+            reality._write(previous, reality.REALITY_ENV)
+            print(f"[warn] REALITY settings remain pending: {exc}", flush=True)
+            return
+        print("[info] REALITY settings applied", flush=True)
 
 
 def _install_domains() -> dict:
@@ -653,6 +663,7 @@ def _apply_user_set_unlocked(users: dict, rev: str) -> None:
         print(f"[warn] xray fast-drop failed: {e}", flush=True)
     for ev in enforce_svc.note_blocked(blocked):
         push_event(ev["kind"], user=ev.get("user"), reason=ev.get("reason"))
+    apply_errors: list[str] = []
     try:
         xray_svc.apply_users(x_ok, policy)
         # Same removal semantics as ssh below: accounts the panel deleted or
@@ -667,8 +678,8 @@ def _apply_user_set_unlocked(users: dict, rev: str) -> None:
         _known_xray_ids.clear()
         _known_xray_ids.update(ids_now)
     except Exception as e:
+        apply_errors.append(f"xray: {e}")
         print(f"[warn] xray user apply failed: {e}", flush=True)
-    apply_errors: list[str] = []
     failed_ssh: list[str] = []
     try:
         failed_ssh = [str(n) for n in (ssh_svc.apply_users(s_ok, blocked) or [])]

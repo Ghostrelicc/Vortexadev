@@ -517,7 +517,7 @@ def write_safe(users: list[dict]) -> bool:
         return False
 
 
-def apply_users(users: list[dict], policy: dict | None = None) -> None:
+def apply_users(users: list[dict], policy: dict | None = None, *, keep_previous: bool = False) -> None:
     """Master pushes the full user set. We rebuild the node's Xray config with
     every managed inbound (ws / xhttp / httpupgrade for vmess, vless, trojan)
     and place each user only on the transports the panel granted, then reload
@@ -594,11 +594,11 @@ def apply_users(users: list[dict], policy: dict | None = None) -> None:
             # the core managed inbounds only — custom configs, WARP and
             # routing extras are what normally break validation — so every
             # built-in client path keeps listening.
-            if write_safe(users or []):
+            if previous is None and not keep_previous and write_safe(users or []):
                 _finalize_status(False, detail[-300:])
                 print("[warn] xray config rejected; running core inbounds only: " + detail[-400:], flush=True)
                 restart()
-                return
+                raise RuntimeError("Xray is serving the fallback configuration: " + detail[-400:])
             try:
                 if previous is None:
                     CFG_PATH.unlink(missing_ok=True)
@@ -615,16 +615,18 @@ def apply_users(users: list[dict], policy: dict | None = None) -> None:
     returning = _emails_for(
         [str((u or {}).get("username") or "") for u in users or []], users
     ) & _live_dropped
-    if returning:
-        _live_dropped.difference_update(returning)
     # A privilege repair also needs a restart, even when the config is
     # byte-identical: without CAP_NET_ADMIN the running process is still
     # dropping every SO_MARK and no speed cap is being enforced.
-    if ensure_privileges() or changed or returning or (_pending_status and not is_up()):
+    if ensure_privileges() or changed or returning or not is_up():
         restart()
-        if _pending_status and not wait_until_up():
+        if not wait_until_up():
+            if previous is not None and changed:
+                CFG_PATH.write_text(previous, encoding="utf-8")
+                restart()
             _finalize_status(False, "Xray did not start after applying the configuration")
             raise RuntimeError("Xray did not start after applying the configuration")
+    _live_dropped.difference_update(returning)
     _finalize_status(True)
 
 

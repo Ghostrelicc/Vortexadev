@@ -34,6 +34,8 @@ export const Route = createFileRoute("/_authed/wallet-tracks")({
 { name: "twitter:card", content: "summary" }
 ],
   }),
+  validateSearch: (search: Record<string, unknown>): { tab?: "approvals" } =>
+    search.tab === "approvals" ? { tab: "approvals" } : {},
   component: WalletTracksPage,
 });
 
@@ -53,6 +55,7 @@ function fmtTrackAmount(track: Track, amount: number) {
 }
 
 function WalletTracksPage() {
+  const { tab } = Route.useSearch();
   const qc = useQueryClient();
   const { data: summary } = useQuery({ queryKey: ["wallet-summary"], queryFn: () => api.wallet.summary(), refetchInterval: 10000 });
   const { data: requests } = useQuery({ queryKey: ["wallet-requests"], queryFn: () => api.wallet.requests() });
@@ -110,8 +113,8 @@ function WalletTracksPage() {
         <BalanceCard track="prepaid" total={totals.prepaid} pending={summary?.pending.prepaid ?? 0} />
       </div>
 
-      <Tabs defaultValue="overview" className="w-full">
-        <TabsList className="w-full sm:w-auto">
+      <Tabs key={tab ?? "overview"} defaultValue={tab ?? "overview"} className="w-full">
+        <TabsList className="h-auto w-full flex-wrap sm:w-auto">
           <TabsTrigger value="overview"><Sparkles className="mr-1.5 h-3.5 w-3.5" />Overview</TabsTrigger>
           <TabsTrigger value="points"><Coins className="mr-1.5 h-3.5 w-3.5" />Points</TabsTrigger>
           <TabsTrigger value="money"><DollarSign className="mr-1.5 h-3.5 w-3.5" />Top-up</TabsTrigger>
@@ -372,6 +375,7 @@ function ApprovalsPane({ requests, plans }: { requests: any; plans: any[] }) {
                   <div className="text-xs text-muted-foreground">
                     ${(r.amount_cents / 100).toFixed(2)} via {r.method} · {formatDateTime(r.ts)}
                   </div>
+                  {r.has_proof ? <Badge variant="outline" className="mt-1">Screenshot sent in Telegram</Badge> : null}
                   {r.ref_note && <div className="mt-1 text-xs italic">"{r.ref_note}"</div>}
                 </div>
                 <div className="flex items-center gap-2">

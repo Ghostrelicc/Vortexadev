@@ -15,7 +15,7 @@ import { CardHeaderRow } from "@/components/patterns/card-header";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { PageBody, PageHeader, GRID_3 } from "@/components/patterns/page";
 
-import { listNodes, upsertNode, flagFor, cityLabel, type NodeRow } from "@/lib/nodes-store";
+import { listNodes, upsertNode, patchNode, flagFor, cityLabel, type NodeRow } from "@/lib/nodes-store";
 import {
   listProviders, saveProvider, deleteProvider, providerId as newProviderId, planId as newPlanId,
   fallbackLogo, fallbackLogoAlt, planSpecSummary, monthlyCostForNode, currentMonthTotal, allTimeSpent, historyByMonth,
@@ -23,12 +23,11 @@ import {
 } from "@/lib/infra-providers-store";
 
 function ProviderLogo({ provider, size = 32 }: { provider: Pick<InfraProvider, "name" | "url" | "logoUrl">; size?: number }) {
-  const primary = provider.logoUrl || fallbackLogo(provider.url);
-  const alt = fallbackLogoAlt(provider.url);
-  const [src, setSrc] = useState(primary);
-  const [broken, setBroken] = useState(!primary);
-  useEffect(() => { setSrc(primary); setBroken(!primary); }, [primary]);
-  if (broken || !src) {
+  const sources = [...new Set([provider.logoUrl, fallbackLogo(provider.url), fallbackLogoAlt(provider.url)].filter(Boolean))];
+  const [failed, setFailed] = useState(0);
+  useEffect(() => { setFailed(0); }, [provider.url, provider.logoUrl]);
+  const src = sources[failed];
+  if (!src) {
     const initials = provider.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase() || "?";
     return (
       <div
@@ -39,10 +38,10 @@ function ProviderLogo({ provider, size = 32 }: { provider: Pick<InfraProvider, "
   }
   return (
     <img
-      src={src} alt={provider.name}
+      src={src} alt={provider.name} referrerPolicy="no-referrer"
       className="rounded-md bg-background object-contain ring-1 ring-border/50"
       style={{ height: size, width: size }}
-      onError={() => { if (src !== alt && alt) setSrc(alt); else setBroken(true); }}
+      onError={() => setFailed((index) => index + 1)}
     />
   );
 }
@@ -284,6 +283,8 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
   const [logoUrl, setLogoUrl] = useState("");
   const [notes, setNotes] = useState("");
   const [plans, setPlans] = useState<InfraPlan[]>([]);
+  const [assignments, setAssignments] = useState<Record<string, string>>({});
+  const existingNodes = listNodes();
 
   useEffect(() => {
     if (!open) return;
@@ -292,12 +293,20 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
     setLogoUrl(editing?.logoUrl ?? "");
     setNotes(editing?.notes ?? "");
     setPlans(editing?.plans ?? []);
+    setAssignments({});
   }, [open, editing]);
 
   const addPlan = () => setPlans((s) => [...s, { id: newPlanId("plan"), name: "", priceUsd: 0, cycle: "monthly" }]);
   const updatePlan = (id: string, patch: Partial<InfraPlan>) =>
     setPlans((s) => s.map((p) => (p.id === id ? { ...p, ...patch } : p)));
-  const removePlan = (id: string) => setPlans((s) => s.filter((p) => p.id !== id));
+  const removePlan = (id: string) => {
+    if (existingNodes.some((node) => node.providerId === editing?.id && node.providerPlanId === id)) {
+      toast.error("Move or detach the nodes on this plan before deleting it.");
+      return;
+    }
+    setPlans((current) => current.filter((plan) => plan.id !== id));
+    setAssignments((current) => Object.fromEntries(Object.entries(current).filter(([, planId]) => planId !== id)));
+  };
 
   const submit = () => {
     const trimmed = name.trim();
@@ -315,7 +324,19 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
       plans,
       createdAt: editing?.createdAt ?? Date.now(),
     };
+    const currentNodes = new Map(listNodes().map((node) => [node.uuid || node.id, node]));
+    const moves = Object.entries(assignments).flatMap(([nodeKey, planId]) => {
+      const node = currentNodes.get(nodeKey);
+      return node && plans.some((plan) => plan.id === planId) ? [{ node, planId }] : [];
+    });
+    if (moves.length !== Object.keys(assignments).length) {
+      toast.error("A selected node or plan changed. Check the assignments and try again.");
+      return;
+    }
     saveProvider(row);
+    for (const { node, planId } of moves) {
+      patchNode(node.id, { providerId: row.id, providerPlanId: planId, billingStartAt: node.billingStartAt ?? Date.now() });
+    }
     onSaved();
     onOpenChange(false);
     toast.success(editing ? "Provider updated" : "Provider added");
@@ -340,7 +361,7 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
           </div>
           <div className="grid gap-3 sm:grid-cols-[1fr_auto] items-end">
             <div>
-              <Label className="text-xs">Logo URL <span className="text-muted-foreground">(optional — initials are shown when empty)</span></Label>
+              <Label className="text-xs">Logo URL <span className="text-muted-foreground">(optional — uses the website favicon by default)</span></Label>
               <Input value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="https://…/logo.png" className="mono" />
             </div>
             {preview && <ProviderLogo provider={{ name: name || "?", url, logoUrl: preview }} size={40} />}
@@ -395,6 +416,31 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
               {plans.length === 0 && <p className="text-xs text-muted-foreground">No plans yet. Add a plan to attach nodes.</p>}
             </div>
           </div>
+          {plans.length > 0 && existingNodes.length > 0 && (
+            <fieldset className="space-y-2 rounded-lg border p-3">
+              <legend className="px-1 text-sm font-medium">Attach existing nodes</legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {existingNodes.map((node) => {
+                  const nodeKey = node.uuid || node.id;
+                  return <div key={nodeKey} className="min-w-0 space-y-1">
+                    <Label className="block truncate text-xs" htmlFor={`provider-plan-${nodeKey}`}>{node.tag || node.id}{node.providerId && node.providerId !== editing?.id ? " · Reassign" : ""}</Label>
+                    <Select value={assignments[nodeKey] || "unchanged"} onValueChange={(planId) => setAssignments((current) => {
+                      const next = { ...current };
+                      if (planId === "unchanged") delete next[nodeKey];
+                      else next[nodeKey] = planId;
+                      return next;
+                    })}>
+                      <SelectTrigger id={`provider-plan-${nodeKey}`}><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="unchanged">Keep current assignment</SelectItem>
+                        {plans.map((plan) => <SelectItem key={plan.id} value={plan.id}>{plan.name.trim() || "Unnamed plan"}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>;
+                })}
+              </div>
+            </fieldset>
+          )}
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -439,8 +485,7 @@ function AttachNodePicker({ rows, providerId, planId, onAttached }: {
         onClick={() => {
           const node = rows.find((n) => n.id === pick);
           if (!node) return;
-          upsertNode({
-            ...node,
+          patchNode(node.id, {
             providerId,
             providerPlanId: planId,
             billingStartAt: node.billingStartAt ?? Date.now(),

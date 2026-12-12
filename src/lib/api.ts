@@ -966,6 +966,7 @@ export const api = {
     async summary() {
       return req<{
         users: { telegramId: string; points: number; moneyCents: number; prepaidCount: number }[];
+        funding?: { currency: string; paidCents: number; giftedCents: number }[];
         pending: { topup: number; prepaid: number };
         recent: { id: number; ts: string; telegram_id: string; track: string; delta: number; balance_after: number; kind: string; ref: string; note: string; admin_actor: string }[];
       }>("/wallet/summary");
@@ -980,7 +981,7 @@ export const api = {
     async requests(status?: "pending" | "approved" | "rejected") {
       const q = status ? `?status=${status}` : "";
       return req<{
-        topup: { id: number; ts: string; telegram_id: string; amount_cents: number; method: string; ref_note: string; status: string; decided_by: string; decided_ts: string; admin_note: string }[];
+        topup: { id: number; ts: string; telegram_id: string; amount_cents: number; method: string; ref_note: string; has_proof?: number; status: string; decided_by: string; decided_ts: string; admin_note: string }[];
         prepaid: { id: number; ts: string; telegram_id: string; plan_id: string; qty: number; status: string; decided_by: string; decided_ts: string; admin_note: string }[];
       }>(`/wallet/requests${q}`);
     },

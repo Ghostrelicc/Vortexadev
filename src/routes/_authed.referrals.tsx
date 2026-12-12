@@ -213,13 +213,12 @@ function ReferralsPage() {
         <StatCard icon={Coins} label="Log entries" value={fmt(data?.stats.logEntries ?? 0)} tone="success" />
       </div>
 
-      {/* Settings */}
-      <Card className="border-border/60 bg-card/70 backdrop-blur">
+      <BotRewardsEditor program={<div className="rounded-lg border border-border/60 bg-background/40">
         <CardHeader>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <CardTitle className="flex items-center gap-2">
-                <Power className="h-4 w-4" /> Reward rules
+                <Power className="h-4 w-4" /> Program settings
               </CardTitle>
               <CardDescription>
                 {ppu} pts = 1 PKR · {fmt(oneUsdPts)} pts = 1 USD (1 USD ≈ {pkrPerUsd.toFixed(0)} PKR)
@@ -241,12 +240,12 @@ function ReferralsPage() {
           </div>
         </CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          <NumField label="Points per PKR" hint={`${ppu} pts = 1 PKR = ${fmt(oneUsdPts)} pts per 1 USD`}
+          <NumField label="Points per PKR"
             value={settings?.pointsPerUnit ?? 300} onChange={(n) => setForm({ ...(settings as NonNullable<typeof settings>), pointsPerUnit: Math.max(1, n) })} />
 
-          <NumField label="Max points / user" hint="Cap (0 = unlimited)"
+          <NumField label="Max points / user" hint="0 means unlimited"
             value={settings?.maxPointsPerUser ?? 0} onChange={(n) => setForm({ ...(settings as NonNullable<typeof settings>), maxPointsPerUser: Math.max(0, n) })} />
-          <NumField label="Max referrals / user" hint="Cap on invites per referrer (0 = unlimited)"
+          <NumField label="Max referrals / user" hint="0 means unlimited"
             value={settings?.maxReferralsPerUser ?? 0} onChange={(n) => setForm({ ...(settings as NonNullable<typeof settings>), maxReferralsPerUser: Math.max(0, n) })} />
           <div className="md:col-span-2 lg:col-span-3 flex items-end justify-end gap-2">
             {form && (
@@ -257,11 +256,7 @@ function ReferralsPage() {
             </Button>
           </div>
         </CardContent>
-      </Card>
-
-
-      {/* Signup bonus & referral rewards (bot-driven) */}
-      <BotRewardsEditor />
+      </div>} />
 
 
       {/* Search + tabs */}
@@ -544,7 +539,7 @@ function ReferredDialog({ open, onOpenChange, referrer, name, list }: {
 function useReferralOverview() { return null as unknown as import("@/lib/api").ReferralOverview; }
 
 /* ────────────────────────────────────────────────────────────────────────
-   Signup bonus & referral rewards — mirrors Bot ▸ Rewards so admins can
+   Referral program and rewards — mirrors Bot ▸ Rewards so admins can
    configure the welcome gift and per-referral / milestone rewards
    directly from the Referrals page.
    ──────────────────────────────────────────────────────────────────────── */
@@ -598,7 +593,7 @@ function PlanMultiSelect({
   );
 }
 
-function BotRewardsEditor() {
+function BotRewardsEditor({ program }: { program: React.ReactNode }) {
 
 
 
@@ -663,10 +658,10 @@ function BotRewardsEditor() {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <CardTitle className="flex items-center gap-2">
-              <Gift className="h-4 w-4 text-primary" /> Signup bonus & referral rewards
+              <Gift className="h-4 w-4 text-primary" /> Referral program and rewards
             </CardTitle>
             <CardDescription>
-              What new users receive on <code>/start</code>, and what referrers earn per referral or at milestones.
+              Set the points value, invitation limits, welcome gifts and milestone rewards.
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
@@ -678,7 +673,7 @@ function BotRewardsEditor() {
         </div>
       </CardHeader>
       <CardContent className="space-y-6">
-        {/* Welcome bonus */}
+        {program}
         <div className="rounded-lg border border-border/60 bg-background/40 p-4 space-y-3">
           <div className="flex items-center justify-between">
             <div>

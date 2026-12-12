@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Check, X, PauseCircle, MessageSquare, Send, Undo2, ImageOff } from "lucide-react";
@@ -78,15 +78,26 @@ function PaymentsPage() {
   const [mode, setMode] = useState<ActionMode>("reject");
   const [reason, setReason] = useState("");
 
-  const { data } = useQuery({
+  const { data, isPending, isError, refetch } = useQuery({
     queryKey: ["payments", status],
     queryFn: () => api.payments.list(status === "all" ? undefined : status),
   });
+  const wallet = useQuery({ queryKey: ["wallet-summary"], queryFn: () => api.wallet.summary() });
+  const received = useQuery({ queryKey: ["payments", "approved"], queryFn: () => api.payments.list("approved") });
+  const direct = received.data?.reduce((total, row) => total + (row.funding?.cashCents ?? 0), 0);
+  const deposits = wallet.data?.funding?.filter((source) => source.paidCents > 0).map((source) =>
+    new Intl.NumberFormat(undefined, { style: "currency", currency: source.currency === "PKR" ? "PKR" : "USD" }).format(source.paidCents / 100)
+  ).join(" · ");
   const qc = useQueryClient();
+  function invalidatePayments() {
+    for (const key of ["payments", "payments-approved", "invoices", "wallet-summary"]) {
+      void qc.invalidateQueries({ queryKey: [key] });
+    }
+  }
   const approve = useMutation({
     mutationFn: (id: string) => api.payments.decide(id, "approved"),
     onError: (e: Error) => toast.error(e?.message || "Approve failed — the account was NOT provisioned"),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["payments"] }); toast.success("Approved — account provisioned"); },
+    onSuccess: () => { invalidatePayments(); toast.success("Approved — account provisioned"); },
   });
   const revoke = useMutation({
     mutationFn: (p: Payment) => {
@@ -98,7 +109,7 @@ function PaymentsPage() {
       return api.payments.revoke(p.id, reason.trim() || undefined, true);
     },
     onSuccess: (r) => {
-      qc.invalidateQueries({ queryKey: ["payments"] });
+      invalidatePayments();
       toast.success(`Approval revoked${r?.removed?.length ? ` — removed ${r.removed.length} account(s)` : ""}`);
     },
     onError: (e: Error) => { if (e.message !== "__cancelled__") toast.error(e.message || "Could not revoke"); },
@@ -114,7 +125,7 @@ function PaymentsPage() {
       return api.payments.decide(active.id, mode === "reject" ? "rejected" : "on_hold", text || undefined);
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["payments"] });
+      invalidatePayments();
       toast.success(
         mode === "reject" ? "Rejected — user notified via bot"
         : mode === "hold" ? "On hold — user notified via bot"
@@ -133,20 +144,21 @@ function PaymentsPage() {
     <PageBody>
       <PageHeader
         icon={CreditCard}
-        title="Payment approvals"
+        title="Payments"
         description="Approve, hold, reject with a reason, or message the buyer directly on Telegram."
       />
       <div className={GRID_3}>
-        <StatCard icon={CreditCard} label="Orders shown" value={(data ?? []).length} tone="primary" />
-        <StatCard icon={PauseCircle} label="Awaiting review" value={(data ?? []).filter(p => p.status === "pending" || p.status === "on_hold").length} tone="warning" />
-        <StatCard icon={Check} label="Value shown" value={formatMoney((data ?? []).reduce((sum, p) => sum + p.amountCents, 0))} tone="success" />
+        <StatCard icon={Check} label="Direct payments received" value={direct === undefined ? "—" : formatMoney(direct)} tone="success" />
+        <StatCard icon={CreditCard} label="Paid wallet deposits" value={wallet.data ? deposits || "None" : "—"} tone="primary" />
+        <StatCard icon={PauseCircle} label="Wallet requests" value={wallet.data ? (wallet.data.pending.topup + wallet.data.pending.prepaid) : "—"} tone="warning"
+          hint={<Link to="/wallet-tracks" search={{ tab: "approvals" }} className="underline underline-offset-2">Review top-ups and prepaid requests</Link>} />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
           <Tabs value={status} onValueChange={(v) => setStatus(v as any)}>
-            <TabsList>
+            <TabsList className="h-auto flex-wrap">
               <TabsTrigger value="pending">Pending</TabsTrigger>
               <TabsTrigger value="on_hold">On hold</TabsTrigger>
-              <TabsTrigger value="approved">Approved</TabsTrigger>
+              <TabsTrigger value="approved">Received</TabsTrigger>
               <TabsTrigger value="rejected">Rejected</TabsTrigger>
               <TabsTrigger value="all">All</TabsTrigger>
             </TabsList>
@@ -154,6 +166,10 @@ function PaymentsPage() {
       </div>
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {isPending && <div className="col-span-full p-8 text-center text-sm text-muted-foreground">Loading payments…</div>}
+        {isError && <div className="col-span-full flex items-center justify-between gap-3 rounded-lg border p-4">
+          <p className="text-sm">Payments could not be loaded.</p><Button variant="outline" onClick={() => void refetch()}>Retry</Button>
+        </div>}
         {(data ?? []).map((p, idx) => {
           const badgeVariant =
             p.status === "pending" ? "warning"
@@ -165,12 +181,12 @@ function PaymentsPage() {
               <div className="absolute left-2 top-2 z-10 flex h-7 min-w-7 items-center justify-center rounded-full bg-background/80 px-2 font-mono text-xs font-semibold tabular-nums ring-1 ring-border/60 backdrop-blur">
                 #{idx + 1}
               </div>
-              <ProofImage src={p.proofUrl} alt="payment proof" />
+              {(p.proofUrl || p.status !== "approved") && <ProofImage key={p.proofUrl} src={p.proofUrl} alt="Payment proof" />}
               <div className="space-y-2 p-4">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0 truncate font-medium">{p.telegramName}</div>
                   <Badge variant={badgeVariant as any} className="shrink-0 capitalize">
-                    {p.status === "on_hold" ? "on hold" : p.status}
+                    {p.status === "on_hold" ? "On hold" : p.status === "approved" ? "Received" : p.status}
                   </Badge>
                 </div>
                 <div className="mono text-xs text-muted-foreground">{p.telegramId}</div>
@@ -187,7 +203,7 @@ function PaymentsPage() {
                 {(p.status === "pending" || p.status === "on_hold") && (
                   <div className="space-y-2 pt-2">
                     <div className="flex gap-2">
-                      <Button size="sm" className="flex-1" onClick={() => approve.mutate(p.id)}>
+                      <Button size="sm" className="flex-1" onClick={() => approve.mutate(p.id)} disabled={approve.isPending}>
                         <Check className="mr-1 h-4 w-4" /> Approve
                       </Button>
                       <Button size="sm" variant="outline" className="flex-1" onClick={() => open(p, "reject")}>
@@ -211,6 +227,7 @@ function PaymentsPage() {
                     <Button size="sm" variant="outline" className="flex-1" onClick={() => open(p, "message")}>
                       <MessageSquare className="mr-1 h-4 w-4" /> Message user
                     </Button>
+                    {p.status === "approved" && <Button asChild size="sm" variant="outline"><a href={api.invoices.pdfUrl(p.id)} target="_blank" rel="noreferrer">Invoice</a></Button>}
                     {p.status === "approved" && (
                       <Button size="sm" variant="destructive" className="flex-1"
                         onClick={() => revoke.mutate(p)} disabled={revoke.isPending}>
@@ -223,9 +240,9 @@ function PaymentsPage() {
             </Card>
           );
         })}
-        {(data ?? []).length === 0 && (
+        {data?.length === 0 && (
           <div className="col-span-full">
-            <EmptyState icon={CreditCard} title="No payments in this bucket" description="Orders will appear here once a user submits payment proof in the bot." />
+            <EmptyState icon={CreditCard} title={status === "approved" ? "No payments received yet" : "No payments here"} description={status === "pending" ? "Orders appear after a customer submits payment proof in Telegram." : undefined} />
           </div>
         )}
       </div>

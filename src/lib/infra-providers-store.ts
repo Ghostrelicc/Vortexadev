@@ -76,7 +76,7 @@ function siteOrigin(url: string): string {
   if (!raw) return "";
   try {
     const u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
-    return u.hostname.includes(".") ? `https://${u.hostname}` : "";
+    return u.protocol === "https:" && !u.username && !u.password && u.hostname.includes(".") ? u.origin : "";
   } catch { return ""; }
 }
 export function fallbackLogo(url: string): string {

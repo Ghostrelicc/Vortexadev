@@ -17168,10 +17168,11 @@ def payments_list(status: Optional[str] = None, _: str = Depends(require_auth)):
         out.append({
             "id": r["id"], "telegramId": r["telegram_id"], "telegramName": r["telegram_name"],
             "planId": r["plan_id"], "planName": plan_map.get(r["plan_id"], r["plan_id"]),
-            "amountCents": r["amount_cents"], "proofUrl": f"/api/payments/{r['id']}/proof",
+            "amountCents": r["amount_cents"],
+            "proofUrl": f"/api/payments/{r['id']}/proof" if r["proof_path"] and Path(r["proof_path"]).is_file() else "",
             "createdAt": r["created_at"], "status": r["status"], "note": r["note"],
             "paidWith": method,
-            "funding": _payment_funding(r["note"] or "", _col(r, "paid_with_points", 0), r["amount_cents"]),
+            "funding": _invoice_earnings_funding(r["note"] or "", _col(r, "paid_with_points", 0), r["amount_cents"]),
             "invoiceNumber": f"INV-{r['id']}" if r["status"] == "approved" else "",
         })
     return out
@@ -18263,7 +18264,7 @@ def _invoice_earnings_funding(note: str, points: int, amount_cents: int) -> dict
 
 def _fetch_invoice(iid: str) -> dict:
     with db() as c:
-        r = c.execute("SELECT * FROM payments WHERE id=?", (iid,)).fetchone()
+        r = c.execute("SELECT * FROM payments WHERE id=? AND status='approved'", (iid,)).fetchone()
         if not r:
             raise HTTPException(404, "invoice not found")
         plan = c.execute("SELECT name FROM plans WHERE id=?", (r["plan_id"],)).fetchone()
@@ -18319,17 +18320,9 @@ def _filter_invoices(telegram_id: str = "", start: str = "", end: str = "") -> l
 
 
 def _render_invoice_pdf(inv: dict) -> bytes:
-    """Classic business-grade invoice PDF.
-
-    Layout follows real accounting invoices: monochrome letterhead with brand
-    mark, right-aligned INVOICE meta block, From / Bill To columns, a clean
-    line-items table with subtotal / tax / totals stack, a diagonal PAID
-    watermark stamp when settled, and a signature/terms footer. No marketing
-    strip, no gradients, no emoji — the goal is "this is a real business
-    document you'd file with your accountant".
-    """
     from io import BytesIO
     from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.units import mm
@@ -18347,16 +18340,16 @@ def _render_invoice_pdf(inv: dict) -> bytes:
 
     amt_c = int(inv.get("amountCents") or 0)
     amt   = amt_c / 100.0
-    bd    = inv.get("breakdown") or _parse_invoice_breakdown(inv.get("note") or "", 0, amt_c)
-    cash_c    = int(bd.get("cash_c", 0))
-    gifted_c  = int(bd.get("gifted_c", 0))
-    real_c    = int(bd.get("real_c", 0))
-    prepaid_c = int(bd.get("prepaid_c", 0))
-    points_c  = int(bd.get("points_c", 0))
-    points    = int(bd.get("points", 0))
-    non_cash  = gifted_c + real_c + prepaid_c + points_c
-    fully_covered = non_cash >= amt_c and amt_c > 0
-    charged_c = 0 if fully_covered else max(cash_c, amt_c - non_cash)
+    funding = _invoice_earnings_funding(inv.get("note") or "", int((inv.get("breakdown") or {}).get("points") or 0), amt_c)
+    cash_c = funding["cashCents"]
+    gifted_c = funding["giftedTopupCents"]
+    real_c = funding["paidTopupCents"]
+    prepaid_c = funding["prepaidCents"]
+    points_c = funding["pointsCents"]
+    points = funding["pointsUsed"]
+    unknown_c = funding["unclassifiedCents"]
+    mark = Path(__file__).resolve().parents[2] / "public" / "invoice-logo.png"
+    logo = ImageReader(str(mark)) if mark.is_file() else None
 
     method = inv.get("method") or "manual"
     method_label = {
@@ -18366,17 +18359,18 @@ def _render_invoice_pdf(inv: dict) -> bytes:
         "prepaid": "Prepaid credit",
         "manual":  "Manual / bank transfer",
     }.get(method, method.title())
+    if sum(cents > 0 for cents in (cash_c, gifted_c, real_c, prepaid_c, points_c)) > 1:
+        method_label = "Mixed funding"
 
     # Classic accounting palette — black ink on cream, one thin accent rule.
     INK    = colors.HexColor("#111418")
     SUB    = colors.HexColor("#4b5563")
     MUTED  = colors.HexColor("#8a8f98")
-    RULE   = colors.HexColor("#111418")
+    RULE   = colors.HexColor("#5b35ac")
     HAIR   = colors.HexColor("#d8d5cd")
-    CREAM  = colors.HexColor("#faf8f3")
+    CREAM  = colors.HexColor("#f6f2ff")
     ZEBRA  = colors.HexColor("#f4f1ea")
     PAID_C = colors.HexColor("#1f7a3a")
-    DUE_C  = colors.HexColor("#8a1c1c")
 
     class Letterhead(Flowable):
         """Serif brand mark left, tagline underneath, INVOICE meta right."""
@@ -18384,13 +18378,14 @@ def _render_invoice_pdf(inv: dict) -> bytes:
             super().__init__(); self.width=width; self.height=height
         def draw(self):
             c = self.canv
-            # Monogram square
             box = 14*mm
-            c.setFillColor(INK); c.setStrokeColor(INK)
-            c.rect(0, self.height-box, box, box, fill=1, stroke=0)
-            c.setFillColor(CREAM); c.setFont("Times-Bold", 15)
-            mono = (brand[:1] or "G").upper()
-            c.drawCentredString(box/2, self.height-box+box/2-4, mono)
+            if logo:
+                c.drawImage(logo, 0, self.height-box, box, box, mask="auto", preserveAspectRatio=True)
+            else:
+                c.setFillColor(RULE)
+                c.roundRect(0, self.height-box, box, box, 6, fill=1, stroke=0)
+                c.setFillColor(CREAM); c.setFont("Helvetica-Bold", 15)
+                c.drawCentredString(box/2, self.height-box+box/2-4, brand[:1].upper())
             # Brand + tagline
             c.setFillColor(INK); c.setFont("Times-Bold", 20)
             c.drawString(box+5*mm, self.height-8*mm, brand)
@@ -18405,7 +18400,7 @@ def _render_invoice_pdf(inv: dict) -> bytes:
             meta = [
                 ("Invoice No.", str(inv.get("number") or "—")),
                 ("Issue date",  str(inv.get("issuedAt") or "")[:10] or "—"),
-                ("Status",      "PAID" if fully_covered or charged_c == 0 else "PAID"),
+                ("Status",      "PAID"),
             ]
             y = self.height-15*mm
             for label, value in meta:
@@ -18420,11 +18415,6 @@ def _render_invoice_pdf(inv: dict) -> bytes:
             c.setStrokeColor(RULE); c.setLineWidth(0.6)
             c.line(0, 0.5, self.width, 0.5)
 
-    class PaidStamp(Flowable):
-        """Diagonal green PAID stamp drawn on the canvas after doc.build."""
-        def __init__(self): super().__init__(); self.width=0; self.height=0
-        def draw(self): pass
-
     def _on_page(canv: _rl_canvas.Canvas, doc):
         # Page number + subtle footer rule
         canv.saveState()
@@ -18433,20 +18423,6 @@ def _render_invoice_pdf(inv: dict) -> bytes:
         canv.setFillColor(MUTED); canv.setFont("Helvetica", 7.8)
         canv.drawString(14*mm, 8*mm, f"{brand} · Invoice {inv.get('number','')}")
         canv.drawRightString(A4[0]-14*mm, 8*mm, f"Page {doc.page}")
-        # Diagonal PAID watermark
-        if fully_covered or charged_c == 0:
-            canv.saveState()
-            canv.translate(A4[0]/2, A4[1]/2 - 30*mm)
-            canv.rotate(-22)
-            canv.setStrokeColor(PAID_C); canv.setFillColor(PAID_C)
-            canv.setLineWidth(2.4)
-            w, h = 80*mm, 26*mm
-            canv.roundRect(-w/2, -h/2, w, h, 4, fill=0, stroke=1)
-            canv.setFont("Helvetica-Bold", 34)
-            canv.drawCentredString(0, -6, "PAID")
-            canv.setFont("Helvetica", 8)
-            canv.drawCentredString(0, -h/2+5, f"{(inv.get('issuedAt') or '')[:10]}")
-            canv.restoreState()
         canv.restoreState()
 
     buf = BytesIO()
@@ -18472,23 +18448,24 @@ def _render_invoice_pdf(inv: dict) -> bytes:
     elems += [Letterhead(content_w), Spacer(1, 10)]
 
     # --- From / Bill To / Invoice meta ---
-    from_lines = [f"<b>{brand}</b>"]
+    from_lines = [f"<b>{html.escape(brand)}</b>"]
     for ln in (biz_addr, biz_email, biz_phone, biz_site,
                (f"Tax ID: {biz_tax}" if biz_tax else "")):
-        if ln: from_lines.append(f"<font color='#4b5563'>{ln}</font>")
+        if ln: from_lines.append(f"<font color='#4b5563'>{html.escape(ln)}</font>")
     from_html = "<br/>".join(from_lines)
 
-    bill_lines = [f"<b>{inv.get('username') or '—'}</b>"]
+    buyer = html.escape(str(inv.get("username") or "—"))
+    bill_lines = [f"<b>{buyer}</b>"]
     if inv.get("telegramId"):
-        bill_lines.append(f"<font color='#4b5563'>Telegram ID: {inv['telegramId']}</font>")
+        bill_lines.append(f"<font color='#4b5563'>Telegram ID: {html.escape(str(inv['telegramId']))}</font>")
     if inv.get("planName"):
-        bill_lines.append(f"<font color='#4b5563'>Subscription: {inv['planName']}</font>")
+        bill_lines.append(f"<font color='#4b5563'>Subscription: {html.escape(str(inv['planName']))}</font>")
     bill_html = "<br/>".join(bill_lines)
 
     meta_html = (
         f"<font color='#8a8f98' size=7.6>PAYMENT METHOD</font><br/>"
-        f"<b>{method_label}</b><br/>"
-        f"<font color='#8a8f98' size=7.6>AMOUNT DUE</font><br/>"
+        f"<b>{html.escape(method_label)}</b><br/>"
+        f"<font color='#8a8f98' size=7.6>INVOICE TOTAL</font><br/>"
         f"<font size=13><b>${amt:,.2f}</b></font> "
         f"<font color='#8a8f98' size=8>USD</font>"
     )
@@ -18517,9 +18494,9 @@ def _render_invoice_pdf(inv: dict) -> bytes:
     elems += [parties, Spacer(1, 14)]
 
     # --- Line items ---
-    plan_desc = inv.get("planName") or "Subscription"
+    plan_desc = html.escape(str(inv.get("planName") or "Subscription"))
     item_desc = (f"<b>{plan_desc}</b><br/>"
-                 f"<font color='#8a8f98' size=8>Account: {inv.get('username') or '—'} · "
+                 f"<font color='#8a8f98' size=8>Account: {buyer} · "
                  f"Method: {method_label.lower()}</font>")
     tbl_rows = [
         ["#", "Description", "Qty", "Unit price", "Amount"],
@@ -18558,11 +18535,11 @@ def _render_invoice_pdf(inv: dict) -> bytes:
     if points > 0:
         totals_rows.append([f"Applied — reward points ({points})",
                             f"-${points_c/100:,.2f}"])
-    totals_rows.append(["Amount due", f"${charged_c/100:,.2f}"])
-    totals_rows.append(["Amount paid", f"${max(amt_c - charged_c, 0)/100:,.2f}"
-                        if fully_covered or non_cash > 0 else f"${cash_c/100:,.2f}"])
-    totals_rows.append(["Balance",
-                        "$0.00" if fully_covered or charged_c == 0 else f"${charged_c/100:,.2f}"])
+    if unknown_c:
+        totals_rows.append(["Applied — historical payment", f"-${unknown_c/100:,.2f}"])
+    totals_rows.append(["Direct payment", f"${cash_c/100:,.2f}"])
+    totals_rows.append(["Total settled", f"${amt:,.2f}"])
+    totals_rows.append(["Outstanding balance", "$0.00"])
 
     right_col = 32*mm
     totals = Table(totals_rows, colWidths=[content_w-right_col, right_col])
@@ -18575,7 +18552,7 @@ def _render_invoice_pdf(inv: dict) -> bytes:
         ("FONT", (0,-2), (-1,-2), "Helvetica", 9.5),
         ("TEXTCOLOR", (0,-2), (-1,-2), SUB),
         ("FONT", (0,-1), (-1,-1), "Helvetica-Bold", 12),
-        ("TEXTCOLOR", (0,-1), (-1,-1), PAID_C if (fully_covered or charged_c == 0) else DUE_C),
+        ("TEXTCOLOR", (0,-1), (-1,-1), PAID_C),
         ("LINEABOVE", (0,-1), (-1,-1), 1.2, INK),
         ("LINEBELOW", (0,-1), (-1,-1), 0.6, INK),
         ("ALIGN", (1,0), (1,-1), "RIGHT"),
@@ -18592,13 +18569,7 @@ def _render_invoice_pdf(inv: dict) -> bytes:
     elems += [Spacer(1, 6), totals, Spacer(1, 16)]
 
     # --- Notes & terms ---
-    elems += [Paragraph("NOTES", section)]
-    note_body = (inv.get("note") or "").strip()
-    if not note_body:
-        note_body = (f"Thank you for your business. This receipt confirms your "
-                     f"payment for the subscription listed above. Access is active "
-                     f"immediately and available under your account.")
-    elems += [Paragraph(note_body, notes_s), Spacer(1, 10)]
+    elems += [Paragraph("This invoice confirms settlement for the subscription above.", notes_s), Spacer(1, 10)]
 
     elems += [Paragraph("TERMS", section),
               Paragraph("All sales are for digital services and are non-refundable "
@@ -20780,36 +20751,24 @@ def bot_wallet_topup_request(inp: BotTopupReqIn, _: None = Depends(require_inter
 
 class BotTopupProofIn(BaseModel):
     topupId: int
+    telegramId: str
     fileId: str
     caption: str = ""
 
 
 @app.post("/bot/wallet/topup-proof")
 def bot_wallet_topup_proof(inp: BotTopupProofIn, _: None = Depends(require_internal)):
+    if not inp.fileId.strip() or len(inp.fileId) > 512:
+        raise HTTPException(400, "Invalid payment screenshot")
     with db() as c:
-        r = c.execute("SELECT id, telegram_id, amount_cents FROM topup_requests WHERE id=?",
-                      (int(inp.topupId),)).fetchone()
-        if not r:
-            raise HTTPException(404, "Top-up not found")
-        c.execute("UPDATE topup_requests SET proof_file_id=?, proof_caption=? WHERE id=?",
-                  (inp.fileId or "", (inp.caption or "")[:500], int(inp.topupId)))
-    try:
-        admin = kv_get("bot.adminChatId", "")
-        if admin:
-            markup = {"inline_keyboard": [[
-                {"text": "✅ Approve", "callback_data": f"a:tuok:{int(inp.topupId)}"},
-                {"text": "❌ Reject",  "callback_data": f"a:tuno:{int(inp.topupId)}"},
-            ]]}
-            tg_notify(admin,
-                      f"🖼 Payment proof for top-up #{inp.topupId} "
-                      f"(<code>{r['telegram_id']}</code>, "
-                      f"${(r['amount_cents'] or 0)/100:.2f}) — review below.",
-                      reply_markup=markup)
-    except Exception:
-        pass
-    log("audit", "wallet.topup.proof",
-        f"Top-up #{inp.topupId} proof uploaded",
-        actor=str(r["telegram_id"]))
+        updated = c.execute(
+            """UPDATE topup_requests SET proof_file_id=?, proof_caption=?
+               WHERE id=? AND telegram_id=? AND status='pending'""",
+            (inp.fileId, inp.caption[:500], inp.topupId, inp.telegramId),
+        )
+        if updated.rowcount != 1:
+            raise HTTPException(404, "Pending top-up request not found")
+    log("audit", "wallet.topup.proof", f"Top-up #{inp.topupId} proof uploaded", actor=inp.telegramId)
     return {"ok": True}
 
 
@@ -21016,6 +20975,35 @@ def bot_admin_accounts(search: str = "", limit: int = 20, _: None = Depends(requ
         a["online"] = len(active_ips_for_account(a))
         out.append(a)
     return out
+
+
+@app.get("/bot/admin/purchased-accounts")
+def bot_admin_purchased_accounts(page: int = 0, _: None = Depends(require_internal)):
+    page = max(0, min(page, 10000))
+    with db() as c:
+        rows = c.execute(
+            """SELECT a.id, a.username, a.status, COALESCE(p.name, a.plan_id, 'Plan') AS planName
+               FROM accounts a JOIN payments pay ON pay.id = a.payment_order_id AND pay.status = 'approved'
+               LEFT JOIN plans p ON p.id = a.plan_id
+               ORDER BY a.created_at DESC, a.id DESC LIMIT 9 OFFSET ?""",
+            (page * 8,),
+        ).fetchall()
+    return {"items": [dict(r) for r in rows[:8]], "hasMore": len(rows) > 8}
+
+
+@app.get("/bot/admin/accounts/{aid}")
+def bot_admin_account_detail(aid: str, _: None = Depends(require_internal)):
+    with db() as c:
+        row = c.execute(
+            "SELECT a.*, p.name AS plan_name FROM accounts a LEFT JOIN plans p ON p.id = a.plan_id WHERE a.id=?",
+            (aid,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "Subscription not found")
+    account = row_to_account(row)
+    account["planName"] = row["plan_name"] or row["plan_id"] or ""
+    account["online"] = len(active_ips_for_account(account))
+    return account
 
 
 @app.get("/bot/admin/search")
@@ -26595,6 +26583,7 @@ class WalletGiftIn(BaseModel):
 
 @app.get("/wallet/summary")
 def wallet_summary(_: str = Depends(require_auth)):
+    base_currency = _currency_ctx()["baseCurrency"]
     with db() as c:
         rows = c.execute(
             "SELECT telegram_id, track, COALESCE(SUM(delta),0) s FROM wallet_txns GROUP BY telegram_id, track"
@@ -26609,6 +26598,15 @@ def wallet_summary(_: str = Depends(require_auth)):
             u = by_user.setdefault(r["telegram_id"], {"points": 0, "money": 0, "prepaid": 0})
             if u["points"] == 0:
                 u["points"] = int(r["s"] or 0)
+        funding = c.execute(
+            """SELECT COALESCE(NULLIF(u.currency,''), ?) AS currency,
+                      SUM(CASE WHEN t.kind='topup' THEN t.delta ELSE 0 END) AS paid,
+                      SUM(CASE WHEN t.kind='gift' THEN t.delta ELSE 0 END) AS gifted
+               FROM wallet_txns t LEFT JOIN bot_users u ON u.telegram_id=t.telegram_id
+               WHERE t.track='money' AND t.delta>0 AND t.kind IN ('topup','gift')
+               GROUP BY COALESCE(NULLIF(u.currency,''), ?)""",
+            (base_currency, base_currency),
+        ).fetchall()
         pending_topup = c.execute("SELECT COUNT(*) n FROM topup_requests WHERE status='pending'").fetchone()["n"]
         pending_prepaid = c.execute("SELECT COUNT(*) n FROM prepaid_requests WHERE status='pending'").fetchone()["n"]
         recent = c.execute(
@@ -26618,6 +26616,7 @@ def wallet_summary(_: str = Depends(require_auth)):
     return {
         "users": [{"telegramId": tg, "points": v["points"], "moneyCents": v["money"], "prepaidCount": v["prepaid"]}
                    for tg, v in by_user.items()],
+        "funding": [{"currency": r["currency"], "paidCents": int(r["paid"]), "giftedCents": int(r["gifted"])} for r in funding],
         "pending": {"topup": int(pending_topup or 0), "prepaid": int(pending_prepaid or 0)},
         "recent": [dict(r) for r in recent],
     }
@@ -26645,8 +26644,8 @@ def wallet_requests_list(status: str = "", _: str = Depends(require_auth)):
         if status:
             wt += " AND status=?"; wp += " AND status=?"; args = [status]
         top = c.execute(
-            f"SELECT id, ts, telegram_id, amount_cents, method, ref_note, status, decided_by, decided_ts, admin_note "
-            f"FROM topup_requests {wt} ORDER BY id DESC LIMIT 500", args).fetchall()
+            f"SELECT id, ts, telegram_id, amount_cents, method, ref_note, status, decided_by, decided_ts, admin_note, "
+            f"(proof_file_id <> '') AS has_proof FROM topup_requests {wt} ORDER BY id DESC LIMIT 500", args).fetchall()
         pre = c.execute(
             f"SELECT id, ts, telegram_id, plan_id, qty, status, decided_by, decided_ts, admin_note "
             f"FROM prepaid_requests {wp} ORDER BY id DESC LIMIT 500", args).fetchall()
@@ -26707,8 +26706,12 @@ def wallet_topup_decide(rid: int, inp: WalletDecideIn, user: str = Depends(requi
         if not r: raise HTTPException(404, "Request not found")
         if r["status"] != "pending": raise HTTPException(400, f"Already {r['status']}")
         new_status = "approved" if inp.approve else "rejected"
-        c.execute("UPDATE topup_requests SET status=?, decided_by=?, decided_ts=?, admin_note=? WHERE id=?",
-                  (new_status, user, _wallet_now(), inp.note or "", rid))
+        decided = c.execute(
+            "UPDATE topup_requests SET status=?, decided_by=?, decided_ts=?, admin_note=? WHERE id=? AND status='pending'",
+            (new_status, user, _wallet_now(), inp.note or "", rid),
+        )
+        if decided.rowcount != 1:
+            raise HTTPException(409, "Top-up already reviewed")
         bal_after = 0
         if inp.approve:
             res = _wallet_insert(c, telegram_id=r["telegram_id"], track="money",
