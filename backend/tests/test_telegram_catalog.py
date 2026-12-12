@@ -118,8 +118,9 @@ def test_panel_not_found_is_returned_without_trying_another_path(monkeypatch):
 
 def test_catalog_prices_come_from_checkout(monkeypatch):
     plans = [
-        {"id": "plan-a", "name": "Monthly", "protocol": "vless", "price_usd_cents": 900, "price_pkr_cents": 210000},
-        {"id": "plan-b", "name": "Weekly", "protocol": "ssh", "price_usd_cents": 300, "price_pkr_cents": 80000},
+        {"id": "plan-a", "name": "Monthly", "protocol": "vless", "price_usd_cents": 900, "price_pkr_cents": 210000, "node_ids": "node-a,node-b"},
+        {"id": "plan-b", "name": "Weekly", "protocol": "ssh", "price_usd_cents": 300, "price_pkr_cents": 80000, "node_ids": "node-b"},
+        {"id": "plan-c", "name": "Unassigned", "protocol": "ssh", "price_usd_cents": 100},
     ]
 
     @contextmanager
@@ -306,13 +307,13 @@ def test_unavailable_plan_or_insufficient_points_leave_order_pending(monkeypatch
     with sqlite3.connect(":memory:") as connection:
         connection.row_factory = sqlite3.Row
         connection.executescript("""
-            CREATE TABLE plans (id TEXT PRIMARY KEY, active INTEGER);
-            CREATE TABLE payments (id TEXT PRIMARY KEY, status TEXT, plan_id TEXT, telegram_id TEXT);
+            CREATE TABLE plans (id TEXT PRIMARY KEY, active INTEGER, node_ids TEXT);
+            CREATE TABLE payments (id TEXT PRIMARY KEY, status TEXT, plan_id TEXT, telegram_id TEXT, delivery_node_ids TEXT);
             CREATE TABLE bot_users (telegram_id TEXT PRIMARY KEY, points INTEGER, currency TEXT);
-            INSERT INTO payments VALUES ('pay-a', 'pending', 'plan-a', '42');
+            INSERT INTO payments VALUES ('pay-a', 'pending', 'plan-a', '42', '');
             INSERT INTO bot_users VALUES ('42', 3, 'USD');
         """)
-        connection.execute("INSERT INTO plans VALUES ('plan-a', ?)", (int(active),))
+        connection.execute("INSERT INTO plans VALUES ('plan-a', ?, 'node-a')", (int(active),))
         connection.commit()
 
         @contextmanager
@@ -363,3 +364,76 @@ def test_wallet_displays_gifted_and_paid_topups_separately(monkeypatch, gifted):
     assert "Paid top-up</b>  ·  Rs3.00" in renders[0]
     if gifted:
         assert "Gifted top-up +Rs7.25" in renders[0]
+
+
+def test_approval_preserves_remote_checkout_nodes_after_plan_edit(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE plans (id TEXT PRIMARY KEY, name TEXT, protocol TEXT, duration_days INTEGER,
+                node_ids TEXT, ip_limit INTEGER, speed_up_kbps INTEGER, speed_dn_kbps INTEGER, quota_gb REAL);
+            CREATE TABLE payments (id TEXT PRIMARY KEY, status TEXT, plan_id TEXT, telegram_id TEXT,
+                telegram_name TEXT, delivery_node_ids TEXT, custom_username TEXT);
+            INSERT INTO plans VALUES ('plan-a', 'Example', 'vless', 30, 'local-01', 1, 0, 0, 0);
+            INSERT INTO payments VALUES ('pay-a', 'pending', 'plan-a', '42', 'buyer', 'remote-a,remote-b', 'buyer');
+        """)
+
+        @contextmanager
+        def database():
+            with connection:
+                yield connection
+
+        captured = []
+        monkeypatch.setattr(main, "db", database)
+        monkeypatch.setattr(main, "_create_account", lambda inp, actor, **kwargs: captured.append(kwargs) or {})
+        monkeypatch.setattr(main, "_grant_referral_on_purchase", lambda *_: None)
+        monkeypatch.setattr(main, "tg_notify", lambda *_, **__: None)
+        monkeypatch.setattr(main, "kv_get", lambda *_: "{}")
+        monkeypatch.setattr(main, "log", lambda *_, **__: None)
+        monkeypatch.setattr(main, "_fetch_invoice", lambda *_: {})
+        monkeypatch.setattr(main, "_render_invoice_pdf", lambda *_: b"%PDF")
+        monkeypatch.setattr(main, "_tg_send_document", lambda *_, **__: None)
+
+        result = main.payments_approve("pay-a", "admin")
+        assert result["ok"]
+        assert captured == [{"payment_order_id": "pay-a", "delivery_node_ids": "remote-a,remote-b"}]
+        assert connection.execute("SELECT delivery_node_ids FROM payments").fetchone()[0] == "remote-a,remote-b"
+        monkeypatch.setattr(main, "_fleet_nodes_all", lambda: [{"id": "local-01", "master": True, "aliases": []}])
+        assert not main._fleet_local_allowed({"planNodeIds": ["remote-a", "remote-b"]})
+
+
+def test_node_earnings_rounds_mixed_wallet_in_invoice_currency():
+    funding = main._invoice_earnings_funding(
+        "[mixed scope=all: money=1400.00 (gifted=28000 real=112000) + pts=60 total_user_cents=280000]",
+        60, 1000,
+    )
+    assert funding == {
+        "cashCents": 0, "paidTopupCents": 400, "giftedTopupCents": 100,
+        "pointsCents": 500, "pointsUsed": 60, "prepaidCents": 0, "unclassifiedCents": 0,
+    }
+    legacy = main._invoice_earnings_funding("[mixed (gifted=28000 real=112000) + pts=60]", 60, 1000)
+    assert legacy["paidTopupCents"] == 0
+    assert legacy["unclassifiedCents"] == 1000
+    assert main._invoice_earnings_funding("gifted=1000 real=0 · Admin prepaid gift", 0, 1000)["prepaidCents"] == 1000
+
+
+def test_remote_only_zivpn_plan_stays_out_of_local_passwords(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE accounts (id TEXT, account_uuid TEXT, password TEXT, expires_at TEXT,
+                plan_node_ids TEXT, protocol TEXT, status TEXT);
+            INSERT INTO accounts VALUES ('remote', 'uuid-a', 'remote-pass', '', 'remote-a', 'zivpn', 'active');
+            INSERT INTO accounts VALUES ('both', 'uuid-b', 'local-pass', '', 'remote-a,uuid-local', 'zivpn', 'active');
+        """)
+
+        @contextmanager
+        def database():
+            yield connection
+
+        monkeypatch.setattr(main, "db", database)
+        monkeypatch.setattr(main, "kv_get", lambda *_: "{}")
+        monkeypatch.setattr(main, "_fleet_nodes_all", lambda: [
+            {"id": "local-01", "master": True, "aliases": ["uuid-local"]},
+        ])
+        assert main._zivpn_account_passwords() == ["local-pass"]

@@ -3087,7 +3087,8 @@ def _fleet_scope_for_account(a: dict) -> Optional[set[str]]:
         return defaults or None
     if not isinstance(scopes, dict):
         return defaults or None
-    for key in (a.get("id"), a.get("accountUuid"), a.get("username")):
+    keys = (a.get("id"), a.get("accountUuid")) if defaults else (a.get("id"), a.get("accountUuid"), a.get("username"))
+    for key in keys:
         entry = scopes.get(key) if key else None
         if isinstance(entry, list) and (entry or not defaults):
             return {str(x) for x in entry}
@@ -4416,6 +4417,8 @@ def provision_account(a: dict) -> None:
         # Peers live on the node agents (including the one on this box);
         # nothing to script here and no Xray/SSH shaper applies.
         return
+    if a.get("planNodeIds") and not _fleet_local_allowed(a):
+        return
     script = SCRIPTS / f"provision_{a['protocol']}.sh"
     if script.exists():
         env = {**os.environ,
@@ -5201,7 +5204,7 @@ def _my_accounts_markup() -> dict | None:
     drops the ``?start=me`` deep-link param when the chat is already open,
     which is what routed users back to /start on tap. We keep a URL button
     as a fallback for clients that never received a getMe cache."""
-    row = [{"text": "📦 View My Accounts", "callback_data": "u:me"}]
+    row = [{"text": "My subscriptions", "callback_data": "u:me"}]
     return {"inline_keyboard": [row]}
 
 
@@ -9797,8 +9800,8 @@ def accounts_list(
             "status": r["status"] or "active",
             "trial": bool(r["status"] == "trial"),
             "telegramId": r["telegram_id"], "planId": r["plan_id"],
-            "planNodeIds": (r["plan_node_ids"] or "").split(",") if r["plan_node_ids"] else [],
-            "paymentOrderId": r["payment_order_id"] or "",
+            "planNodeIds": [node for node in (_col(r, "plan_node_ids") or "").split(",") if node],
+            "paymentOrderId": _col(r, "payment_order_id") or "",
             "note": r["note"],
             "blockTorrent": bool(r["block_torrent"] if "block_torrent" in r.keys() else 1),
             "unlockAll": bool(r["unlock_all"] if "unlock_all" in r.keys() else 0),
@@ -10294,7 +10297,7 @@ def _create_account(inp: AccountIn, user: str, *, payment_order_id: str = "", de
     # published to the assigned nodes by _zivpn_reconcile() / the node user set.
     # Running the generic provisioner (and the tc shaper) for it only produced
     # spurious "pending" accounts.
-    if proto != "zivpn" and (not plan_node_ids or _fleet_local_allowed(a)):
+    if proto != "zivpn":
         try:
             provision_account(a)
         except HTTPException as exc:
@@ -17339,8 +17342,8 @@ def payments_approve(pid: str, user: str = Depends(require_auth)):
     # Show the actual provisioned username (SSH gets the grvpn- prefix).
     shown_user = created_usernames[0] if created_usernames else username
     delivery_notice = (
-        "\n<b>Setup pending:</b> " + ", ".join(pending_protocols) + ". Open My Accounts to check status."
-        if pending_protocols else "\nTap <b>View My Accounts</b> for your full config."
+        "\n<b>Setup pending:</b> " + ", ".join(pending_protocols) + ". Open My subscriptions to check status."
+        if pending_protocols else "\nOpen <b>My subscriptions</b> for setup."
     )
     tg_notify(p["telegram_id"],
               f"✅ <b>Payment approved</b>\n"
@@ -18196,26 +18199,29 @@ def wallet_credit(inp: CreditIn, user: str = Depends(require_auth)):
 def invoices_list(_: str = Depends(require_auth)):
     with db() as c:
         rows = c.execute(
-            "SELECT * FROM payments WHERE status='approved' ORDER BY created_at DESC LIMIT 500"
+            """SELECT p.*, plans.name AS plan_name, u.telegram_name AS current_name
+               FROM payments p
+               LEFT JOIN plans ON plans.id = p.plan_id
+               LEFT JOIN bot_users u ON u.telegram_id = p.telegram_id
+               WHERE p.status='approved' ORDER BY p.created_at DESC, p.id DESC LIMIT 500"""
         ).fetchall()
-        plan_map = {p["id"]: p["name"] for p in c.execute("SELECT id,name FROM plans").fetchall()}
-        user_map = {u["telegram_id"]: (u["telegram_name"] or u["telegram_id"])
-                    for u in c.execute("SELECT telegram_id, telegram_name FROM bot_users").fetchall()}
     out = []
     for r in rows:
         pwp = int(r["paid_with_points"] or 0) if "paid_with_points" in r.keys() else 0
-        method = _infer_pay_method(r["note"] or "", pwp)
+        note = r["note"] or ""
+        method = _infer_pay_method(note, pwp)
         out.append({
             "id": r["id"],
             "number": f"INV-{r['id']}",
             "telegramId": r["telegram_id"],
-            "username": user_map.get(r["telegram_id"], r["telegram_name"] or r["telegram_id"]),
+            "username": r["current_name"] or r["telegram_name"] or r["telegram_id"],
             "planId": r["plan_id"] or "",
-            "planName": plan_map.get(r["plan_id"], r["plan_id"] or "—"),
+            "planName": r["plan_name"] or r["plan_id"] or "—",
             "amountCents": int(r["amount_cents"] or 0),
             "accountUsername": _col(r, "custom_username") or "",
             "deliveryNodeIds": [node for node in (_col(r, "delivery_node_ids") or "").split(",") if node],
-            "funding": _invoice_earnings_funding(r["note"] or "", pwp, r["amount_cents"]),
+            "funding": _invoice_earnings_funding(note, pwp, r["amount_cents"]),
+            "walletCreditOnly": bool(re.match(r"^gifted=\d+ real=0 · ", note)) and "admin prepaid gift" not in note.lower(),
             "method": method,
             "issuedAt": r["created_at"],
             "paidAt": r["created_at"],
@@ -18229,6 +18235,9 @@ def _invoice_earnings_funding(note: str, points: int, amount_cents: int) -> dict
     amount = max(0, int(amount_cents or 0))
     funding = {"cashCents": 0, "paidTopupCents": 0, "giftedTopupCents": 0,
                "pointsCents": 0, "pointsUsed": max(0, points), "prepaidCents": 0, "unclassifiedCents": 0}
+    if "admin prepaid gift" in note.lower():
+        funding["prepaidCents"] = amount
+        return funding
     split = re.search(r"gifted=(\d+)\s+real=(\d+)", note)
     if split:
         gifted, paid = int(split[1]), int(split[2])
@@ -18239,7 +18248,7 @@ def _invoice_earnings_funding(note: str, points: int, amount_cents: int) -> dict
             wallet_value = (wallet * amount + denominator // 2) // denominator
             funding["giftedTopupCents"] = (gifted * wallet_value + wallet // 2) // wallet if wallet else 0
             funding["paidTopupCents"] = wallet_value - funding["giftedTopupCents"]
-            funding["pointsCents"] = amount - wallet_value if points else 0
+            funding["pointsCents" if points else "unclassifiedCents"] = amount - wallet_value
         elif not wallet and points:
             funding["pointsCents"] = amount
         else:
@@ -19341,14 +19350,17 @@ def billing_killswitch_save(inp: BillingKillSwitchIn, user: str = Depends(requir
 def bot_payment_create(inp: PaymentBotIn, _: None = Depends(require_internal)):
     _billing_gate("manual")
     with db() as c:
-        plan = c.execute("SELECT * FROM plans WHERE id = ?", (inp.planId,)).fetchone()
+        plan = c.execute("SELECT * FROM plans WHERE id = ? AND active = 1", (inp.planId,)).fetchone()
+        if not plan:
+            raise HTTPException(404, "Plan not found or inactive")
+        delivery_nodes = _require_plan_delivery(_col(plan, "node_ids") or "")
         pid = "pay-" + _uuid.uuid4().hex[:8]
-        proof_path = str(UPLOAD_DIR / f"{pid}.jpg")  # bot uploads file separately
+        proof_path = str(UPLOAD_DIR / f"{pid}.jpg")
         c.execute("""INSERT INTO payments(id,telegram_id,telegram_name,plan_id,amount_cents,proof_path,
-                     created_at,status) VALUES(?,?,?,?,?,?,?,?)""",
+                     created_at,status,delivery_node_ids) VALUES(?,?,?,?,?,?,?,?,?)""",
                   (pid, inp.telegramId, inp.telegramName, inp.planId,
-                   plan["price_cents"] if plan else 0, proof_path,
-                   datetime.now(timezone.utc).isoformat(), "pending"))
+                   plan["price_cents"], proof_path,
+                   datetime.now(timezone.utc).isoformat(), "pending", delivery_nodes))
     log("audit", "payment.create", f"New payment from {inp.telegramName}", actor=inp.telegramName)
     # Notify admin about the new order
     plan_name = plan["name"] if plan else inp.planId
@@ -20130,7 +20142,7 @@ def bot_catalog(telegram_id: str, _: None = Depends(require_internal)):
         plan = row_to_plan(row)
         amount, _ = _plan_price_user_cents(row, currency)
         choices, transports = _bot_plan_options(plan)
-        if choices:
+        if choices and plan["nodeIds"]:
             plans.append({**plan, "amountUserCents": amount, "availableProtocols": choices,
                           "transportsByProtocol": transports})
     plans.sort(key=lambda p: (p["amountUserCents"], p["name"].casefold(), p["id"]))
@@ -20365,11 +20377,13 @@ def _send_payment_proof(token: str, file_id: str, proof: Path, mime: str, captio
             log("service", "payment.proof.delivery", "Telegram could not deliver payment proof", target=chat_id, level="warn")
 
 
-def _active_checkout_plan(con, plan_id: str, order=None):
+def _active_checkout_plan(con, plan_id: str, order):
     plan = con.execute("SELECT * FROM plans WHERE id = ? AND active = 1", (plan_id,)).fetchone()
     if not plan:
         raise HTTPException(409, "This plan is no longer available. Start a new order from /plans.")
-    _require_plan_delivery(_col(order, "delivery_node_ids") or _col(plan, "node_ids") or "")
+    if not _col(order, "delivery_node_ids"):
+        node_ids = _require_plan_delivery(_col(plan, "node_ids") or "")
+        con.execute("UPDATE payments SET delivery_node_ids=? WHERE id=?", (node_ids, order["id"]))
     return plan
 
 
@@ -26223,13 +26237,18 @@ def _zivpn_account_passwords() -> list[str]:
     try:
         with db() as c:
             rows = c.execute(
-                "SELECT password, expires_at FROM accounts "
+                "SELECT id, account_uuid, password, expires_at, plan_node_ids FROM accounts "
                 "WHERE protocol='zivpn' AND status IN ('active','trial') "
                 "AND password IS NOT NULL AND password <> ''"
             ).fetchall()
         for r in rows:
             exp = (r["expires_at"] or "").strip()
             if exp and exp < now_iso:
+                continue
+            plan_nodes = [node for node in (r["plan_node_ids"] or "").split(",") if node]
+            if plan_nodes and not _fleet_local_allowed({
+                "id": r["id"], "accountUuid": r["account_uuid"], "planNodeIds": plan_nodes,
+            }):
                 continue
             pw = (r["password"] or "").strip()
             if pw:
@@ -26892,12 +26911,13 @@ def wallet_gift(inp: WalletGiftIn, user: str = Depends(require_auth)):
                 _nm = (_r["telegram_name"] if _r else "") or ""
                 _c.execute(
                     """INSERT INTO payments(id,telegram_id,telegram_name,plan_id,amount_cents,
-                                            proof_path,created_at,status,note)
-                       VALUES(?,?,?,?,?,?,?,?,?)""",
+                                            proof_path,created_at,status,note,delivery_node_ids)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)""",
                     (gift_invoice_id, str(inp.telegramId), _nm, inp.planId, total_c, "",
                      datetime.now(timezone.utc).isoformat(), "approved",
                      f"gifted={total_c} real=0 · Admin prepaid gift "
-                     f"({qty_prov}× {gift_plan_name}) · {inp.reason or 'admin gift'}"))
+                     f"({qty_prov}× {gift_plan_name}) · {inp.reason or 'admin gift'}",
+                     _col(gift_plan_row, "node_ids") or ""))
             try:
                 inv = _fetch_invoice(gift_invoice_id)
                 pdf = _render_invoice_pdf(inv)

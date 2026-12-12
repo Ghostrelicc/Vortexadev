@@ -64,7 +64,7 @@ def local_apply(fail=False):
     def provision(account):
         if fail: raise RuntimeError("provision failed")
     ns = {"Request": Request, "Depends": lambda x: None, "require_auth": None,
-          "HTTPException": HttpError, "db": Database, "provision_account": provision,
+          "HTTPException": HttpError, "db": Database, "provision_account": provision, "_local_agent_active": lambda: False,
           "LOCAL_NODE_ID": "local-01", "time": type("Clock", (), {"time": staticmethod(lambda: 1)}),
           "_set_node_user_set": lambda node, body: "local-rev",
           "_get_node_user_set": lambda node: {"rev": "local-rev", "users": SET["users"]},

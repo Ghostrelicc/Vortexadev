@@ -116,7 +116,7 @@ function PlansPage() {
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatCard icon={Layers} label="Catalog" value={data.length} hint="plans configured" />
-        <StatCard icon={CheckIcon} label="On sale" value={data.filter(p => p.active).length} tone="success" hint="visible in the bot" />
+        <StatCard icon={CheckIcon} label="On sale" value={data.filter(p => p.active && p.nodeIds?.length).length} tone="success" hint="visible in the bot" />
         <StatCard icon={Package} label="Hidden" value={data.filter(p => !p.active).length} tone="info" hint="purchases disabled" />
         <StatCard icon={CircleDollarSign} label="Avg price" value={formatMoney(avgPriceCents)} hint="across the catalog" />
       </div>
@@ -126,7 +126,7 @@ function PlansPage() {
           <Card key={p.id} className="flex min-w-0 flex-col overflow-hidden">
             <div className="flex items-start justify-between gap-3 p-5">
               <div className="min-w-0 space-y-2"><span className="icon-chip text-primary"><Package className="size-4" /></span><h2 className="break-words text-lg font-semibold">{p.name}</h2><div className="flex flex-wrap gap-1.5"><Badge variant="outline">{p.protocol || "All protocols"}</Badge><TierBadge tier={(p as Plan & { tier?: string }).tier} /></div></div>
-              <Badge variant={p.active ? "success" : "outline"}>{p.active ? "On sale" : "Hidden"}</Badge>
+              <Badge variant={p.active && p.nodeIds?.length ? "success" : "outline"}>{!p.active ? "Hidden" : p.nodeIds?.length ? "On sale" : "Needs nodes"}</Badge>
             </div>
             <div className="px-5 pb-5"><div className="mono text-3xl font-semibold">${((p.priceUsdCents ?? p.priceCents ?? 0) / 100).toFixed(2)}</div>{p.pricePkrCents ? <div className="mt-1 text-xs text-muted-foreground">₨{(p.pricePkrCents / 100).toFixed(0)}</div> : null}</div>
             <dl className="grid grid-cols-2 gap-x-4 gap-y-4 border-y border-border bg-muted/15 p-5 text-xs">
@@ -134,6 +134,7 @@ function PlansPage() {
               <div><dt className="text-muted-foreground">Data allowance</dt><dd className="mt-1.5 font-medium">{isZivpnOnlyPlan(p) ? "—" : p.quotaGb ? `${p.quotaGb} GB` : "Unlimited"}</dd></div>
               <div><dt className="flex items-center gap-1.5 text-muted-foreground"><Gauge className="size-3.5" />Download / upload</dt><dd className="mt-1.5 break-words font-medium">{isZivpnOnlyPlan(p) ? "—" : `${p.speedDnKbps ? (p.speedDnKbps / 1000).toLocaleString() : "∞"} / ${p.speedUpKbps ? (p.speedUpKbps / 1000).toLocaleString() : "∞"} Mbps`}</dd></div>
               <div><dt className="flex items-center gap-1.5 text-muted-foreground"><Users className="size-3.5" />IP limit</dt><dd className="mt-1.5 font-medium">{isZivpnOnlyPlan(p) ? "—" : p.ipLimit || "Unlimited"}</dd></div>
+            <div><dt className="text-muted-foreground">Delivery nodes</dt><dd className="mt-1.5 font-medium">{p.nodeIds?.length || 0} selected</dd></div>
             </dl>
             <div className="mt-auto flex flex-wrap items-center gap-2 p-4"><Switch aria-label={`Offer ${p.name} for sale`} checked={!!p.active} onCheckedChange={() => toggleActive.mutate(p)} disabled={toggleActive.isPending} /><Button variant="ghost" size="sm" className="ml-auto" onClick={() => setViewing(p)}>Details</Button><Button variant="ghost" size="icon-sm" title={`Edit ${p.name}`} onClick={() => { setEditing(p); setOpen(true); }}><Pencil className="size-4" /></Button><Button variant="ghost" size="icon-sm" title={`Delete ${p.name}`} onClick={() => confirm(`Delete ${p.name}?`) && remove.mutate(p.id)}><Trash2 className="size-4 text-destructive" /></Button></div>
           </Card>
@@ -177,6 +178,7 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
     }
   }, [open, initial]);
   const PLAN_STEPS = ["Basics", "Account types"];
+  const missingNodes = Boolean(f.active && !f.nodeIds?.length);
   const planTypes = (f.protocol ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   const zivpnOnly = planTypes.length === 1 && planTypes[0] === "zivpn";
   const qc = useQueryClient();
@@ -201,12 +203,19 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>{initial ? "Edit plan" : "New plan"}</DialogTitle></DialogHeader>
         <DialogSteps steps={PLAN_STEPS} current={step} onSelect={setStep}
-          errorSteps={[...(!f.name ? [0] : []), ...(!planTypes.length ? [1] : [])]} />
+          errorSteps={[...(!f.name || missingNodes ? [0] : []), ...(!planTypes.length ? [1] : [])]} />
         <div className={`grid grid-cols-2 gap-3 ${step === 0 ? "" : "hidden"}`}>
           <div className="col-span-2 space-y-1.5">
             <Label>Name</Label>
             <Input value={f.name ?? ""} onChange={(e) => setF({ ...f, name: e.target.value })} />
           </div>
+          <div className="col-span-2">
+            <PlanNodePicker value={f.nodeIds ?? []} onChange={(nodeIds) => setF({ ...f, nodeIds })} />
+            {missingNodes && <p className="mt-2 text-xs text-warning">Select at least one node to offer this plan.</p>}
+          </div>
+          <label className="col-span-2 flex items-center justify-between gap-2 rounded-md border p-3 text-sm">
+            Offer this plan for sale <Switch checked={!!f.active} onCheckedChange={(active) => setF({ ...f, active })} />
+          </label>
           <div className="space-y-1.5">
             <Label>Price USD ($)</Label>
             <NumberField step="0.01" min="0"
@@ -435,9 +444,6 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
               </div>
             );
           })()}
-          <div className="col-span-2">
-            <PlanNodePicker value={f.nodeIds ?? []} onChange={(nodeIds) => setF({ ...f, nodeIds })} />
-          </div>
           {((f.protocol ?? "").split(",").map(s => s.trim()).filter(Boolean).includes("xray")) && (
             <div className="col-span-2 flex items-center justify-between rounded-md border p-3">
               <div>
@@ -453,7 +459,7 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
           {step > 0 && <Button variant="outline" onClick={() => setStep(step - 1)}>Back</Button>}
           {step < PLAN_STEPS.length - 1 && <Button variant={initial ? "outline" : "default"} onClick={() => setStep(step + 1)}>Next</Button>}
           {(initial || step === PLAN_STEPS.length - 1) && (
-            <Button onClick={() => save.mutate()} disabled={!f.name || save.isPending || !(f.protocol ?? "").split(",").map(s => s.trim()).filter(Boolean).length}>Save</Button>
+            <Button onClick={() => save.mutate()} disabled={!f.name || missingNodes || save.isPending || !planTypes.length}>Save</Button>
           )}
         </DialogFooter>
       </DialogContent>
@@ -466,7 +472,7 @@ function PlanNodePicker({ value, onChange }: { value: string[]; onChange: (ids: 
   return (
     <fieldset className="space-y-2 rounded-md border p-3">
       <legend className="px-1 text-sm font-medium">Delivery nodes</legend>
-      <p className="text-xs text-muted-foreground">New accounts on this plan use the selected nodes. With none selected, assign nodes on each account.</p>
+      <p className="text-xs text-muted-foreground">Each purchase is delivered to every selected node. Multi-node purchases appear under shared earnings.</p>
       {nodes.length === 0 && <p className="text-sm text-muted-foreground">No nodes are registered.</p>}
       <div className="grid max-h-44 gap-1 overflow-auto sm:grid-cols-2">
         {nodes.map((node) => {

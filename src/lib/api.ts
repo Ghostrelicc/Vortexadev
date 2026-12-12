@@ -539,7 +539,7 @@ export interface Invoice {
   planId?: string; 
 
   paidAt?: string; username?: string;
-  accountUsername?: string; deliveryNodeIds?: string[]; funding?: InvoiceFunding;
+  accountUsername?: string; deliveryNodeIds?: string[]; funding?: InvoiceFunding; walletCreditOnly?: boolean;
 }
 
 export interface BotSettings {

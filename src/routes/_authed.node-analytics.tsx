@@ -1,11 +1,4 @@
 import { ErrorState } from "@/components/error-state";
-// Node Analytics — earnings + statistics per node.
-// Attribution is deterministic via nodeForKey() until the Phase-2 master
-// fan-out ships true per-node revenue. Only real money counts (excludes
-// gift/points). When a purchase is a "merged" split (real+gift), we still
-// only credit the real portion via invoice.amountCents which is the cash
-// component the invoice was raised for.
-
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -19,10 +12,10 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Coins, TrendingUp, Users, HardDrive, FileSpreadsheet, Activity } from "lucide-react";
 import { NicUsageSection } from "@/components/nic-usage-section";
 import { useNodeUserTotals, nodeTotalBytes } from "@/lib/node-user-usage-store";
-import { api, type Invoice, type Account } from "@/lib/api";
-import { useNodes, listNodes, flagFor, countryName, type NodeRow } from "@/lib/nodes-store";
+import { api, type Invoice, type InvoiceFunding, type Account } from "@/lib/api";
+import { useNodes, flagFor, countryName, type NodeRow } from "@/lib/nodes-store";
 import { getScope, onScopesChanged } from "@/lib/account-node-scope-store";
-import { earningsAssignment } from "@/lib/node-earnings";
+import { earningsAssignment, EMPTY_INVOICE_FUNDING, invoiceFunding, invoiceNodeResolver, addInvoiceFunding } from "@/lib/node-earnings";
 import { regionForNode, listRegions } from "@/lib/regions-store";
 import { CardHeaderRow } from "@/components/patterns/card-header";
 import { EmptyState } from "@/components/patterns/empty-state";
@@ -47,14 +40,25 @@ type Period = "month" | "year" | "all";
 type StatSpan = "day" | "week" | "month" | "year" | "all";
 type SortBy = "earnings" | "bandwidth" | "plans";
 
-// Only cash-in-hand payment channels count. Wallet-derived methods
-// (topup/prepaid) can be funded by gifted balances or points, so the
-// invoice.method value alone can't distinguish real vs gifted spend —
-// exclude the wallet-derived methods here to guarantee earnings only
-// reflect money that actually landed in a real payment channel.
-const REAL_METHODS = new Set(["bank", "crypto_usdt", "stripe"]);
-function isRealInvoice(inv: Invoice): boolean {
-  return REAL_METHODS.has(String(inv.method));
+function realEarnings(funding: InvoiceFunding): number {
+  return funding.cashCents + funding.paidTopupCents;
+}
+
+function FundingBreakdown({ funding }: { funding: InvoiceFunding }) {
+  const items = [
+    ["Direct payment", funding.cashCents],
+    ["Paid top-up", funding.paidTopupCents],
+    ["Gifted top-up", funding.giftedTopupCents],
+    ["Prepaid credits", funding.prepaidCents],
+    ["Points", funding.pointsCents],
+    ["Unclassified", funding.unclassifiedCents],
+  ] as const;
+  return <dl className="grid gap-2 sm:grid-cols-3">
+    {items.map(([label, amount]) => <div key={label} className="flex items-center justify-between gap-2 rounded-md bg-muted/25 px-2.5 py-1.5">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="mono shrink-0 text-xs">{fmtUsd(amount)}{label === "Points" && funding.pointsUsed > 0 ? ` · ${funding.pointsUsed.toLocaleString()} pts` : ""}</dd>
+    </div>)}
+  </dl>;
 }
 
 function monthKey(iso: string): string { return iso.slice(0, 7); }
@@ -85,6 +89,7 @@ function spanCutoff(span: StatSpan): number {
 
 function NodeAnalyticsPage() {
   const invoicesQ = useQuery({ queryKey: ["invoices"],  queryFn: () => api.invoices.list(), placeholderData: (prev) => prev });
+  const invoices = useMemo(() => invoicesQ.data?.filter((invoice) => !invoice.walletCreditOnly) ?? [], [invoicesQ.data]);
   const accountsQ = useQuery({ queryKey: ["accounts"],  queryFn: () => api.accounts.list(), placeholderData: (prev) => prev });
   const nodes = useNodes();
   const [scopeRevision, setScopeRevision] = useState(0);
@@ -109,10 +114,13 @@ function NodeAnalyticsPage() {
     <PageBody>
       <PageHeader
         title="Node earnings and usage"
-        description="Revenue and traffic per node. Only real payments count toward earnings."
+        description="Plan sales by delivery node, with paid and gifted funding shown separately."
       />
 
 
+      {(invoicesQ.data?.length ?? 0) >= 500 && (
+        <p className="text-sm text-muted-foreground">Totals use the latest 500 approved invoices.</p>
+      )}
       <Tabs defaultValue="earnings" className="space-y-4">
         <TabsList className="h-auto flex-wrap">
           <TabsTrigger value="earnings"><Coins className="mr-1.5 h-3.5 w-3.5" /> Earnings</TabsTrigger>
@@ -122,15 +130,15 @@ function NodeAnalyticsPage() {
         </TabsList>
 
         <TabsContent value="earnings">
-          <EarningsTab key={`earnings-${scopeRevision}`} invoices={invoicesQ.data ?? []} accounts={accountsQ.data ?? []} nodes={nodes} loading={invoicesQ.isLoading} />
+          <EarningsTab key={`earnings-${scopeRevision}`} invoices={invoices} accounts={accountsQ.data ?? []} nodes={nodes} loading={invoicesQ.isLoading} />
         </TabsContent>
 
-        <TabsContent value="shared"><SharedCustomersTab key={`shared-${scopeRevision}`} accounts={accountsQ.data ?? []} invoices={invoicesQ.data ?? []} nodes={nodes} /></TabsContent>
+        <TabsContent value="shared"><SharedCustomersTab key={`shared-${scopeRevision}`} accounts={accountsQ.data ?? []} invoices={invoices} nodes={nodes} /></TabsContent>
 
         <TabsContent value="stats">
           <StatsTab key={`stats-${scopeRevision}`}
             accounts={accountsQ.data ?? []}
-            invoices={invoicesQ.data ?? []}
+            invoices={invoices}
             nodes={nodes}
             regionCount={regions.length}
             loading={accountsQ.isLoading}
@@ -147,44 +155,43 @@ function NodeAnalyticsPage() {
 
 // ---------- Earnings ---------------------------------------------------------
 
-// Money is credited to the node the customer is actually assigned to (account
-// node scope, master for unscoped accounts) — never to a hash-picked node.
-function buildNodeResolver(accounts: Account[], nodes: NodeRow[]) {
-  return (key: string): string | null => {
-    const matches = accounts.filter((a) => [a.id, a.telegramId, a.username, a.accountUuid, a.uuid].some((value) => value && String(value) === String(key)));
-    if (!matches.length) return null;
-    const scopes = matches.map((a) => earningsAssignment(getScope(a), nodes));
-    if (scopes.some((scope) => scope.kind !== "node")) return null;
-    const ids = new Set(scopes.flatMap((scope) => scope.nodeIds));
-    return ids.size === 1 ? [...ids][0] : null;
-  };
-}
-
 function SharedCustomersTab({ accounts, invoices, nodes }: { accounts: Account[]; invoices: Invoice[]; nodes: NodeRow[] }) {
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const rows = useMemo(() => {
-    const grouped = new Map<string, { username: string; nodeIds: Set<string>; accountIds: Set<string>; cents: number }>();
-    for (const account of accounts) {
-      const scope = earningsAssignment(getScope(account), nodes);
-      const key = account.telegramId || account.accountUuid || account.username || account.id;
-      const row = grouped.get(key) ?? { username: account.username, nodeIds: new Set<string>(), accountIds: new Set<string>(), cents: 0 };
-      row.accountIds.add(account.id);
-      for (const id of scope.nodeIds) row.nodeIds.add(id);
+    const resolve = invoiceNodeResolver(accounts, nodes, getScope);
+    const grouped = new Map<string, { username: string; nodeIds: Set<string>; funding: InvoiceFunding; orders: number }>();
+    for (const invoice of invoices) {
+      if (monthKey(invoice.issuedAt) !== month) continue;
+      const assignment = resolve(invoice);
+      if (assignment.kind !== "shared") continue;
+      const key = invoice.telegramId || invoice.id;
+      const row = grouped.get(key) ?? {
+        username: invoice.username || key, nodeIds: new Set<string>(), funding: EMPTY_INVOICE_FUNDING, orders: 0,
+      };
+      assignment.nodeIds.forEach((id) => row.nodeIds.add(id));
+      row.orders += 1;
+      row.funding = addInvoiceFunding(row.funding, invoiceFunding(invoice));
       grouped.set(key, row);
     }
-    const shared = [...grouped.values()].filter((row) => row.nodeIds.size > 1);
-    for (const invoice of invoices) {
-      if (!isRealInvoice(invoice) || monthKey(invoice.issuedAt) !== month) continue;
-      const matches = shared.filter((row) => accounts.some((account) => row.accountIds.has(account.id) && (invoice.telegramId ? account.telegramId === invoice.telegramId : invoice.username && account.username === invoice.username)));
-      if (matches.length === 1) matches[0].cents += invoice.amountCents;
-    }
-    return shared.sort((a, b) => b.cents - a.cents);
+    return [...grouped.entries()].sort(([, a], [, b]) => realEarnings(b.funding) - realEarnings(a.funding));
   }, [accounts, invoices, nodes, month]);
   return <div className="space-y-4">
-    <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border pb-4"><div><h2 className="font-display text-lg">Shared-node customers</h2><Badge variant="outline" className="mt-2">{rows.length} customers</Badge></div><div className="space-y-1"><label className="text-xs text-muted-foreground" htmlFor="shared-month">Month</label><Input id="shared-month" type="month" value={month} onChange={(e) => setMonth(e.target.value)} /></div></div>
-    <Card className="overflow-hidden p-0"><CardHeaderRow title="Customer earnings" meta={<span className="font-display text-success">{fmtUsd(rows.reduce((sum, row) => sum + row.cents, 0))}</span>} />
-      <div className="divide-y divide-border">{rows.map((row) => <div key={[...row.accountIds].join("|")} className="flex flex-wrap items-center justify-between gap-4 px-4 py-4"><div className="min-w-0"><div className="text-sm font-medium">{row.username}</div><div className="mt-1 flex flex-wrap gap-1">{[...row.nodeIds].map((id) => <Badge key={id} variant="outline">{nodes.find((node) => node.id === id)?.tag || id}</Badge>)}</div></div><span className="font-display text-lg text-success">{fmtUsd(row.cents)}</span></div>)}</div>
-      {!rows.length && <EmptyState inset title="No shared-node customers" />}
+    <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border pb-4">
+      <div><h2 className="font-display text-lg">Shared-node customers</h2><Badge variant="outline" className="mt-2">{rows.length} customers</Badge></div>
+      <div className="space-y-1"><label className="text-xs text-muted-foreground" htmlFor="shared-month">Month</label><Input id="shared-month" type="month" value={month} onChange={(e) => setMonth(e.target.value)} /></div>
+    </div>
+    <Card className="overflow-hidden p-0">
+      <CardHeaderRow title="Shared earnings" meta={<span className="font-display text-success">{fmtUsd(rows.reduce((sum, [, row]) => sum + realEarnings(row.funding), 0))}</span>} />
+      <div className="divide-y divide-border">{rows.map(([key, row]) => <div key={key} className="space-y-3 px-4 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0"><div className="text-sm font-medium">{row.username} · {row.orders} purchases</div>
+            <div className="mt-1 flex flex-wrap gap-1">{[...row.nodeIds].map((id) => <Badge key={id} variant="outline">{nodes.find((node) => node.id === id)?.tag || id}</Badge>)}</div>
+          </div>
+          <span className="font-display text-lg text-success">{fmtUsd(realEarnings(row.funding))}</span>
+        </div>
+        <FundingBreakdown funding={row.funding} />
+      </div>)}</div>
+      {!rows.length && <EmptyState inset title="No shared-node purchases this month" />}
     </Card>
   </div>;
 }
@@ -212,46 +219,62 @@ function EarningsTab({ invoices, accounts, nodes, loading }: { invoices: Invoice
   }, [invoices]);
 
   const filtered = useMemo(() => invoices.filter((i) => {
-    if (!isRealInvoice(i)) return false;
     if (planFilter && i.planName !== planFilter) return false;
     if (period === "month" && monthKey(i.issuedAt) !== month) return false;
     if (period === "year"  && yearKey(i.issuedAt)  !== year)  return false;
     return true;
   }), [invoices, planFilter, period, month, year]);
 
-  const resolveNode = useMemo(() => buildNodeResolver(accounts, nodes), [accounts, nodes]);
+  const resolveNode = useMemo(() => invoiceNodeResolver(accounts, nodes, getScope), [accounts, nodes]);
 
   const perNode = useMemo(() => {
-    const map = new Map<string, { node: NodeRow; totalCents: number; sold: number; plans: Map<string, number> }>();
-    nodes.forEach((n) => map.set(n.id, { node: n, totalCents: 0, sold: 0, plans: new Map() }));
-    for (const inv of filtered) {
-      const nodeId = resolveNode(inv.telegramId || inv.username || inv.id);
-      if (!nodeId) continue;
-      const row = map.get(nodeId);
-      if (!row) continue;
-      row.totalCents += inv.amountCents;
+    const map = new Map<string, { node: NodeRow; funding: InvoiceFunding; sold: number; shared: number; plans: Map<string, number> }>();
+    nodes.forEach((node) => map.set(node.id, { node, funding: EMPTY_INVOICE_FUNDING, sold: 0, shared: 0, plans: new Map() }));
+    let shared = EMPTY_INVOICE_FUNDING;
+    let unassigned = EMPTY_INVOICE_FUNDING;
+    let all = EMPTY_INVOICE_FUNDING;
+    for (const invoice of filtered) {
+      const funding = invoiceFunding(invoice);
+      all = addInvoiceFunding(all, funding);
+      const assignment = resolveNode(invoice);
+      if (assignment.kind === "shared") {
+        shared = addInvoiceFunding(shared, funding);
+        for (const id of assignment.nodeIds) {
+          const row = map.get(id);
+          if (row) row.shared += 1;
+        }
+        continue;
+      }
+      const row = map.get(assignment.nodeIds[0]);
+      if (!row) {
+        unassigned = addInvoiceFunding(unassigned, funding);
+        continue;
+      }
+      row.funding = addInvoiceFunding(row.funding, funding);
       row.sold += 1;
-      row.plans.set(inv.planName, (row.plans.get(inv.planName) ?? 0) + inv.amountCents);
+      row.plans.set(invoice.planName, (row.plans.get(invoice.planName) ?? 0) + realEarnings(funding));
     }
-    return Array.from(map.values()).sort((a, b) => b.totalCents - a.totalCents);
+    return { rows: [...map.values()].sort((a, b) => realEarnings(b.funding) - realEarnings(a.funding)), all, shared, unassigned };
   }, [filtered, nodes, resolveNode]);
-
-  const totals = useMemo(() => ({
-    real: perNode.reduce((a, r) => a + r.totalCents, 0),
-    sold: perNode.reduce((a, r) => a + r.sold, 0),
-  }), [perNode]);
-
 
   function exportXlsx() {
     const wb = XLSX.utils.book_new();
-    const rows = perNode.map((r, i) => {
+    const rows = perNode.rows.map((r, i) => {
       const reg = regionForNode(r.node.id);
       return {
         Rank: i + 1,
         Node: r.node.id,
         Country: `${flagFor(r.node.country)} ${countryName(r.node.country)}`,
         Region: reg?.name ?? "—",
-        "Total earnings ($)": (r.totalCents / 100).toFixed(2),
+        "Real earnings ($)": realEarnings(r.funding) / 100,
+        "Direct payment ($)": r.funding.cashCents / 100,
+        "Paid top-up ($)": r.funding.paidTopupCents / 100,
+        "Gifted top-up ($)": r.funding.giftedTopupCents / 100,
+        "Prepaid ($)": r.funding.prepaidCents / 100,
+        "Points value ($)": r.funding.pointsCents / 100,
+        "Points used": r.funding.pointsUsed,
+        "Unclassified ($)": r.funding.unclassifiedCents / 100,
+        "Shared purchases": r.shared,
         "Plans sold": r.sold,
         "Top plan": Array.from(r.plans.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "—",
       };
@@ -275,7 +298,7 @@ function EarningsTab({ invoices, accounts, nodes, loading }: { invoices: Invoice
               <SelectContent>
                 <SelectItem value="month">Monthly</SelectItem>
                 <SelectItem value="year">Yearly</SelectItem>
-                <SelectItem value="all">All-time</SelectItem>
+                <SelectItem value="all">All available dates</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -308,7 +331,7 @@ function EarningsTab({ invoices, accounts, nodes, loading }: { invoices: Invoice
             </Select>
           </div>
           <div className="ml-auto">
-            <Button size="sm" variant="secondary" onClick={exportXlsx} disabled={perNode.every((r) => r.totalCents === 0)}>
+            <Button size="sm" variant="secondary" onClick={exportXlsx} disabled={perNode.rows.every((r) => !r.sold && !r.shared)}>
               <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5" /> Export XLSX
             </Button>
           </div>
@@ -316,21 +339,29 @@ function EarningsTab({ invoices, accounts, nodes, loading }: { invoices: Invoice
       </Card>
 
       <div className={GRID_3}>
-        <StatCard label="Total real revenue" value={fmtUsd(totals.real)} icon={Coins} tone="success" />
-        <StatCard label="Plans sold"         value={String(totals.sold)} icon={Users} tone="primary" />
-        <StatCard label="Real invoices"      value={String(filtered.length)} icon={TrendingUp} tone="info" />
+        <StatCard label="Total real revenue" value={fmtUsd(realEarnings(perNode.all))} icon={Coins} tone="success" />
+        <StatCard label="Plans sold"         value={String(filtered.length)} icon={Users} tone="primary" />
+        <StatCard label="Paid top-up spent" value={fmtUsd(perNode.all.paidTopupCents)} icon={TrendingUp} tone="info" />
       </div>
 
       <Card className="p-0 overflow-hidden">
         <CardHeaderRow title="Top nodes by earnings" />
+        <div className="space-y-3 border-b p-4">
+          <FundingBreakdown funding={perNode.all} />
+          <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
+            <span>Shared earnings {fmtUsd(realEarnings(perNode.shared))}</span>
+            <span>Unassigned earnings {fmtUsd(realEarnings(perNode.unassigned))}</span>
+          </div>
+        </div>
         <div className="divide-y divide-border/50">
           {loading && <div className="p-6 text-sm text-muted-foreground">Loading invoices…</div>}
-          {!loading && perNode.length === 0 && <EmptyState inset title="No nodes registered" />}
-          {perNode.map((r, i) => {
+          {!loading && perNode.rows.length === 0 && <EmptyState inset title="No nodes registered" />}
+          {perNode.rows.map((r, i) => {
             const reg = regionForNode(r.node.id);
             const topPlan = Array.from(r.plans.entries()).sort((a, b) => b[1] - a[1])[0];
             return (
-              <div key={r.node.id} className="flex flex-wrap items-center gap-4 px-4 py-3">
+              <div key={r.node.id} className="space-y-3 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-4">
                 <div className="w-8 text-center font-display text-sm text-muted-foreground">#{i + 1}</div>
                 <div className="flex items-center gap-2">
                   <span className="text-lg">{flagFor(r.node.country)}</span>
@@ -339,11 +370,13 @@ function EarningsTab({ invoices, accounts, nodes, loading }: { invoices: Invoice
                     <div className="text-xs text-foreground/60">{countryName(r.node.country)}{reg ? ` · ${reg.name}` : ""}</div>
                   </div>
                 </div>
-                <Badge variant="outline" className="mono text-xs">{r.sold} sold</Badge>
+                <Badge variant="outline" className="mono text-xs">{r.sold} exclusive · {r.shared} shared</Badge>
                 {topPlan && <span className="text-xs text-foreground/70">Top plan: <b className="text-foreground">{topPlan[0]}</b></span>}
                 <div className="ml-auto flex flex-wrap items-center gap-2">
-                  <span className="min-w-[100px] text-right font-display text-lg text-success">{fmtUsd(r.totalCents)}</span>
+                  <span className="min-w-[100px] text-right font-display text-lg text-success">{fmtUsd(realEarnings(r.funding))}</span>
                 </div>
+                </div>
+                {r.sold > 0 && <FundingBreakdown funding={r.funding} />}
               </div>
             );
           })}
@@ -378,13 +411,14 @@ function StatsTab({ accounts, invoices, nodes, regionCount, loading }: { account
   }, [invoices]);
 
   const cutoff = spanCutoff(span);
-  const resolveNode = useMemo(() => buildNodeResolver(accounts, nodes), [accounts, nodes]);
+  const resolveNode = useMemo(() => invoiceNodeResolver(accounts, nodes, getScope), [accounts, nodes]);
 
   const perNode = useMemo(() => {
     const map = new Map<string, { node: NodeRow; active: number; users: number; bytes: number; sold: number; earningsCents: number }>();
     nodes.forEach((n) => map.set(n.id, { node: n, active: 0, users: 0, bytes: 0, sold: 0, earningsCents: 0 }));
     for (const a of accounts) {
-      const nodeId = resolveNode(a.telegramId || a.username || a.id);
+      const assignment = earningsAssignment(getScope(a), nodes);
+      const nodeId = assignment.kind === "node" ? assignment.nodeIds[0] : null;
       if (!nodeId) continue;
       const row = map.get(nodeId);
       if (!row) continue;
@@ -403,15 +437,15 @@ function StatsTab({ accounts, invoices, nodes, regionCount, loading }: { account
 
 
     for (const inv of invoices) {
-      if (!isRealInvoice(inv)) continue;
       if (planFilter && inv.planName !== planFilter) continue;
       if (cutoff && new Date(inv.issuedAt).getTime() < cutoff) continue;
-      const nodeId = resolveNode(inv.telegramId || inv.username || inv.id);
+      const assignment = resolveNode(inv);
+      const nodeId = assignment.kind === "node" ? assignment.nodeIds[0] : null;
       if (!nodeId) continue;
       const row = map.get(nodeId);
       if (!row) continue;
       row.sold += 1;
-      row.earningsCents += inv.amountCents;
+      row.earningsCents += realEarnings(invoiceFunding(inv));
     }
     const arr = Array.from(map.values());
     arr.sort((a, b) => {
@@ -441,7 +475,7 @@ function StatsTab({ accounts, invoices, nodes, regionCount, loading }: { account
                 <SelectItem value="week">Last 7d</SelectItem>
                 <SelectItem value="month">Last 30d</SelectItem>
                 <SelectItem value="year">Last 365d</SelectItem>
-                <SelectItem value="all">All-time</SelectItem>
+                <SelectItem value="all">All available dates</SelectItem>
               </SelectContent>
             </Select>
           </div>

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { earningsAssignment, retainEarningsHistory, monthNicUsage } from "./node-earnings";
+import { earningsAssignment, retainEarningsHistory, monthNicUsage, invoiceFunding, invoiceNodeResolver } from "./node-earnings";
+
+import type { Account, Invoice } from "./api";
 
 const nodes = [{ id: "node-a", uuid: "uuid-a" }, { id: "node-b" }];
 describe("node earnings assignment", () => {
@@ -27,5 +29,34 @@ describe("node earnings assignment", () => {
     expect(monthNicUsage(rows, 1, new Date("2026-11-08T09:58:00Z"))).toEqual({ used: 500, limit: 1024 ** 3, remaining: 1024 ** 3 - 500 });
     expect(monthNicUsage([{ t: "2026-11-01T00:00:00Z", nicRxBytes: 2 * 1024 ** 3 }], 1, new Date("2026-11-08" )).remaining).toBe(0);
     expect(monthNicUsage(rows, 0, new Date("2026-11-08")).remaining).toBeNull();
+  });
+});
+
+describe("purchase attribution", () => {
+  const invoice = (id: string, data: Partial<Invoice> = {}): Invoice => ({
+    id, telegramId: "42", planId: "plan-a", method: "topup", amountCents: 1500, ...data,
+  } as Invoice);
+  const account = (paymentOrderId: string, planNodeIds: string[]): Account => ({
+    paymentOrderId, planNodeIds, telegramId: "42", planId: "plan-a",
+  } as Account);
+
+  it("keeps the same customer's separate orders on their own nodes", () => {
+    const resolve = invoiceNodeResolver([account("one", ["uuid-a"]), account("two", ["node-b"])],
+      nodes, (row) => ({ nodes: row.planNodeIds }));
+    expect(resolve(invoice("one"))).toEqual({ kind: "node", nodeIds: ["node-a"] });
+    expect(resolve(invoice("two"))).toEqual({ kind: "node", nodeIds: ["node-b"] });
+  });
+
+  it("retains multihost attribution without accounts and keeps moved purchases shared", () => {
+    const resolve = invoiceNodeResolver([account("moved", ["node-b"])], nodes, (row) => ({ nodes: row.planNodeIds }));
+    expect(resolve(invoice("deleted", { deliveryNodeIds: ["node-a", "node-b"] }))).toEqual({
+      kind: "shared", nodeIds: ["node-a", "node-b"],
+    });
+    expect(resolve(invoice("moved", { deliveryNodeIds: ["uuid-a"] })).kind).toBe("shared");
+  });
+
+  it("separates paid and gifted top-up funding", () => {
+    expect(invoiceFunding(invoice("paid"))).toMatchObject({ paidTopupCents: 1500, cashCents: 0, giftedTopupCents: 0 });
+    expect(invoiceFunding(invoice("gifted", { method: "gift" }))).toMatchObject({ paidTopupCents: 0, cashCents: 0, giftedTopupCents: 1500 });
   });
 });
