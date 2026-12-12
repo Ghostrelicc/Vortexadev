@@ -31,7 +31,7 @@ import uuid as _uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, BinaryIO, Iterable, Optional
+from typing import Any, BinaryIO, Iterable, Literal, Optional
 from urllib.parse import quote, unquote
 
 import psutil
@@ -1026,6 +1026,7 @@ def _migrate(con: sqlite3.Connection) -> None:
         "ON accounts(protocol, created_at DESC, id DESC)"
     )
     con.execute("CREATE INDEX IF NOT EXISTS idx_accounts_username_lower ON accounts(lower(username))")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_accounts_payment_order ON accounts(payment_order_id)")
     # Backfill sub_token for legacy accounts so every account has a working /sub/{tok} link.
     try:
         missing = con.execute("SELECT id FROM accounts WHERE COALESCE(sub_token,'') = ''").fetchall()
@@ -1908,6 +1909,25 @@ def ssh_login_username(username: str, account_id: object = None) -> str:
     ``account_id`` is accepted and ignored so older call sites keep working.
     """
     return _prefixed_login(ssh_login_stem(username), SSH_LOGIN_PREFIX)
+
+
+def _telegram_subscription_name(username: str, protocol: str = "") -> str:
+    name = (username or "").strip()
+    prefix = f"{_BRAND_LOCK_SLUG}-"
+    if protocol == "ssh":
+        name = ssh_login_stem(name)
+    elif protocol == "zivpn" and name.lower().startswith(ZIVPN_USERNAME_PREFIX):
+        name = name[len(ZIVPN_USERNAME_PREFIX):]
+    if re.fullmatch(r"vpn-[a-f0-9]{12}", name, re.I):
+        name = name[4:]
+    return name if name.lower().startswith(prefix) else prefix + (name or "subscription")
+
+
+def _account_subscription_name(account: dict) -> str:
+    username = account.get("username") or ""
+    if account.get("telegramId") and account.get("paymentOrderId"):
+        return _telegram_subscription_name(username, account.get("protocol") or "")
+    return username
 
 
 def legacy_ssh_id_login(account_id: object) -> str:
@@ -3078,13 +3098,18 @@ def _fleet_nodes_all() -> list[dict[str, Any]]:
     return out
 
 
-def _fleet_scope_for_account(a: dict) -> Optional[set[str]]:
-    """The node ids this account is assigned to, or None when unrestricted."""
-    defaults = set(a.get("planNodeIds") or [])
+def _read_fleet_scopes() -> dict:
     try:
         scopes = json.loads(kv_get(FLEET_SCOPES_KEY, "") or "{}")
-    except Exception:
-        return defaults or None
+    except (TypeError, ValueError):
+        return {}
+    return scopes if isinstance(scopes, dict) else {}
+
+
+def _fleet_scope_for_account(a: dict, scopes: Optional[dict] = None) -> Optional[set[str]]:
+    defaults = set(a.get("planNodeIds") or [])
+    if scopes is None:
+        scopes = _read_fleet_scopes()
     if not isinstance(scopes, dict):
         return defaults or None
     keys = (a.get("id"), a.get("accountUuid")) if defaults else (a.get("id"), a.get("accountUuid"), a.get("username"))
@@ -13630,6 +13655,41 @@ def _sub_public_guard(fn):
     return _wrapped
 
 
+def _subscription_browser_handoff(target: str) -> Response:
+    url = html.escape(target, quote=True)
+    body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<title>Open subscription · ReignovaX</title>
+<style>
+body{{display:grid;place-items:center;min-height:100svh;margin:0;background:#101019;color:#f6f1ff;font:16px system-ui,sans-serif}}
+main{{box-sizing:border-box;width:min(460px,calc(100% - 32px));padding:28px;border:1px solid #423657;border-radius:20px;background:#181524}}
+img{{width:42px;height:42px;object-fit:contain}} h1{{font-size:1.6rem}} p{{color:#d1c7df;line-height:1.5}}
+a{{display:block;padding:13px 16px;margin-top:22px;border-radius:12px;background:#ab82ff;color:#180c2c;text-align:center;font-weight:650;text-decoration:none}}
+a:focus-visible{{outline:2px solid white;outline-offset:4px}}
+</style>
+<script src="https://telegram.org/js/telegram-web-app.js" referrerpolicy="no-referrer"></script>
+</head><body><main>
+<img src="/favicon.png" alt=""><h1>Open your subscription</h1>
+<p>Continue in your browser to see the setup instructions and import your VPN profile.</p>
+<a id="continue" href="{url}" target="_blank" rel="noopener noreferrer">Open in browser</a>
+</main><script>
+const link = document.getElementById("continue");
+const app = window.Telegram?.WebApp;
+app?.ready();
+link.addEventListener("click", (event) => {{
+  if ((app?.initData || (app?.platform && app.platform !== "unknown")) && typeof app.openLink === "function") {{
+    try {{
+      app.openLink(link.href, {{try_instant_view: false}});
+      event.preventDefault();
+    }} catch {{}}
+  }}
+}});
+</script></body></html>"""
+    return Response(content=body, media_type="text/html", headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
 @app.get("/sub/webview/{token}")
 @_sub_public_guard
 async def public_subscription_webview(token: str, request: Request):
@@ -13656,6 +13716,8 @@ async def public_subscription_webview(token: str, request: Request):
     if not r:
         html_body = _sub_notice_html(title, "This account is no longer available. Please request a new link from your dashboard or the Telegram bot.")
         return Response(content=html_body, media_type="text/html; charset=utf-8", status_code=404, headers={"Cache-Control": "no-store"})
+    if request.query_params.get("open") == "subscription":
+        return _subscription_browser_handoff(_subscription_public_url(tok) + "?type=html")
     a = row_to_account(r)
     try: a["online"] = len(online_devices_for_account(a))
     except Exception: a["online"] = 0
@@ -14373,6 +14435,7 @@ def _sub_page_data(token: str):
             "brandLogoUrl": logo_url,
             "token": tok,
             "subUrl": _subscription_public_url(tok),
+            "subscriptionName": _account_subscription_name(a),
             "username": a.get("username") or "",
             # ZIVPN and SSH authenticate with a plain credential the user must
             # type into their client (there is no config/link to import for
@@ -15043,6 +15106,7 @@ def account_detail_payload(aid: str):
             plan_allow_chooser = False
     return {"account": a, "configLink": cfg["link"], "configText": cfg["text"],
             "subscriptionUrl": _subscription_public_url(sub_tok) if subs_on else "",
+            "subscriptionName": _account_subscription_name(a),
             "webviewUrl": _webview_public_url(sub_tok) if subs_on else "",
             "subscriptionEnabled": subs_on,
             "allowConfigChooser": plan_allow_chooser,
@@ -17340,17 +17404,15 @@ def payments_approve(pid: str, user: str = Depends(require_auth)):
 
     log("audit", "payment.approve", f"Approved payment {pid}", actor=user)
     _grant_referral_on_purchase(p["telegram_id"])
-    # Show the actual provisioned username (SSH gets the grvpn- prefix).
-    shown_user = created_usernames[0] if created_usernames else username
+    subscription_name = _telegram_subscription_name(created_usernames[0], created_labels[0].lower())
     delivery_notice = (
-        "\n<b>Setup pending:</b> " + ", ".join(pending_protocols) + ". Open My subscriptions to check status."
-        if pending_protocols else "\nOpen <b>My subscriptions</b> for setup."
+        "\n\n⏳ Your setup is still being applied. Open <b>My subscriptions</b> to check it."
+        if pending_protocols else
+        "\n\n📱 Open <b>My subscriptions</b>, tap your subscription, and choose <b>Open in browser</b> to set up your VPN."
     )
     tg_notify(p["telegram_id"],
-              f"✅ <b>Payment approved</b>\n"
-              f"Plan: <b>{html.escape(plan['name'])}</b> · {plan['duration_days']}d · {' + '.join(created_labels) or 'SSH'}\n"
-              f"Username: <code>{html.escape(shown_user)}</code>\n"
-              f"Password: <code>{html.escape(password)}</code>"
+              f"✅ <b>Payment approved</b>\n📦 <b>{html.escape(subscription_name)}</b>\n"
+              f"🗓 {html.escape(plan['name'])} · {plan['duration_days']} days"
               + delivery_notice,
               reply_markup=_my_accounts_markup())
 
@@ -19214,6 +19276,11 @@ def bot_accounts(tg_id: str, _: None = Depends(require_internal)):
     with db() as c:
         rows = c.execute("SELECT * FROM accounts WHERE telegram_id = ? ORDER BY created_at DESC", (tg_id,)).fetchall()
     accts = [row_to_account(r) for r in rows]
+    subs_on = kv_get("subscription.enabled", "1") == "1"
+    for account, row in zip(accts, rows):
+        account["subscriptionName"] = _account_subscription_name(account)
+        token = _col(row, "sub_token") or ""
+        account["webviewUrl"] = _webview_public_url(token) if subs_on and token else ""
     # Merge sibling accounts (same telegram_id + username) into one card so a
     # user who owns e.g. SSH + VLESS under the same username doesn't see two
     # duplicate-looking entries. Prefer the most recently created row as the
@@ -20977,18 +21044,128 @@ def bot_admin_accounts(search: str = "", limit: int = 20, _: None = Depends(requ
     return out
 
 
+def _require_purchase_admin(admin_id: str) -> None:
+    if not _is_bot_admin(admin_id):
+        raise HTTPException(403, "Telegram admin access required")
+
+
+_PURCHASE_HOLD_PREFIX = "purchase_held:"
+
+_PURCHASE_SELECT = """
+    SELECT pay.id, pay.telegram_id AS telegramId,
+           COALESCE(NULLIF(u.telegram_name,''), NULLIF(pay.telegram_name,''), pay.telegram_id) AS buyer,
+           COALESCE(NULLIF(p.name,''), pay.plan_id, 'Plan') AS planName
+    FROM payments pay
+    LEFT JOIN bot_users u ON u.telegram_id=pay.telegram_id
+    LEFT JOIN plans p ON p.id=pay.plan_id
+    WHERE pay.status='approved'
+      AND EXISTS (SELECT 1 FROM accounts a WHERE a.payment_order_id=pay.id)
+"""
+
+
+def _purchase_details(con, orders) -> list[dict]:
+    ids = [row["id"] for row in orders]
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    accounts = con.execute(
+        f"""SELECT id, account_uuid, payment_order_id, username, protocol, status, note, plan_node_ids
+            FROM accounts WHERE payment_order_id IN ({marks}) ORDER BY protocol, username""", ids,
+    ).fetchall()
+    by_order = {order: [] for order in ids}
+    scopes = _read_fleet_scopes()
+    nodes = {
+        ref: (node["id"], node["label"] or node["id"])
+        for node in _fleet_nodes_all() for ref in (node["id"], *node["aliases"])
+    }
+    for account in accounts:
+        refs = _fleet_scope_for_account({
+            "id": account["id"], "accountUuid": account["account_uuid"], "username": account["username"],
+            "planNodeIds": (account["plan_node_ids"] or "").split(",") if account["plan_node_ids"] else [],
+        }, scopes)
+        assigned = dict(nodes.get(ref, (ref, ref)) for ref in sorted(refs or ()))
+        by_order[account["payment_order_id"]].append({
+            "username": account["username"], "protocol": account["protocol"], "status": account["status"],
+            "canResume": account["status"] == "locked" and str(account["note"] or "").startswith(_PURCHASE_HOLD_PREFIX),
+            "nodes": [{"id": key, "name": name} for key, name in assigned.items()],
+        })
+    return [{**dict(row), "accounts": by_order[row["id"]]} for row in orders]
+
+
 @app.get("/bot/admin/purchased-accounts")
-def bot_admin_purchased_accounts(page: int = 0, _: None = Depends(require_internal)):
+def bot_admin_purchased_accounts(adminId: str, page: int = 0, _: None = Depends(require_internal)):
+    _require_purchase_admin(adminId)
     page = max(0, min(page, 10000))
     with db() as c:
-        rows = c.execute(
-            """SELECT a.id, a.username, a.status, COALESCE(p.name, a.plan_id, 'Plan') AS planName
-               FROM accounts a JOIN payments pay ON pay.id = a.payment_order_id AND pay.status = 'approved'
-               LEFT JOIN plans p ON p.id = a.plan_id
-               ORDER BY a.created_at DESC, a.id DESC LIMIT 9 OFFSET ?""",
-            (page * 8,),
+        orders = c.execute(
+            _PURCHASE_SELECT + " ORDER BY pay.created_at DESC, pay.id DESC LIMIT 9 OFFSET ?", (page * 8,),
         ).fetchall()
-    return {"items": [dict(r) for r in rows[:8]], "hasMore": len(rows) > 8}
+        items = _purchase_details(c, orders[:8])
+    return {"items": items, "hasMore": len(orders) > 8}
+
+
+@app.get("/bot/admin/purchased-accounts/{oid}")
+def bot_admin_purchase_detail(oid: str, adminId: str, _: None = Depends(require_internal)):
+    _require_purchase_admin(adminId)
+    with db() as c:
+        order = c.execute(_PURCHASE_SELECT + " AND pay.id=?", (oid,)).fetchall()
+        if not order:
+            raise HTTPException(404, "Purchase has no remaining accounts")
+        return _purchase_details(c, order)[0]
+
+
+class BotPurchaseAction(BaseModel):
+    adminId: str
+    action: Literal["hold", "resume", "cancel"]
+
+
+@app.post("/bot/admin/purchased-accounts/{oid}")
+def bot_admin_purchase_action(oid: str, inp: BotPurchaseAction, _: None = Depends(require_internal)):
+    _require_purchase_admin(inp.adminId)
+    actor = f"telegram:{inp.adminId}"
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        order = c.execute("SELECT telegram_id FROM payments WHERE id=? AND status='approved'", (oid,)).fetchone()
+        if order is None:
+            raise HTTPException(404, "Approved purchase not found")
+        rows = c.execute("SELECT * FROM accounts WHERE payment_order_id=?", (oid,)).fetchall()
+        if not rows:
+            raise HTTPException(404, "Purchase has no remaining accounts")
+        if inp.action == "cancel":
+            for row in rows:
+                _archive_deleted_account(c, row, actor=actor, reason="Cancelled in Telegram purchased accounts")
+            c.execute("DELETE FROM accounts WHERE payment_order_id=?", (oid,))
+            changed = rows
+        elif inp.action == "hold":
+            changed = [row for row in rows if row["status"] == "active"]
+            c.executemany(
+                "UPDATE accounts SET status='locked', note=? || COALESCE(note,'') WHERE id=?",
+                [(_PURCHASE_HOLD_PREFIX, row["id"]) for row in changed],
+            )
+        else:
+            changed = c.execute(
+                """UPDATE accounts SET status=CASE WHEN julianday(expires_at)<=julianday('now') THEN 'expired' ELSE 'active' END,
+                   note=NULLIF(substr(note, ?), '') WHERE payment_order_id=? AND status='locked'
+                   AND substr(note, 1, ?)=? RETURNING id""",
+                (len(_PURCHASE_HOLD_PREFIX) + 1, oid, len(_PURCHASE_HOLD_PREFIX), _PURCHASE_HOLD_PREFIX),
+            ).fetchall()
+    if inp.action == "cancel":
+        for row in changed:
+            _finish_account_removal(row)
+        tg_notify(order["telegram_id"], "<b>Subscription cancelled</b>\nContact support if you have questions about your plan.")
+    elif inp.action == "hold":
+        for row in changed:
+            try:
+                _withdraw_account_from_node_sets(row["id"])
+            except Exception:
+                _logger.exception("Could not withdraw held purchase from saved node sets")
+            try:
+                revoke_account(row_to_account(row))
+            except Exception:
+                _logger.exception("Could not revoke held purchase access locally")
+    if changed:
+        log("audit", f"purchase.{inp.action}", f"{oid}: {len(changed)} account(s)", actor=actor, target=oid)
+    return {"ok": True, "changed": len(changed)}
 
 
 @app.get("/bot/admin/accounts/{aid}")

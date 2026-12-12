@@ -42,12 +42,49 @@ def test_quick_checkout_uses_plan_supported_defaults(monkeypatch):
     assert result["username"].startswith("vpn-") and len(result["password"]) >= 12
 
 
-def test_account_webapp_opens_the_full_subscription_first():
+def test_subscription_has_external_browser_handoff_and_usage_stays_in_telegram():
     keyboard = bot._acc_action_kb("account-a", is_ssh=False, proto="vless", has_configs=True,
                                   sub_url="https://example.test/sub/token", webview_url="https://example.test/sub/webview/token")
     subscription, traffic = keyboard.inline_keyboard[0]
-    assert subscription.web_app.url == "https://example.test/sub/token?type=html&view=telegram"
+    assert subscription.web_app.url == "https://example.test/sub/webview/token?open=subscription"
     assert traffic.web_app.url == "https://example.test/sub/webview/token"
+    handoff = main._subscription_browser_handoff("https://example.test/sub/token?type=html")
+    assert b'app.openLink(link.href' in handoff.body and b'href="https://example.test/sub/token?type=html"' in handoff.body
+    assert handoff.headers["referrer-policy"] == "no-referrer"
+
+
+@pytest.mark.parametrize("username,protocol,expected", [
+    ("vpn-2266bca9701f", "vless", "reignovax-2266bca9701f"),
+    ("reignovax-alice", "vless", "reignovax-alice"),
+    ("zv-alice", "zivpn", "reignovax-alice"),
+    (main.ssh_login_username("alice"), "ssh", "reignovax-alice"),
+])
+def test_telegram_subscription_display_name(username, protocol, expected):
+    account = {"username": username, "protocol": protocol, "telegramId": "42", "paymentOrderId": "pay-1"}
+    assert main._account_subscription_name(account) == expected
+    assert main._account_subscription_name({**account, "paymentOrderId": ""}) == username
+
+
+def test_bot_subscription_list_is_name_only_and_usage_is_a_mini_app(monkeypatch):
+    rows = [{"id": "a", "username": "vpn-2266bca9701f", "protocol": "vless",
+             "paymentOrderId": "pay-1", "subscriptionName": "reignovax-2266bca9701f",
+             "webviewUrl": "https://example.test/sub/webview/token"}]
+    renders = []
+
+    async def agent(method, path):
+        assert method == "GET" and path == "/bot/accounts/42"
+        return rows
+
+    async def screen(_update, _body, keyboard):
+        renders.append(keyboard.inline_keyboard[0][0])
+
+    monkeypatch.setattr(bot, "agent", agent)
+    monkeypatch.setattr(bot, "screen", screen)
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(type="private"))
+    asyncio.run(bot.user_accounts(update, None))
+    asyncio.run(bot.user_usage(update, None, "24h"))
+    assert renders[0].text == "reignovax-2266bca9701f"
+    assert renders[1].web_app.url == rows[0]["webviewUrl"]
 
 
 def test_admin_search_connects_a_referral_code_to_its_customer_and_subscription(monkeypatch):
@@ -476,28 +513,95 @@ def test_wallet_funding_separates_deposits_and_gifts(monkeypatch):
         assert funding["PKR"]["paidCents"] == 25000
 
 
-def test_purchased_accounts_are_paginated_without_exposing_credentials(monkeypatch):
+def test_purchases_group_protocols_and_nodes_by_order_and_require_admin(monkeypatch):
     with sqlite3.connect(":memory:") as connection:
         connection.row_factory = sqlite3.Row
         connection.executescript("""
-            CREATE TABLE accounts (id TEXT PRIMARY KEY, username TEXT, status TEXT,
-                plan_id TEXT, payment_order_id TEXT, created_at TEXT, password TEXT);
+            CREATE TABLE accounts (id TEXT PRIMARY KEY, username TEXT, status TEXT, note TEXT,
+                protocol TEXT, account_uuid TEXT, plan_node_ids TEXT, payment_order_id TEXT, password TEXT);
             CREATE TABLE plans (id TEXT PRIMARY KEY, name TEXT);
-            CREATE TABLE payments (id TEXT PRIMARY KEY, status TEXT);
+            CREATE TABLE bot_users (telegram_id TEXT PRIMARY KEY, telegram_name TEXT);
+            CREATE TABLE payments (id TEXT PRIMARY KEY, status TEXT, telegram_id TEXT,
+                telegram_name TEXT, plan_id TEXT, created_at TEXT);
             INSERT INTO plans VALUES ('plan-a','Monthly');
-            INSERT INTO payments VALUES ('approved','approved'), ('pending','pending');
-            INSERT INTO accounts VALUES ('trial','Trial','trial','plan-a','','2026-12-12','secret'),
-              ('awaiting','Pending','pending','plan-a','pending','2026-12-12','secret');
+            INSERT INTO bot_users VALUES ('42', 'Alice');
+            INSERT INTO payments VALUES ('pay-pending','pending','42','Old name','plan-a','2026-12-12');
+            INSERT INTO accounts VALUES ('trial','Trial','trial',NULL,'ssh','uuid','', '', 'secret'),
+                ('awaiting','Pending','pending',NULL,'ssh','uuid','','pay-pending','secret');
         """)
-        connection.executemany("INSERT INTO accounts VALUES (?,?,'active','plan-a','approved','2026-12-12','secret')",
-                               [(f"paid-{number}", f"Buyer {number}") for number in range(9)])
+        connection.executemany("INSERT INTO payments VALUES (?,'approved','42','Old name','plan-a','2026-12-12')",
+                               [(f"pay-{number}",) for number in range(9)])
+        connection.executemany("INSERT INTO accounts VALUES (?,?,'active',NULL,'vless','uuid','a-uuid',?,'secret')",
+                               [(f"paid-{number}", f"Buyer {number}", f"pay-{number}") for number in range(9)])
+        connection.execute("INSERT INTO accounts VALUES ('ssh-a','Alice SSH','active',NULL,'ssh','another','a-uuid,b','pay-0','secret')")
 
         @contextmanager
         def database():
             yield connection
 
         monkeypatch.setattr(main, "db", database)
-        first = main.bot_admin_purchased_accounts(0)
-        second = main.bot_admin_purchased_accounts(1)
+        monkeypatch.setattr(main, "_is_bot_admin", lambda identifier: identifier == "7")
+        monkeypatch.setattr(main, "_read_fleet_scopes", lambda: {})
+        monkeypatch.setattr(main, "_fleet_nodes_all", lambda: [
+            {"id": "a", "aliases": ["a-uuid"], "label": "Singapore"},
+            {"id": "b", "aliases": [], "label": "Tokyo"},
+        ])
+        with pytest.raises(HTTPException) as denied:
+            main.bot_admin_purchase_detail("pay-0", "42")
+        assert denied.value.status_code == 403
+        first = main.bot_admin_purchased_accounts("7", 0)
+        second = main.bot_admin_purchased_accounts("7", 1)
         assert len(first["items"]) == 8 and first["hasMore"]
-        assert second == {"items": [{"id": "paid-0", "username": "Buyer 0", "status": "active", "planName": "Monthly"}], "hasMore": False}
+        assert not second["hasMore"] and len(second["items"]) == 1
+        order = second["items"][0]
+        assert order["id"] == "pay-0" and order["buyer"] == "Alice" and order["planName"] == "Monthly"
+        assert [(a["protocol"], [n["name"] for n in a["nodes"]]) for a in order["accounts"]] == [
+            ("ssh", ["Singapore", "Tokyo"]), ("vless", ["Singapore"]),
+        ]
+        assert "secret" not in str(order)
+
+
+def test_purchase_actions_update_only_the_selected_bundle(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE payments (id TEXT PRIMARY KEY, status TEXT, telegram_id TEXT);
+            CREATE TABLE accounts (id TEXT PRIMARY KEY, payment_order_id TEXT, status TEXT, note TEXT, expires_at TEXT);
+            INSERT INTO payments VALUES ('pay-one','approved','42'), ('pay-two','approved','42');
+            INSERT INTO accounts VALUES ('one','pay-one','active','original note','2099-01-01'),
+                ('two','pay-one','active',NULL,'2099-01-01'),
+                ('three','pay-one','locked','manual hold','2099-01-01'),
+                ('other','pay-two','active',NULL,'2099-01-01');
+        """)
+
+        @contextmanager
+        def database():
+            with connection:
+                yield connection
+
+        withdrawn, removed = [], []
+        monkeypatch.setattr(main, "db", database)
+        monkeypatch.setattr(main, "_is_bot_admin", lambda identifier: identifier == "7")
+        monkeypatch.setattr(main, "_withdraw_account_from_node_sets", withdrawn.append)
+        monkeypatch.setattr(main, "row_to_account", dict)
+        monkeypatch.setattr(main, "revoke_account", lambda *_: None)
+        monkeypatch.setattr(main, "_archive_deleted_account", lambda *_, **__: None)
+        monkeypatch.setattr(main, "_finish_account_removal", lambda row: removed.append(row["id"]))
+        monkeypatch.setattr(main, "log", lambda *_, **__: None)
+        monkeypatch.setattr(main, "tg_notify", lambda *_, **__: None)
+
+        def action(verb, admin="7"):
+            return main.bot_admin_purchase_action("pay-one", main.BotPurchaseAction(adminId=admin, action=verb))
+
+        with pytest.raises(HTTPException) as denied:
+            action("cancel", "42")
+        assert denied.value.status_code == 403
+        assert action("hold")["changed"] == 2
+        assert set(withdrawn) == {"one", "two"}
+        assert action("resume")["changed"] == 2
+        assert connection.execute("SELECT note FROM accounts WHERE id='one'").fetchone()[0] == "original note"
+        assert connection.execute("SELECT note FROM accounts WHERE id='three'").fetchone()[0] == "manual hold"
+        assert action("cancel")["changed"] == 3
+        assert set(removed) == {"one", "two", "three"}
+        assert connection.execute("SELECT id FROM accounts").fetchone()[0] == "other"
+        assert connection.execute("SELECT status FROM payments WHERE id='pay-one'").fetchone()[0] == "approved"

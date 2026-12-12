@@ -398,7 +398,7 @@ async def is_admin(update: Update, ttl: float = _ADMIN_TTL) -> bool:
 # ============================================================================
 def _default_welcome(name: str = "") -> str:
     who = (name or "").strip() or "there"
-    return hero(h(BRAND_NAME), f"Welcome, {h(who[:80])}")
+    return hero(f"👋 Welcome to {h(BRAND_NAME)}", f"Hi, {h(who[:80])}!")
 
 DEFAULT_WELCOME = _default_welcome()
 
@@ -621,6 +621,12 @@ async def user_home(update: Update, context: ContextTypes.DEFAULT_TYPE, ref: str
         except Exception as e:
             log.warning("welcome media: %s", e)
     body = welcome
+    if feat(u, "buy"):
+        body += "\n\n🛒 Choose <b>Buy a plan</b> to get started."
+    if feat(u, "myAccounts"):
+        body += "\n📱 Open <b>My subscriptions</b> to connect a device."
+    if feat(u, "usageLogs"):
+        body += "\n📊 Tap <b>My usage</b> to see your data and charts."
     if active:
         body += f"\n\n<b>{len(active)} active subscription{'s' if len(active) != 1 else ''}</b>"
         if expiry:
@@ -683,7 +689,7 @@ async def user_dashboard(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         lines.append("\n<i>No VPN accounts yet — tap</i> <b>Buy</b> <i>or</i> <b>Free Trial</b><i>.</i>")
     controls = kb(
-        [InlineKeyboardButton("📦 My Accounts", callback_data="u:me"),
+        [InlineKeyboardButton("📱 My subscriptions", callback_data="u:me"),
          InlineKeyboardButton("🛒 Buy", callback_data="u:buy")],
         [InlineKeyboardButton("👤 Profile", callback_data="u:prof"),
          InlineKeyboardButton("🕓 Activity", callback_data="u:act")],
@@ -696,91 +702,30 @@ async def user_dashboard(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ---- User usage logs (own accounts, aggregated) -----------------------------
-_USER_USAGE_RANGES = [
-    ("1h",   "Hourly",  "⏱ Last hour"),
-    ("24h",  "Daily",   "📅 Today · last 24 hours"),
-    ("7d",   "Weekly",  "🗓 This week · last 7 days"),
-    ("30d",  "Monthly", "📆 This month · last 30 days"),
-]
+PAGE = 5
 
 
-async def user_usage(update: Update, context: ContextTypes.DEFAULT_TYPE, range_code: str = "24h"):
-    if range_code not in [c for c, _, _ in _USER_USAGE_RANGES]:
-        range_code = "24h"
-    caption = next((c for code, _, c in _USER_USAGE_RANGES if code == range_code), "")
+async def user_usage(update: Update, context: ContextTypes.DEFAULT_TYPE, selection: str = ""):
+    if not update.effective_chat or update.effective_chat.type != "private":
+        return await screen(update, "📊 Open a private chat with the bot to view your usage.")
     tg = str(update.effective_user.id)
     try:
-        accts = [a for a in as_list(await agent("GET", f"/bot/accounts/{tg}")) if isinstance(a, dict)]
-    except Exception as e:
-        return await screen(update, f"❌ {h(_clean_err(e))}",
-                            kb(nav_row(home_cb="u:home")))
-    if not accts:
-        return await screen(update,
-            "📈 <b>Usage logs</b>\n\nYou don't have any accounts yet.",
-            kb([InlineKeyboardButton("🛒 Buy", callback_data="u:buy")],
-               nav_row(home_cb="u:home")))
-
-    # Fetch each account's traffic in parallel
-    async def _tr(aid):
-        try: return as_dict(await agent("GET", f"/accounts/{aid}/traffic"))
-        except Exception: return {}
-    trs = await asyncio.gather(*[_tr(a.get("id")) for a in accts if a.get("id")])
-
-    def _hour_sum(t: dict) -> int:
-        return sum(int(b.get("rxBytes") or 0) + int(b.get("txBytes") or 0)
-                   for b in (t.get("fine") or []))
-    total_hour  = sum(_hour_sum(t) for t in trs)
-    total_today = sum(int(t.get("today") or 0) for t in trs)
-    total_week  = sum(int(t.get("week")  or 0) for t in trs)
-    total_month = sum(int(t.get("month") or 0) for t in trs)
-
-    per_acct: List[tuple] = []
-    for a, t in zip(accts, trs):
-        if range_code == "1h":
-            v = _hour_sum(t)
-        else:
-            v = int(t.get({"24h":"today","7d":"week","30d":"month"}[range_code]) or 0)
-        per_acct.append((a, v))
-    per_acct.sort(key=lambda x: x[1], reverse=True)
-    total_range = sum(v for _, v in per_acct)
-
-    xr_range = sum(v for a, v in per_acct if (a.get("protocol") or "").lower() == "xray")
-    ss_range = sum(v for a, v in per_acct if (a.get("protocol") or "").lower() in ("ssh","stunnel"))
-
-    lines = [
-        "📈 <b>My usage logs</b>",
-        f"<i>{caption} · {len(accts)} account(s)</i>",
-        "",
-        "<b>Rolling totals</b>",
-        f"├ ⏱ Last hour  <b>{fmt_bytes(total_hour)}</b>",
-        f"├ 📅 Today       <b>{fmt_bytes(total_today)}</b>",
-        f"├ 🗓 This week   <b>{fmt_bytes(total_week)}</b>",
-        f"└ 📆 This month  <b>{fmt_bytes(total_month)}</b>",
-        "",
-        f"<b>Selected period ({caption.lower()})</b>",
-        f"├ ≡ Combined   <b>{fmt_bytes(total_range)}</b>",
-        f"├ 🛰 Xray      <b>{fmt_bytes(xr_range)}</b>",
-        f"└ 🔐 SSH       <b>{fmt_bytes(ss_range)}</b>",
-    ]
-
-    if per_acct and total_range:
-        lines += ["", "<b>By account</b>"]
-        top = per_acct[:8]
-        for j, (a, v) in enumerate(top):
-            tick = "└" if j == len(top) - 1 else "├"
-            proto = PROTO_LABEL.get(a.get("protocol",""), (a.get("protocol") or "").upper())
-            lines.append(f"{tick} <code>{h(a.get('username',''))}</code> · {proto} · <b>{fmt_bytes(v)}</b>")
-
-    row: List[InlineKeyboardButton] = []
-    for code, label, _ in _USER_USAGE_RANGES:
-        mark = "•" if code == range_code else " "
-        row.append(InlineKeyboardButton(f"{mark}{label}{mark}", callback_data=f"u:usage:{code}"))
-    controls = InlineKeyboardMarkup([row, nav_row(home_cb="u:home", refresh_cb=f"u:usage:{range_code}")])
-    await screen(update, "\n".join(lines), controls)
-
-
-# ---- My Accounts (paginated, click-through detail) --------------------------
-PAGE = 5
+        accounts = [a for a in as_list(await agent("GET", f"/bot/accounts/{tg}"))
+                    if isinstance(a, dict) and str(a.get("webviewUrl") or "").startswith("https://")]
+    except Exception as exc:
+        return await screen(update, hero("📊 My usage", h(_clean_err(exc))), kb(nav_row(home_cb="u:home")))
+    pages = max(1, (len(accounts) + PAGE - 1) // PAGE)
+    page = min(int(selection), pages - 1) if re.fullmatch(r"\d{1,5}", selection) else 0
+    rows = [[InlineKeyboardButton(f"📊 {a.get('subscriptionName') or a['username']}",
+                                  web_app=WebAppInfo(url=a["webviewUrl"]))]
+            for a in accounts[page * PAGE:(page + 1) * PAGE]]
+    pager = []
+    if page:
+        pager.append(InlineKeyboardButton("‹ Previous", callback_data=f"u:usage:{page-1}"))
+    if page + 1 < pages:
+        pager.append(InlineKeyboardButton("Next ›", callback_data=f"u:usage:{page+1}"))
+    tip = "Choose a subscription to see downloads, uploads, and data history." if rows else "No usage links are available yet."
+    await screen(update, hero("📊 My usage", tip), kb(*rows, pager, nav_row(home_cb="u:home")))
 
 
 async def user_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0):
@@ -792,12 +737,12 @@ async def user_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE, page
             # Basic edition: users cannot buy anything from the bot, so tell
             # them plainly that no account is linked to their Telegram yet.
             return await screen(update,
-                hero("📦 My Account", "No account assigned")
+                hero("📱 My subscriptions", "No account assigned")
                 + "\n<i>You currently have no account linked to this Telegram."
                   " Please contact your administrator.</i>",
                 kb(nav_row(home_cb="u:home")))
         return await screen(update,
-            hero("📦 My Accounts", "No VPN accounts yet")
+            hero("📱 My subscriptions", "No VPN accounts yet")
             + "\n<i>Tap</i> <b>Buy</b> <i>or</i> <b>Free Trial</b> <i>to create your first one.</i>",
             kb([InlineKeyboardButton("🛒 Buy", callback_data="u:buy"),
                 InlineKeyboardButton("🎁 Trial", callback_data="u:trial")],
@@ -806,21 +751,20 @@ async def user_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE, page
     pages = max(1, (len(accts) + PAGE - 1) // PAGE)
     page = max(0, min(page, pages - 1))
     slice_ = accts[page*PAGE:(page+1)*PAGE]
-    total  = len(accts)
-    active = sum(1 for a in accts if (a.get("status") or "") == "active")
-    online = sum(1 for a in accts if a.get("online"))
     rows: List[List[InlineKeyboardButton]] = []
     for a in slice_:
         if not a.get("id"):
             continue
-        dot = "🟢" if a.get("online") else expiry_pill(a.get("expiresAt", ""))
-        protos = a.get("protocols") or [a.get("protocol", "")]
-        proto = " / ".join(PROTO_LABEL.get(p, (p or "").upper()) for p in protos if p)
-        left = h(time_left(a.get("expiresAt","")))
-        used = fmt_bytes(a.get("usedBytes"))
-        rows.append([InlineKeyboardButton(
-            f"{dot} {a.get('username','')} · {proto} · ⏳ {left} · 📶 {used}",
-            callback_data=f"u:acc:{a.get('id')}")])
+        if a.get("paymentOrderId"):
+            label = a.get("subscriptionName") or a.get("username") or "Subscription"
+        else:
+            dot = "🟢" if a.get("online") else expiry_pill(a.get("expiresAt", ""))
+            protos = a.get("protocols") or [a.get("protocol", "")]
+            proto = " / ".join(PROTO_LABEL.get(p, p.upper()) for p in protos if p)
+            left = time_left(a.get("expiresAt", ""))
+            label = f"{dot} {a.get('username','')} · {proto} · ⏳ {left} · 📶 {fmt_bytes(a.get('usedBytes'))}"
+        rows.append([InlineKeyboardButton(label, callback_data=f"u:acc:{a['id']}")])
+
 
     if pages > 1:
         rows.append([
@@ -829,10 +773,7 @@ async def user_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE, page
             InlineKeyboardButton("Next ›", callback_data=f"u:mep:{page+1}") if page < pages-1 else InlineKeyboardButton(" ", callback_data="u:noop"),
         ])
     rows.append(nav_row(home_cb="u:home", refresh_cb=f"u:mep:{page}"))
-    header = (
-        hero("📦 My Accounts", "Tap any card for its full config")
-        + f"\n📦 <b>{total}</b> total   ·   🔵 <b>{active}</b> active   ·   🟢 <b>{online}</b> online"
-    )
+    header = hero("📱 My subscriptions", "Tap a subscription to connect your device or view usage.")
     await screen(update, header, InlineKeyboardMarkup(rows))
 
 
@@ -860,23 +801,20 @@ def _acc_action_kb(aid: str, *, is_ssh: bool, proto: str,
     rows: List[List[InlineKeyboardButton]] = []
     info_row: List[InlineKeyboardButton] = []
     if sub_url:
-        target = sub_url + ("&" if "?" in sub_url else "?") + "type=html&view=telegram"
-        if private_chat and target.startswith("https://"):
-            info_row.append(InlineKeyboardButton("Open subscription", web_app=WebAppInfo(url=target)))
-        else:
-            info_row.append(InlineKeyboardButton("Open subscription", url=target))
-    if webview_url:
+        target = sub_url + ("&" if "?" in sub_url else "?") + "type=html"
         if private_chat and webview_url.startswith("https://"):
-            info_row.append(InlineKeyboardButton("Traffic overview", web_app=WebAppInfo(url=webview_url)))
+            handoff = webview_url + ("&" if "?" in webview_url else "?") + "open=subscription"
+            info_row.append(InlineKeyboardButton("🌐 Open in browser", web_app=WebAppInfo(url=handoff)))
         else:
-            info_row.append(InlineKeyboardButton("Traffic overview", url=webview_url))
+            info_row.append(InlineKeyboardButton("🌐 Subscription link", url=target))
+    if webview_url and private_chat and webview_url.startswith("https://"):
+        info_row.append(InlineKeyboardButton("📊 View usage", web_app=WebAppInfo(url=webview_url)))
     if info_row:
         rows.append(info_row)
     if sub_url or has_configs:
         rows.append([InlineKeyboardButton("Show QR", callback_data=f"u:qr:{aid}"),
                      InlineKeyboardButton("Download setup", callback_data=f"u:dl:{aid}")])
-    rows.append([InlineKeyboardButton("Renew plan", callback_data="u:buy"),
-                 InlineKeyboardButton("📊 Usage history", callback_data=f"u:hi:{aid}")])
+    rows.append([InlineKeyboardButton("🗓 Renew plan", callback_data="u:buy")])
     rows.append([InlineKeyboardButton("🗑 Delete account", callback_data=f"u:delc:{aid}")])
     rows.append(nav_row(home_cb="u:home", back_cb="u:me", refresh_cb=f"u:acc:{aid}"))
     return InlineKeyboardMarkup(rows)
@@ -917,6 +855,17 @@ async def user_account_detail(update: Update, context: ContextTypes.DEFAULT_TYPE
     sub_url = detail.get("subscriptionUrl") or ""
     host    = detail.get("host") or a.get("host") or ""
     profiles = [p for p in as_list(detail.get("connectionProfiles")) if isinstance(p, dict)]
+
+    if a.get("paymentOrderId"):
+        if not update.effective_chat or update.effective_chat.type != "private":
+            return await screen(update, "🔒 Open a private chat with the bot to set up your subscription.")
+        name = detail.get("subscriptionName") or uname
+        body = hero(f"📱 {h(name)}", "Your subscription")
+        body += "\n\n🌐 <b>Open in browser</b> for setup instructions and the import link."
+        body += "\n📊 <b>View usage</b> for data, speed, and history inside Telegram."
+        controls = _acc_action_kb(aid, is_ssh=is_ssh, proto=proto, sub_url=sub_url,
+                                  has_configs=bool(profiles or is_ssh), webview_url=detail.get("webviewUrl") or "")
+        return await screen(update, body, controls)
 
     # Hero
     hero_sub = f"{proto_l}  ·  {expiry_pill(expires)} {h(time_left(expires))}"
@@ -1400,7 +1349,7 @@ async def user_trial_create(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         f"Tap <b>My Accounts</b> for the full config."
     )
     await screen(update, text, kb(
-        [InlineKeyboardButton("📦 My Accounts", callback_data="u:me")],
+        [InlineKeyboardButton("📱 My subscriptions", callback_data="u:me")],
         nav_row(home_cb="u:home"),
     ))
     await _notify_admins(context, (
@@ -1470,7 +1419,7 @@ async def user_buy(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int
     page = min(max(0, page), pages - 1)
     rows = _plan_rows(plans, catalog, page)
     rows.append(nav_row(home_cb="u:home", back_cb="u:billing"))
-    await screen(update, hero("VPN plans", f"{h(catalog.get('currency'))} · Page {page + 1} of {pages}") +
+    await screen(update, hero("🛒 VPN plans", f"{h(catalog.get('currency'))} · Page {page + 1} of {pages}") +
                  "\nSelect a plan to review its limits and price.", InlineKeyboardMarkup(rows))
 
 
@@ -1494,9 +1443,9 @@ async def user_plan_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, pla
     body += "\n" + kv("Duration", f"{int(plan.get('durationDays') or 0)} days")
     body += "\n" + kv("Data", f"{plan['quotaGb']} GB" if plan.get("quotaGb") else "Unlimited")
     body += "\n" + kv("Devices", h(plan.get("ipLimit")) if plan.get("ipLimit") else "Unlimited")
-    body += "\n\nQuick checkout chooses compatible settings and creates a username for you. You can also choose your own settings below."
-    rows = [[InlineKeyboardButton("Quick checkout", callback_data=f"u:fast:{plan_id}")]]
-    rows += [[InlineKeyboardButton(f"Custom setup · {label}", callback_data=f"u:buyfor:{plan_id}:{key}")]
+    body += "\n\n⚡ <b>Quick checkout</b> picks the setup for you. Use <b>Custom setup</b> if you already know which protocol you want."
+    rows = [[InlineKeyboardButton("⚡ Quick checkout", callback_data=f"u:fast:{plan_id}")]]
+    rows += [[InlineKeyboardButton(f"⚙️ Custom setup · {label}", callback_data=f"u:buyfor:{plan_id}:{key}")]
             for key, label in choices]
     rows.append(nav_row(home_cb="u:home", back_cb="u:buy"))
     await screen(update, body, InlineKeyboardMarkup(rows))
@@ -1506,7 +1455,7 @@ async def _ask_username(update: Update, context: ContextTypes.DEFAULT_TYPE, note
     context.user_data["awaiting"] = "username"
     prefix = f"{note}\n\n" if note else ""
     await screen(update,
-        f"{prefix}Send the <b>username</b> you want.\n<i>3–32 chars · letters, numbers, _ or -</i>",
+        f"{prefix}👤 Send a username for your subscription.\n<i>Use 3–32 letters, numbers, underscores or hyphens.</i>",
         kb(nav_row(home_cb="u:home")))
 
 
@@ -1866,13 +1815,13 @@ async def _create_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     instant = covered_by_points or covered_by_wallet or covered_by_mixed or prepaid_available
     if instant:
-        tail = ("Pay instantly from your wallet — <b>no screenshot needed</b> — "
-                "or tap <b>Pay with real money</b> to keep your wallet intact.")
+        tail = "⚡ Choose an available balance, points or prepaid credit for instant checkout."
+        if allow_cash:
+            tail += "\n💳 You can also pay directly and send a screenshot for review."
+    elif allow_cash:
+        tail = "💳 Tap <b>Pay with real money</b> for payment instructions and to submit a screenshot."
     else:
-        tail = (
-            f"{h(order.get('instructions','') or 'Pay using the details from admin.')}\n\n"
-            f"After paying, <b>upload the payment screenshot here</b>."
-        )
+        tail = "💬 No payment method is available for this order. Open Wallet or contact Support."
     text = (
         f"🧾 <b>Order {h(order['orderId'])}</b>\n"
         f"Plan: <b>{h(order['planName'])}</b> · {order['durationDays']}d\n"
@@ -1884,7 +1833,7 @@ async def _create_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
     markup = InlineKeyboardMarkup(rows)
     qr = order.get("qrUrl")
     chat_id = update.effective_chat.id if update.effective_chat else u.id
-    if qr and qr.startswith("http") and not instant:
+    if allow_cash and qr and qr.startswith("http") and not instant:
         await context.bot.send_photo(chat_id, qr, caption=text, parse_mode=ParseMode.HTML, reply_markup=markup)
     else:
         await context.bot.send_message(chat_id, text, parse_mode=ParseMode.HTML, reply_markup=markup)
@@ -1904,10 +1853,10 @@ async def user_pay_points(update: Update, context: ContextTypes.DEFAULT_TYPE, oi
     context.user_data.pop("order_id", None)
     context.user_data.pop("payment_proof_order", None)
     await screen(update,
-        f"Payment confirmed · <b>{int(res.get('pointsSpent') or 0)} points</b>\n"
-        + ("Account setup is pending. Check My accounts for updates." if res.get("pendingProtocols")
-           else "Open My accounts to view your subscription."),
-        kb([InlineKeyboardButton("📦 My Accounts", callback_data="u:me")],
+        f"✅ Payment confirmed · <b>{int(res.get('pointsSpent') or 0)} points</b>\n"
+        + ("⏳ Setup is pending. Check My subscriptions for updates." if res.get("pendingProtocols")
+           else "📱 Open My subscriptions and choose Open in browser to connect."),
+        kb([InlineKeyboardButton("📱 My subscriptions", callback_data="u:me")],
            nav_row(home_cb="u:home")))
 
 
@@ -2124,7 +2073,7 @@ async def user_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
     controls = kb(
-        [InlineKeyboardButton("📦 My Accounts", callback_data="u:me"),
+        [InlineKeyboardButton("📱 My subscriptions", callback_data="u:me"),
          InlineKeyboardButton("🕓 Activity",    callback_data="u:act")],
         [InlineKeyboardButton("🤝 Referrals",   callback_data="u:ref"),
          InlineKeyboardButton("💬 Support",     callback_data="u:sup")],
@@ -2513,7 +2462,7 @@ async def _handle_gift_redeem(update: Update, context: ContextTypes.DEFAULT_TYPE
         lines.append(f"🎁 You got a <b>free plan</b>: <b>{h(plan_name or '—')}</b>")
         if protocols:
             lines.append(f"🔐 Protocols: <b>{h(', '.join(protocols))}</b>")
-        lines.append("Open <b>📦 My Accounts</b> to grab your connection.")
+        lines.append("Open <b>📱 My subscriptions</b> to grab your connection.")
     elif reward == "plan_points":
         lines.append(f"⭐ You received <b>{pts}</b> points — enough to buy <b>{h(plan_name or 'your plan')}</b>.")
     elif reward == "plan_discount":
@@ -2750,7 +2699,7 @@ async def _maybe_user_support_chat(update: Update, context: ContextTypes.DEFAULT
 def admin_home_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("💳 Payments", callback_data="a:pay"),
-         InlineKeyboardButton("🛍 Purchased accounts", callback_data="a:accs:0:paid")],
+         InlineKeyboardButton("🛍 Purchased accounts", callback_data="a:pb:0")],
         [InlineKeyboardButton("🔎 Find a customer or subscription", callback_data="a:find")],
         [InlineKeyboardButton("👥 Customers", callback_data="a:users:0"),
          InlineKeyboardButton("📱 All subscriptions", callback_data="a:accs:0")],
@@ -3342,24 +3291,96 @@ async def admin_accounts(update: Update, context: ContextTypes.DEFAULT_TYPE, pag
                  InlineKeyboardMarkup(rows))
 
 
-async def admin_purchased_accounts(update: Update, page: int):
+def _purchase_summary(purchase: dict) -> tuple[list[str], dict[str, str]]:
+    accounts = purchase["accounts"]
+    protocols = list(dict.fromkeys(PROTO_LABEL.get(a["protocol"], a["protocol"].upper()) for a in accounts))
+    nodes = {node["id"]: node["name"] for a in accounts for node in a["nodes"]}
+    return protocols, nodes
+
+
+async def admin_purchased_accounts(update: Update, page: int, notice: str = ""):
     page = max(0, min(page, 10000))
+    admin_id = update.effective_user.id
     try:
-        data = as_dict(await agent("GET", f"/bot/admin/purchased-accounts?page={page}"))
+        data = as_dict(await agent("GET", f"/bot/admin/purchased-accounts?adminId={admin_id}&page={page}"))
     except Exception as exc:
         return await screen(update, hero("🛍 Purchased accounts", h(_clean_err(exc))), kb(nav_row(home_cb="a:home")))
-    accounts = as_list(data.get("items"))
-    rows = [[InlineKeyboardButton(
-        f"{a['username'][:22]} · {a['planName'][:22]} · {a['status']}",
-        callback_data=f"a:acc:{a['id']}",
-    )] for a in accounts]
+    purchases = as_list(data.get("items"))
+    rows = []
+    for purchase in purchases:
+        protocols, nodes = _purchase_summary(purchase)
+        protocol = protocols[0][:14] if len(protocols) == 1 else f"{len(protocols)} protocols"
+        node = next(iter(nodes.values()))[:18] if len(nodes) == 1 else f"{len(nodes)} nodes"
+        buyer = str(purchase.get("buyer") or purchase["telegramId"] or "Buyer")[:22]
+        rows.append([InlineKeyboardButton(f"{buyer} · {protocol} · {node}", callback_data=f"a:po:{page}:{purchase['id']}:0")])
     pager = []
     if page:
-        pager.append(InlineKeyboardButton("‹ Previous", callback_data=f"a:accs:{page-1}:paid"))
+        pager.append(InlineKeyboardButton("‹ Previous", callback_data=f"a:pb:{page-1}"))
     if data.get("hasMore"):
-        pager.append(InlineKeyboardButton("Next ›", callback_data=f"a:accs:{page+1}:paid"))
-    await screen(update, hero("🛍 Purchased accounts", "Select a customer’s subscription to review it." if accounts else "No purchased subscriptions on this page."),
-                 kb(*rows, pager, nav_row(home_cb="a:home", refresh_cb=f"a:accs:{page}:paid")))
+        pager.append(InlineKeyboardButton("Next ›", callback_data=f"a:pb:{page+1}"))
+    body = hero("🛍 Purchased accounts", "Buyer · Connection type · Nodes" if purchases else "No purchases on this page.")
+    if notice:
+        body += f"\n\n{h(notice)}"
+    await screen(update, body, kb(*rows, pager, nav_row(home_cb="a:home", refresh_cb=f"a:pb:{page}")))
+
+
+async def admin_purchase_detail(update: Update, page: int, order_id: str, node_page: int = 0, notice: str = ""):
+    admin_id = update.effective_user.id
+    back = f"a:pb:{page}"
+    try:
+        purchase = as_dict(await agent("GET", f"/bot/admin/purchased-accounts/{order_id}?adminId={admin_id}"))
+    except Exception as exc:
+        return await screen(update, hero("🛍 Purchased account", h(_clean_err(exc))), kb(nav_row(home_cb="a:home", back_cb=back)))
+    protocols, nodes = _purchase_summary(purchase)
+    body = hero("🛍 Purchased account", h(purchase["planName"][:100]))
+    body += (f"\n\n👤 <b>{h(str(purchase.get('buyer') or 'Buyer')[:100])}</b> · <code>{h(purchase['telegramId'])}</code>"
+             f"\n🧾 <code>{h(order_id)}</code>\n🌐 {len(nodes)} nodes · {len(protocols)} protocols")
+    lines = []
+    for account in purchase["accounts"]:
+        protocol = PROTO_LABEL.get(account["protocol"], account["protocol"].upper())
+        for node in account["nodes"] or [{"name": "No assigned node"}]:
+            lines.append(f"• <b>{h(protocol)}</b> · {h(node['name'][:72])}\n"
+                         f"  <code>{h(account['username'][:48])}</code> · {h(account['status'])}")
+    size = 10
+    pages = max(1, (len(lines) + size - 1) // size)
+    node_page = max(0, min(node_page, pages - 1))
+    body += "\n\n" + "\n".join(lines[node_page * size:(node_page + 1) * size])
+    if notice:
+        body += f"\n\n{h(notice)}"
+    controls = []
+    if any(a["status"] == "active" for a in purchase["accounts"]):
+        controls.append(InlineKeyboardButton("⏸ Hold access", callback_data=f"a:pc:{page}:{order_id}:hold"))
+    if any(a.get("canResume") for a in purchase["accounts"]):
+        controls.append(InlineKeyboardButton("▶️ Resume", callback_data=f"a:pc:{page}:{order_id}:resume"))
+    controls.append(InlineKeyboardButton("✖ Cancel purchase", callback_data=f"a:pc:{page}:{order_id}:cancel"))
+    pager = []
+    if node_page:
+        pager.append(InlineKeyboardButton("‹ Nodes", callback_data=f"a:po:{page}:{order_id}:{node_page-1}"))
+    if node_page + 1 < pages:
+        pager.append(InlineKeyboardButton("More nodes ›", callback_data=f"a:po:{page}:{order_id}:{node_page+1}"))
+    await screen(update, body, kb(pager, controls, nav_row(home_cb="a:home", back_cb=back)))
+
+
+async def admin_purchase_action(update: Update, page: int, order_id: str, action: str, confirm: bool):
+    labels = {"hold": ("⏸ Hold access", "Pause active accounts on all assigned nodes."),
+              "resume": ("▶️ Resume access", "Restore accounts held from this screen."),
+              "cancel": ("✖ Cancel purchase", "Permanently remove all associated accounts. Payment history stays in the panel.")}
+    title, detail = labels[action]
+    back = f"a:po:{page}:{order_id}:0"
+    if not confirm:
+        buttons = [InlineKeyboardButton(title, callback_data=f"a:pa:{page}:{order_id}:{action}"),
+                   InlineKeyboardButton("‹ Back", callback_data=back)]
+        return await screen(update, hero(title, detail) + f"\n\n🧾 <code>{h(order_id)}</code>", kb(buttons))
+    try:
+        result = as_dict(await agent("POST", f"/bot/admin/purchased-accounts/{order_id}", json={
+            "adminId": str(update.effective_user.id), "action": action,
+        }))
+    except Exception as exc:
+        return await screen(update, hero(title, h(_clean_err(exc))), kb(nav_row(home_cb="a:home", back_cb=back)))
+    changed = int(result.get("changed") or 0)
+    if action == "cancel":
+        return await admin_purchased_accounts(update, page, f"✅ Purchase cancelled. {changed} account(s) removed.")
+    await admin_purchase_detail(update, page, order_id, notice=f"✅ {changed} account(s) updated.")
 
 
 def _account_card(a: dict) -> str:
@@ -4121,7 +4142,7 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     is_a = await is_admin(update)
-    lines = [f"<b>{h(BRAND_NAME)} help</b>", "/start · Main menu", "/me · My accounts",
+    lines = [f"<b>{h(BRAND_NAME)} help</b>", "/start · Main menu", "/me · My subscriptions",
              "/plans · Buy or renew a plan", "/wallet · Balance and top-ups",
              "/support · Talk to support", "/cancel · Exit current action"]
     if is_a:
@@ -4355,7 +4376,7 @@ async def user_pay_money(update: Update, context: ContextTypes.DEFAULT_TYPE, oid
         line = (f"✅ Paid <b>${(res.get('spentCents',0))/100:.2f}</b> "
                 f"(gifted ${gifted/100:.2f} + top-up ${real/100:.2f}).\nProvisioning now…")
     await screen(update, line,
-        kb([InlineKeyboardButton("📦 My Accounts", callback_data="u:me")],
+        kb([InlineKeyboardButton("📱 My subscriptions", callback_data="u:me")],
            nav_row(home_cb="u:home")))
 
 
@@ -4370,7 +4391,7 @@ async def user_pay_prepaid(update: Update, context: ContextTypes.DEFAULT_TYPE, o
     context.user_data.pop("payment_proof_order", None)
     await screen(update,
         f"✅ Used <b>{res.get('creditsSpent',1)}</b> Prepaid plan.\nProvisioning now…",
-        kb([InlineKeyboardButton("📦 My Accounts", callback_data="u:me")],
+        kb([InlineKeyboardButton("📱 My subscriptions", callback_data="u:me")],
            nav_row(home_cb="u:home")))
 
 
@@ -4396,7 +4417,7 @@ async def user_pay_mixed(update: Update, context: ContextTypes.DEFAULT_TYPE, oid
     breakdown = " + ".join(parts) if parts else f"${money/100:.2f}"
     await screen(update,
         f"✅ Paid using <b>{breakdown}</b>.\nProvisioning now…",
-        kb([InlineKeyboardButton("📦 My Accounts", callback_data="u:me")],
+        kb([InlineKeyboardButton("📱 My subscriptions", callback_data="u:me")],
            nav_row(home_cb="u:home")))
 
 
@@ -4644,6 +4665,15 @@ async def _route_admin(update: Update, context: ContextTypes.DEFAULT_TYPE, rest:
         return await admin_user_reset_trial(update, context, rest.split(":", 1)[1])
     if rest.startswith("dm:"):
         return await admin_user_dm(update, context, rest.split(":", 1)[1])
+    match = re.fullmatch(r"pb:(\d{1,5})", rest)
+    if match:
+        return await admin_purchased_accounts(update, min(10000, int(match[1])))
+    match = re.fullmatch(r"po:(\d{1,5}):(pay-[A-Za-z0-9_-]{1,32}):(\d{1,3})", rest)
+    if match:
+        return await admin_purchase_detail(update, int(match[1]), match[2], int(match[3]))
+    match = re.fullmatch(r"(pc|pa):(\d{1,5}):(pay-[A-Za-z0-9_-]{1,32}):(hold|resume|cancel)", rest)
+    if match:
+        return await admin_purchase_action(update, int(match[2]), match[3], match[4], match[1] == "pa")
     if rest.startswith("accs:"):
         parts = rest.split(":")
         page = int(parts[1]) if len(parts) > 1 and parts[1] else 0
@@ -5052,7 +5082,7 @@ async def _submit_order_proof(update: Update, context: ContextTypes.DEFAULT_TYPE
     context.user_data.pop("order_id", None)
     context.user_data.pop("payment_proof_order", None)
     await update.message.reply_text(
-        "✅ Screenshot received. Admin will approve shortly — you'll get your config here.")
+        "✅ Screenshot received. We’ll message you after review. Once approved, open 📱 My subscriptions to connect.")
 
 
 

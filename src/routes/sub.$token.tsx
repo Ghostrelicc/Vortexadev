@@ -71,6 +71,7 @@ type Subscription = Stats & {
   title: string;
   brandLogoUrl?: string;
   username: string;
+  subscriptionName?: string;
   sshUsername?: string;
   password?: string;
   protocol: string;
@@ -98,7 +99,7 @@ const ranges = [
   { label: "24h", count: 24, current: "last24h", previous: "previous24h" },
   { label: "7d", count: 7, current: "days7", previous: "previousDays7" },
   { label: "30d", count: 30, current: "days30", previous: "previousDays30" },
-  { label: "All", count: 0, current: "", previous: "" },
+  { label: "History", count: 0, current: "", previous: "" },
 ] as const;
 
 function formatSize(input: number, speed = false) {
@@ -219,7 +220,7 @@ function Overview({ data, stats, name, servers }: { data: Subscription; stats: S
     <div className="signal-hero-content">
       <div className="signal-hero-meta"><span className="signal-status" data-active={active}><span />{status}</span><span>{data.planName || name}</span></div>
       <h1 id="subscription-title">Your VPN<br />subscription<span>.</span></h1>
-      <p><span>{data.username}</span><span className="signal-divider" aria-hidden="true" /><span>{name} subscription</span></p>
+      <p><span>{data.subscriptionName || data.username}</span><span className="signal-divider" aria-hidden="true" /><span>{name} subscription</span></p>
     </div>
     <div className="signal-orbit" aria-label={metered ? (capped ? share + "% of plan used" : "Unlimited data") : servers + " assigned servers"}>
       <i className="signal-orbit-dot" aria-hidden="true" />
@@ -243,6 +244,35 @@ function Overview({ data, stats, name, servers }: { data: Subscription; stats: S
         {active && stats.online ? formatSize((stats.downBps || 0) + (stats.upBps || 0), true) : "—"}
       </Field>
     </dl>
+  </section>;
+}
+
+function UsageSnapshot({ stats }: { stats: Stats }) {
+  const used = Math.max(0, Number(stats.usedBytes) || 0);
+  const quota = Math.max(0, Number(stats.quotaBytes) || 0);
+  const percent = quota ? Math.min(100, Math.round(used / quota * 100)) : 0;
+  return <section className="signal-card signal-usage-summary" aria-labelledby="usage-summary-title">
+    <header>
+      <h1 id="usage-summary-title">Traffic overview</h1>
+      <p>Check your data allowance, live speed, and recent traffic.</p>
+    </header>
+    <div className="signal-usage-overview">
+      <figure className="signal-traffic-split signal-quota-split">
+        <div className="signal-traffic-ring" aria-hidden="true" style={{
+          background: quota
+            ? `conic-gradient(var(--signal-down) 0 ${percent}%, var(--signal-ring-track) ${percent}% 100%)`
+            : "var(--signal-ring-track)",
+        }}><span>{quota ? percent + "%" : "∞"}<small>{quota ? "used" : "unlimited"}</small></span></div>
+        <figcaption>
+          <strong>{formatSize(used)} used</strong>
+          <span>{quota ? formatSize(Math.max(0, quota - used)) + " remaining of " + formatSize(quota) : "Unlimited data allowance"}</span>
+        </figcaption>
+      </figure>
+      <dl className="signal-usage-rates">
+        <Field label="Live download"><ArrowDown aria-hidden="true" />{formatSize(stats.downBps, true)}</Field>
+        <Field label="Live upload"><ArrowUp aria-hidden="true" />{formatSize(stats.upBps, true)}</Field>
+      </dl>
+    </div>
   </section>;
 }
 
@@ -291,10 +321,12 @@ function TrafficChart({ stats }: { stats: Stats }) {
       <strong>{formatSize(speed ? (stats.downBps || 0) + (stats.upBps || 0) : totals.bytes, speed)}</strong>
       <span>{speed ? "Current throughput" : previous !== undefined ? formatSize(previous) + " in the previous period" : "Total transferred"}</span>
     </div>
-    {!speed && transferred > 0 && <figure className="signal-traffic-split" aria-label={`${selectedRange.label} download and upload breakdown`}>
+    {!speed && <figure className="signal-traffic-split" aria-label={`${selectedRange.label} download and upload breakdown`}>
       <div aria-hidden="true" className="signal-traffic-ring" style={{
-        background: `conic-gradient(var(--signal-down) 0 ${downShare}%, var(--signal-up) ${downShare}% 100%)`,
-      }}><span>{Math.round(downShare)}%<small>download</small></span></div>
+        background: transferred
+          ? `conic-gradient(var(--signal-down) 0 ${downShare}%, var(--signal-up) ${downShare}% 100%)`
+          : "var(--signal-ring-track)",
+      }}><span>{transferred ? Math.round(downShare) + "%" : "0 B"}<small>{transferred ? "download" : "transferred"}</small></span></div>
       <figcaption>
         <span><i aria-hidden="true" /><strong>Download</strong> {formatSize(down)}</span>
         <span><i aria-hidden="true" /><strong>Upload</strong> {formatSize(up)}</span>
@@ -498,14 +530,14 @@ function SubscriptionPage() {
   if (!current.data) return <PageFrame usageOnly={usageOnly} busy={current.isPending}>
     <div className="signal-card signal-state">
       <div className="signal-section-icon">{current.isPending ? <Radio /> : <Link2 />}</div>
-      {current.isPending ? <><h1>Loading subscription</h1><div className="signal-loading" /></> :
-        <><h1>Subscription unavailable</h1><p>{current.error?.message}</p>
+      {current.isPending ? <><h1>{usageOnly ? "Loading usage" : "Loading subscription"}</h1><div className="signal-loading" /></> :
+        <><h1>{usageOnly ? "Usage unavailable" : "Subscription unavailable"}</h1><p>{current.error?.message}</p>
           <button type="button" className="signal-button" onClick={() => void current.refetch()}><RefreshCw />Try again</button></>}
     </div>
   </PageFrame>;
 
   if (!d || usageOnly) return <PageFrame usageOnly>
-    {s && <div className="signal-usage-only"><h1>Traffic overview</h1><p>{formatSize(s.usedBytes)} used all time</p><TrafficChart stats={s} /></div>}
+    {s && <div className="signal-usage-only"><UsageSnapshot stats={s} /><TrafficChart stats={s} /></div>}
   </PageFrame>;
 
   const live = s ?? d;

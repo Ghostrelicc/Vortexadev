@@ -7,6 +7,7 @@
   --signal-ink: #f5f2ff;
   --signal-muted: #b4afc6;
   --signal-line: #393449;
+  --signal-ring-track: #332d43;
   --signal-line-strong: #4d4466;
   --signal-surface: #1b1827;
   --signal-raised: #242031;
@@ -226,11 +227,20 @@
 .signal-qr { display: grid; place-items: center; min-height: 218px; margin-block: 12px; text-align: center; background: var(--signal-raised); border-radius: 10px; }
 .signal-qr img { width: min(100%, 240px); height: auto; border-radius: 7px; }
 .signal-state { display: grid; justify-items: start; gap: 12px; max-width: 490px; margin: 30px auto; padding: 29px; }
-.signal-state h1, .signal-usage-only > h1 { font-size: clamp(1.8rem, 5vw, 2.9rem); letter-spacing: -.06em; line-height: 1.1; font-weight: 750; }
+.signal-state h1, .signal-usage-summary h1 { font-size: clamp(1.8rem, 5vw, 2.9rem); letter-spacing: -.06em; line-height: 1.1; font-weight: 750; }
 .signal-loading { height: 8px; width: min(215px, 100%); background: linear-gradient(90deg, #332641, #8469b3, #332641); border-radius: 8px; animation: signal-wait 1.5s ease infinite alternate; }
 @keyframes signal-wait { to { opacity: .5; } }
-.signal-usage-only { max-width: 690px; margin: 20px auto; }
-.signal-usage-only > p { color: var(--signal-muted); margin: 8px 0 18px; }
+.signal-usage-only { display: grid; gap: 14px; max-width: 690px; margin: 20px auto; }
+.signal-usage-summary { display: grid; gap: 18px; padding: clamp(16px, 4vw, 26px); }
+.signal-usage-summary header > p { color: var(--signal-muted); margin: 8px 0 0; }
+.signal-usage-overview { display: grid; gap: 14px; }
+.signal-quota-split { margin: 0; }
+.signal-quota-split figcaption > strong { color: var(--signal-ink); font-size: 1rem; }
+.signal-usage-rates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.signal-usage-rates > div { padding: 10px; border: 1px solid var(--signal-line); border-radius: 12px; }
+@media (min-width: 580px) {
+  .signal-usage-overview { grid-template-columns: 1fr 1fr; align-items: center; }
+}
 .signal-screen-reader { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (max-width: 850px) {
