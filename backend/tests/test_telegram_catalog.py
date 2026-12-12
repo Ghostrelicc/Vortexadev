@@ -522,14 +522,14 @@ def test_purchases_group_protocols_and_nodes_by_order_and_require_admin(monkeypa
             CREATE TABLE plans (id TEXT PRIMARY KEY, name TEXT);
             CREATE TABLE bot_users (telegram_id TEXT PRIMARY KEY, telegram_name TEXT);
             CREATE TABLE payments (id TEXT PRIMARY KEY, status TEXT, telegram_id TEXT,
-                telegram_name TEXT, plan_id TEXT, created_at TEXT);
+                telegram_name TEXT, plan_id TEXT, created_at TEXT, purchase_appeal_at TEXT DEFAULT '');
             INSERT INTO plans VALUES ('plan-a','Monthly');
             INSERT INTO bot_users VALUES ('42', 'Alice');
-            INSERT INTO payments VALUES ('pay-pending','pending','42','Old name','plan-a','2026-12-12');
+            INSERT INTO payments(id,status,telegram_id,telegram_name,plan_id,created_at) VALUES ('pay-pending','pending','42','Old name','plan-a','2026-12-12');
             INSERT INTO accounts VALUES ('trial','Trial','trial',NULL,'ssh','uuid','', '', 'secret'),
                 ('awaiting','Pending','pending',NULL,'ssh','uuid','','pay-pending','secret');
         """)
-        connection.executemany("INSERT INTO payments VALUES (?,'approved','42','Old name','plan-a','2026-12-12')",
+        connection.executemany("INSERT INTO payments(id,status,telegram_id,telegram_name,plan_id,created_at) VALUES (?,'approved','42','Old name','plan-a','2026-12-12')",
                                [(f"pay-{number}",) for number in range(9)])
         connection.executemany("INSERT INTO accounts VALUES (?,?,'active',NULL,'vless','uuid','a-uuid',?,'secret')",
                                [(f"paid-{number}", f"Buyer {number}", f"pay-{number}") for number in range(9)])
@@ -559,15 +559,21 @@ def test_purchases_group_protocols_and_nodes_by_order_and_require_admin(monkeypa
             ("ssh", ["Singapore", "Tokyo"]), ("vless", ["Singapore"]),
         ]
         assert "secret" not in str(order)
+        assert main.admin_purchase_detail("pay-0", "operator") == order
+        connection.execute("UPDATE payments SET purchase_appeal_at='2026-12-12' WHERE id='pay-0'")
+        appeals = main.admin_purchased_accounts(0, True, "operator")["items"]
+        assert [item["id"] for item in appeals] == ["pay-0"]
+        assert appeals[0]["appealedAt"] == "2026-12-12"
 
 
 def test_purchase_actions_update_only_the_selected_bundle(monkeypatch):
     with sqlite3.connect(":memory:") as connection:
         connection.row_factory = sqlite3.Row
         connection.executescript("""
-            CREATE TABLE payments (id TEXT PRIMARY KEY, status TEXT, telegram_id TEXT);
+            CREATE TABLE payments (id TEXT PRIMARY KEY, status TEXT, telegram_id TEXT, purchase_appeal_at TEXT DEFAULT '');
+            CREATE TABLE support_messages (account_id TEXT, telegram_id TEXT, sender TEXT, text TEXT, created_at TEXT, source TEXT);
             CREATE TABLE accounts (id TEXT PRIMARY KEY, payment_order_id TEXT, status TEXT, note TEXT, expires_at TEXT);
-            INSERT INTO payments VALUES ('pay-one','approved','42'), ('pay-two','approved','42');
+            INSERT INTO payments(id,status,telegram_id) VALUES ('pay-one','approved','42'), ('pay-two','approved','42');
             INSERT INTO accounts VALUES ('one','pay-one','active','original note','2099-01-01'),
                 ('two','pay-one','active',NULL,'2099-01-01'),
                 ('three','pay-one','locked','manual hold','2099-01-01'),
@@ -579,14 +585,13 @@ def test_purchase_actions_update_only_the_selected_bundle(monkeypatch):
             with connection:
                 yield connection
 
-        withdrawn, removed = [], []
+        withdrawn = []
         monkeypatch.setattr(main, "db", database)
         monkeypatch.setattr(main, "_is_bot_admin", lambda identifier: identifier == "7")
         monkeypatch.setattr(main, "_withdraw_account_from_node_sets", withdrawn.append)
         monkeypatch.setattr(main, "row_to_account", dict)
         monkeypatch.setattr(main, "revoke_account", lambda *_: None)
-        monkeypatch.setattr(main, "_archive_deleted_account", lambda *_, **__: None)
-        monkeypatch.setattr(main, "_finish_account_removal", lambda row: removed.append(row["id"]))
+        monkeypatch.setattr(main, "_bot_admin_ids", lambda: {"7"})
         monkeypatch.setattr(main, "log", lambda *_, **__: None)
         monkeypatch.setattr(main, "tg_notify", lambda *_, **__: None)
 
@@ -601,7 +606,19 @@ def test_purchase_actions_update_only_the_selected_bundle(monkeypatch):
         assert action("resume")["changed"] == 2
         assert connection.execute("SELECT note FROM accounts WHERE id='one'").fetchone()[0] == "original note"
         assert connection.execute("SELECT note FROM accounts WHERE id='three'").fetchone()[0] == "manual hold"
+        assert action("suspend")["changed"] == 2
+        assert action("unsuspend")["changed"] == 2
+        assert action("hold")["changed"] == 2
         assert action("cancel")["changed"] == 3
-        assert set(removed) == {"one", "two", "three"}
-        assert connection.execute("SELECT id FROM accounts").fetchone()[0] == "other"
+        with pytest.raises(HTTPException) as denied:
+            main.bot_purchase_appeal("pay-one", main.BotPurchaseAppeal(telegramId="7"))
+        assert denied.value.status_code == 404
+        assert main.bot_purchase_appeal("pay-one", main.BotPurchaseAppeal(telegramId="42")) == {"ok": True}
+        assert main.bot_purchase_appeal("pay-one", main.BotPurchaseAppeal(telegramId="42"))["alreadySubmitted"]
+        assert connection.execute("SELECT COUNT(*) FROM support_messages").fetchone()[0] == 1
+        assert main.admin_purchase_action("pay-one", main.PurchaseAction(action="restore"), "operator")["changed"] == 3
+        assert connection.execute("SELECT purchase_appeal_at FROM payments WHERE id='pay-one'").fetchone()[0] == ""
+        assert connection.execute("SELECT status FROM accounts WHERE id='one'").fetchone()[0] == "locked"
+        assert connection.execute("SELECT note FROM accounts WHERE id='three'").fetchone()[0] == "manual hold"
+        assert connection.execute("SELECT status FROM accounts WHERE id='other'").fetchone()[0] == "active"
         assert connection.execute("SELECT status FROM payments WHERE id='pay-one'").fetchone()[0] == "approved"

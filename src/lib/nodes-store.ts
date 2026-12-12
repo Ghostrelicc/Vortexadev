@@ -1953,8 +1953,8 @@ export async function issueNodeCerts(
       }),
     });
     const j = await res.json().catch(() => ({} as any));
-    if (!res.ok || !j.ok) {
-      return { ok: false, detail: j?.error || `HTTP ${j?.status ?? res.status}`, log: j?.node?.log ?? "", issued: [] };
+    if (!res.ok || !j.ok || j.node?.ok === false) {
+      return { ok: false, detail: j.node?.error || j?.error || `HTTP ${j?.status ?? res.status}`, log: j?.node?.log ?? "", issued: [] };
     }
     const node = (j.node ?? {}) as { log?: string; issued?: string[]; kind?: string };
     return {

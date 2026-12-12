@@ -5,7 +5,7 @@ import {
   Wallet, FileText, ShieldCheck, ShieldOff, Route as RouteIcon, Share2,
   MessageCircle, TicketPercent, Ticket, Network, Globe2,
   Compass, UserCog, Receipt, Server, Wrench, Building2, PanelLeftClose, PanelLeftOpen,
-  Layers, Radio, X,
+  Layers, Radio, ShoppingBag, X,
 } from "lucide-react";
 
 import { clearSessionCache } from "@/lib/session";
@@ -72,6 +72,7 @@ const groups: NavGroup[] = [
     icon: Receipt,
     items: [
       { to: "/payments",     label: "Payments",     icon: CreditCard },
+      { to: "/purchased-accounts", label: "Purchased accounts", icon: ShoppingBag },
       { to: "/invoices",     label: "Invoices",     icon: FileText },
       { to: "/wallet",       label: "Wallet",       icon: Wallet },
       { to: "/gifts",        label: "Gift coupons", icon: TicketPercent },

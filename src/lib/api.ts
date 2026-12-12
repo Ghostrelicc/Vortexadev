@@ -497,6 +497,23 @@ export interface OutboundPolicy {
   nodeId?: string;
 }
 
+export type PurchaseAction = "hold" | "resume" | "suspend" | "unsuspend" | "cancel" | "restore";
+
+export interface PurchasedAccount {
+  id: string;
+  telegramId: string;
+  buyer: string;
+  planName: string;
+  appealedAt: string;
+  accounts: {
+    username: string;
+    protocol: string;
+    status: string;
+    purchaseState: "" | "hold" | "suspend" | "cancel";
+    nodes: { id: string; name: string }[];
+  }[];
+}
+
 export interface Payment {
   id: string; telegramId: string; amountCents: number; createdAt: string;
   status: "pending" | "approved" | "rejected" | "revoked" | "on_hold";
@@ -946,6 +963,22 @@ export const api = {
       invalidateFeed(); void getFeed(); return res;
     },
     async remove(id: string) { const res = await req<any>(`/plans/${id}`, { method: "DELETE" }); invalidateFeed(); void getFeed(); return res; },
+  },
+  purchases: {
+    list(page: number, appeals: boolean) {
+      return req<{ items: PurchasedAccount[]; hasMore: boolean }>(`/admin/purchased-accounts?page=${page}&appeals=${appeals}`);
+    },
+    detail(id: string) {
+      return req<PurchasedAccount>(`/admin/purchased-accounts/${encodeURIComponent(id)}`);
+    },
+    async act(id: string, action: PurchaseAction) {
+      const result = await req<{ ok: boolean; changed: number }>(`/admin/purchased-accounts/${encodeURIComponent(id)}`, {
+        method: "POST", body: JSON.stringify({ action }),
+      });
+      invalidateFeed();
+      void getFeed();
+      return result;
+    },
   },
   payments: {
     async list(status?: string) { return req<Payment[]>(`/payments${status ? `?status=${status}` : ""}`); },

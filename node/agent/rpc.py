@@ -22,6 +22,7 @@ import time
 import json
 import os
 import subprocess
+from threading import Lock
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from .config import Config
 from .services import xray, nginx, ssh, zivpn, performance
@@ -30,6 +31,7 @@ from . import nodecrypto
 
 
 MAX_SKEW_SEC = 300
+_CERT_ISSUE_LOCK = Lock()
 
 log = logging.getLogger("autoscript.node.rpc")
 
@@ -616,179 +618,103 @@ def build_app(cfg: Config) -> FastAPI:
 
     @app.post("/rpc/cert.issue")
     def cert_issue(raw: bytes = Depends(_verified_body)):
-        """Issue / renew one SAN certificate covering every domain the panel
-        wants this node to serve TLS for (root VPN domain + per-protocol and
-        per-transport overrides). nginx serves the http-01 webroot, acme.sh
-        does the work, xray + zivpn reload against the installed cert."""
-        import json
-        import os
         import re
-        import subprocess
-        body = json.loads(raw or b"{}")
-        raw_domains = body.get("domains") or []
-        drop = {str(d).strip().lower() for d in (body.get("remove") or []) if isinstance(d, str)}
-        ok_re = re.compile(r"^[a-z0-9.-]{3,253}$")
-        domains: list[str] = []
-        for d in raw_domains:
-            if isinstance(d, str):
-                d = d.strip().lower()
-                if ok_re.match(d) and "." in d and d not in domains:
-                    domains.append(d)
-
-        # Do not replace the existing SAN list when the admin adds one host.
-        # A later config render reads SAN_DOMAINS from this file; losing the
-        # old names there made nginx stop serving the previous/root VPN domain
-        # even though its certificate was still valid. Merge both sources so
-        # old and newly-added TLS domains continue to work together.
-        node_env = "/etc/default/autoscript-node"
-        chunks_note = ""
-        try:
-            with open(node_env, "r", encoding="utf-8") as f:
-                for line in f:
-                    key, sep, value = line.partition("=")
-                    if key.strip() != "SAN_DOMAINS" or not sep:
-                        continue
-                    for d in value.strip().strip('"').strip("'").replace(",", " ").split():
-                        d = d.strip().lower()
-                        if ok_re.match(d) and "." in d and d not in domains and d not in drop:
-                            domains.append(d)
-        except FileNotFoundError:
-            pass
-        except Exception as e:  # noqa: BLE001
-            # Certificate issuance can still succeed when an older install did
-            # not persist its runtime environment.
-            chunks_note = f"could not read existing SAN_DOMAINS: {e}"
-        if not domains:
-            return {"ok": False, "error": "no valid domains"}
-
-        tls_dir = "/etc/autoscript/tls"
-        os.makedirs(tls_dir, exist_ok=True)
-        os.makedirs("/var/www/acme", exist_ok=True)
-        os.makedirs("/var/log/autoscript", exist_ok=True)
-        log_path = "/var/log/autoscript/cert.log"
-        acme = "/root/.acme.sh/acme.sh"
-        chunks: list[str] = [f"requested SAN: {', '.join(domains)}"]
-        if chunks_note:
-            chunks.append(chunks_note)
-
-        def run(cmd: list[str], timeout: int = 240) -> tuple[int, str]:
-            try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-                return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
-            except Exception as e:  # noqa: BLE001
-                return 1, f"failed: {e}"
-
-        # nginx must answer :80 for every SAN so http-01 can validate.
-        try:
-            # Don't claim default_server when the panel vhost already owns it
-            # on this box — nginx aborts on a duplicate default for 0.0.0.0:80.
-            defsrv = (
-                ""
-                if os.path.exists("/etc/nginx/sites-enabled/autoscript-panel.conf")
-                else " default_server"
-            )
-            conf = (
-                "server {\n"
-                f"    listen 80{defsrv};\n"
-                f"    listen [::]:80{defsrv};\n"
-                f"    server_name {' '.join(domains)};\n"
-                "    location /.well-known/acme-challenge/ { root /var/www/acme; default_type text/plain; }\n"
-                "    location / { return 200 'ok'; add_header Content-Type text/plain; }\n"
-                "}\n"
-            )
-
-            with open("/etc/nginx/conf.d/grvpn-node.conf", "w", encoding="utf-8") as f:
-                f.write(conf)
-            run(["nginx", "-t"], 20)
-            run(["systemctl", "reload", "nginx"], 20)
-            chunks.append("nginx: server_name updated for all SAN hosts")
-        except Exception as e:  # noqa: BLE001
-            chunks.append(f"nginx: {e}")
-
-        kind = "self-signed"
-        issued: list[str] = []
-        if not os.path.exists(acme):
-            # Bootstrap acme.sh instead of silently keeping the old cert —
-            # "Renew certificates" from the panel must actually renew.
-            email = (
-                os.environ.get("ACME_EMAIL")
-                or f"admin@{domains[0].lstrip('*.').split('.', 1)[-1]}"
-            )
-            code_i, out_i = run(
-                ["bash", "-c",
-                 "curl -fsSL https://get.acme.sh | sh -s email=" + email
-                 + " || wget -qO- https://get.acme.sh | sh -s email=" + email],
-                180,
-            )
-            chunks.append(f"acme.sh bootstrap rc={code_i}\n{out_i[-1500:]}")
-        if os.path.exists(acme):
-            run([acme, "--set-default-ca", "--server", "letsencrypt"], 30)
-            args = [acme, "--issue", "-w", "/var/www/acme", "--keylength", "ec-384"]
-            for d in domains:
-                args += ["-d", d]
-            code, out = run(args)
-            chunks.append(f"acme issue rc={code}\n{out[-4000:]}")
-            inst = [
-                acme, "--install-cert", "-d", domains[0], "--ecc",
-                "--fullchain-file", f"{tls_dir}/fullchain.pem",
-                "--key-file", f"{tls_dir}/privkey.pem",
-                "--reloadcmd",
-                "systemctl reload nginx >/dev/null 2>&1; "
-                "systemctl restart xray >/dev/null 2>&1; "
-                "systemctl restart zivpn >/dev/null 2>&1",
-            ]
-            code2, out2 = run(inst, 120)
-            chunks.append(f"acme install rc={code2}\n{out2[-2000:]}")
-            if code2 == 0 and os.path.getsize(f"{tls_dir}/fullchain.pem") > 0:
-                kind = "letsencrypt"
-                issued = domains
-        else:
-            chunks.append("acme.sh could not be installed on this node — keeping existing cert")
-
-
-        # Persist the merged names before re-rendering only after a trusted
-        # certificate was installed. `render-config.sh` owns the steady-state
-        # nginx vhost and would otherwise restore its stale server_name list
-        # on the next heartbeat/update; conversely, a failed ACME order must
-        # not activate an unverified hostname.
-        try:
-            if issued:
-                lines: list[str] = []
-                found = False
-                if os.path.exists(node_env):
-                    with open(node_env, "r", encoding="utf-8") as f:
-                        lines = f.readlines()
-                for i, line in enumerate(lines):
-                    if line.partition("=")[0].strip() == "SAN_DOMAINS":
-                        lines[i] = f'SAN_DOMAINS="{" ".join(domains)}"\n'
-                        found = True
-                        break
-                if not found:
-                    lines.append(f'SAN_DOMAINS="{" ".join(domains)}"\n')
-                with open(node_env, "w", encoding="utf-8") as f:
-                    f.writelines(lines)
-            else:
-                chunks.append("SAN_DOMAINS unchanged: no trusted certificate was installed")
-            code3, out3 = run(["bash", "/opt/autoscript/node/render-config.sh"], 90)
-            chunks.append(f"render-config rc={code3}\n{out3[-2000:]}")
-        except Exception as e:  # noqa: BLE001
-            chunks.append(f"persist/render SAN domains failed: {e}")
-
+        import ssl
+        from pathlib import Path
         from .services import svcoff
-        for svc in ("xray", "zivpn"):
-            if not svcoff.is_off(svc):
-                run(["systemctl", "restart", svc], 30)
 
-        log = "\n\n".join(chunks)
+        body = json.loads(raw or b"{}")
+        requested = body.get("domains")
+        removed = body.get("remove", [])
+        if not isinstance(requested, list) or not isinstance(removed, list) or len(requested) + len(removed) > 100:
+            return {"ok": False, "error": "Invalid certificate domain list"}
+        pattern = re.compile(r"(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+        if any(not isinstance(d, str) or not pattern.fullmatch(d.strip().lower()) for d in requested + removed):
+            return {"ok": False, "error": "Invalid certificate hostname"}
+        if not _CERT_ISSUE_LOCK.acquire(blocking=False):
+            return {"ok": False, "error": "Certificate issuance is already running"}
+
+        env = Path("/etc/default/autoscript-node")
+        chain = Path("/etc/autoscript/tls/fullchain.pem")
+        key = chain.with_name("privkey.pem")
+        configs = (Path("/etc/nginx/conf.d/grvpn-node.conf"), Path("/usr/local/etc/xray/config.json"))
+        renderer = Path("/opt/autoscript-node/render-config.sh")
+        acme = "/root/.acme.sh/acme.sh"
+        output, restarted = [], []
+        saved = {}
+
+        def run(*cmd: str, timeout: int = 20) -> int:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+            output.append(f"{Path(cmd[0]).name}: {result.returncode}\n{((result.stdout or '') + (result.stderr or '')).strip()[-1400:]}")
+            return result.returncode
+
         try:
-            with open(log_path, "a", encoding="utf-8") as f:
-                f.write("\n=== cert.issue ===\n" + log + "\n")
-        except Exception:
-            pass
-        return {
-            "ok": True, "nodeId": cfg.node_id, "kind": kind,
-            "issued": issued or domains, "log": log[-8000:],
-        }
+            if not Path(acme).is_file() or not renderer.is_file():
+                raise RuntimeError("ACME client or node renderer is missing. Update or repair the node installation.")
+            drop = {d.strip().lower() for d in removed}
+            original = env.read_text(encoding="utf-8")
+            lines, existing = [], []
+            for line in original.splitlines():
+                name, _, value = line.partition("=")
+                if name.strip() == "SAN_DOMAINS":
+                    existing.extend(value.strip().strip('"').strip("'").replace(",", " ").lower().split())
+                else:
+                    lines.append(line)
+            domains = list(dict.fromkeys([d for d in existing if pattern.fullmatch(d) and d not in drop]
+                                        + [d.strip().lower() for d in requested]))
+            if not domains or len(domains) > 100:
+                raise RuntimeError("Certificate needs between 1 and 100 hostnames")
+            if run("nginx", "-t") != 0:
+                raise RuntimeError("The existing nginx configuration needs repair before issuing a certificate")
+            Path("/var/www/acme/.well-known/acme-challenge").mkdir(parents=True, exist_ok=True)
+            args = [acme, "--issue", "--server", "letsencrypt", "-w", "/var/www/acme", "--keylength", "ec-384"]
+            for domain in domains:
+                args.extend(("-d", domain))
+            if run(*args, timeout=145) not in (0, 2):
+                raise RuntimeError("ACME issuance failed. Check DNS and the node's HTTP challenge route.")
+            saved = {p: (p.read_bytes(), p.stat().st_mode & 0o777) if p.exists() else None for p in (env, chain, key, *configs)}
+            if run(acme, "--install-cert", "-d", domains[0], "--ecc", "--fullchain-file", str(chain),
+                   "--key-file", str(key), "--reloadcmd", "systemctl reload nginx", timeout=30) != 0:
+                raise RuntimeError("The renewed certificate could not be written")
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(chain, key)
+            for domain in domains:
+                if run("openssl", "verify", "-untrusted", str(chain), "-verify_hostname", domain, str(chain)) != 0:
+                    raise RuntimeError(f"The installed certificate is untrusted or does not cover {domain}")
+            lines.append(f'SAN_DOMAINS="{" ".join(domains)}"')
+            env.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            if run("bash", str(renderer), timeout=50) != 0 or run("nginx", "-t") != 0:
+                raise RuntimeError("The generated node configuration failed validation")
+            if run("systemctl", "reload", "nginx") != 0:
+                raise RuntimeError("nginx could not reload the new configuration")
+            for service in ("xray", "zivpn"):
+                if svcoff.is_off(service):
+                    continue
+                unit = subprocess.run(("systemctl", "show", "-p", "LoadState", "--value", service),
+                                      capture_output=True, text=True, timeout=15, check=False)
+                if unit.returncode == 0 and unit.stdout.strip() == "loaded":
+                    restarted.append(service)
+                    if run("systemctl", "restart", service) != 0:
+                        raise RuntimeError(f"{service} failed to restart")
+            return {"ok": True, "nodeId": cfg.node_id, "kind": "letsencrypt", "issued": domains, "log": "\n\n".join(output)[-8000:]}
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            if saved:
+                for path, snapshot in saved.items():
+                    try:
+                        if snapshot is None:
+                            path.unlink(missing_ok=True)
+                        else:
+                            path.write_bytes(snapshot[0])
+                            path.chmod(snapshot[1])
+                    except OSError:
+                        log.exception("Could not restore TLS transaction file %s", path)
+                for command in [("systemctl", "reload", "nginx"), *(("systemctl", "restart", svc) for svc in restarted)]:
+                    try:
+                        run(*command)
+                    except (OSError, subprocess.SubprocessError):
+                        log.exception("Could not restore service after TLS rollback")
+            return {"ok": False, "error": str(exc), "issued": [], "log": "\n\n".join(output)[-8000:]}
+        finally:
+            _CERT_ISSUE_LOCK.release()
 
     @app.post("/rpc/cert.export")
     def cert_export(raw: bytes = Depends(_verified_body)):

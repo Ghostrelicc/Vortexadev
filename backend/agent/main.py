@@ -518,6 +518,7 @@ PLAN_COLUMNS = {
 }
 
 PAYMENT_COLUMNS = {
+    "purchase_appeal_at": "TEXT NOT NULL DEFAULT ''",
     "custom_username": "TEXT",
     "custom_password": "TEXT",
     "custom_protocol": "TEXT",
@@ -15106,6 +15107,7 @@ def account_detail_payload(aid: str):
             plan_allow_chooser = False
     return {"account": a, "configLink": cfg["link"], "configText": cfg["text"],
             "subscriptionUrl": _subscription_public_url(sub_tok) if subs_on else "",
+            "purchaseState": _purchase_account_state(r)[0] if a.get("paymentOrderId") else "",
             "subscriptionName": _account_subscription_name(a),
             "webviewUrl": _webview_public_url(sub_tok) if subs_on else "",
             "subscriptionEnabled": subs_on,
@@ -21050,9 +21052,22 @@ def _require_purchase_admin(admin_id: str) -> None:
 
 
 _PURCHASE_HOLD_PREFIX = "purchase_held:"
+_PURCHASE_STATE_PREFIX = "purchase_state:"
+
+
+def _purchase_account_state(row) -> tuple[str, str, str]:
+    note = str(row["note"] or "")
+    if note.startswith(_PURCHASE_HOLD_PREFIX) and row["status"] == "locked":
+        return "hold", "active", note[len(_PURCHASE_HOLD_PREFIX):]
+    if note.startswith(_PURCHASE_STATE_PREFIX):
+        action, _, original = note[len(_PURCHASE_STATE_PREFIX):].partition(":")
+        status, _, original_note = original.partition(":")
+        if (action, row["status"]) in {("hold", "locked"), ("suspend", "suspended"), ("cancel", "locked")}:
+            return action, status, original_note
+    return "", row["status"], note
 
 _PURCHASE_SELECT = """
-    SELECT pay.id, pay.telegram_id AS telegramId,
+    SELECT pay.id, pay.telegram_id AS telegramId, pay.purchase_appeal_at AS appealedAt,
            COALESCE(NULLIF(u.telegram_name,''), NULLIF(pay.telegram_name,''), pay.telegram_id) AS buyer,
            COALESCE(NULLIF(p.name,''), pay.plan_id, 'Plan') AS planName
     FROM payments pay
@@ -21084,9 +21099,11 @@ def _purchase_details(con, orders) -> list[dict]:
             "planNodeIds": (account["plan_node_ids"] or "").split(",") if account["plan_node_ids"] else [],
         }, scopes)
         assigned = dict(nodes.get(ref, (ref, ref)) for ref in sorted(refs or ()))
+        state, _, _ = _purchase_account_state(account)
         by_order[account["payment_order_id"]].append({
-            "username": account["username"], "protocol": account["protocol"], "status": account["status"],
-            "canResume": account["status"] == "locked" and str(account["note"] or "").startswith(_PURCHASE_HOLD_PREFIX),
+            "username": account["username"], "protocol": account["protocol"],
+            "status": {"hold": "held", "suspend": "suspended", "cancel": "deleted"}.get(state, account["status"]),
+            "purchaseState": state,
             "nodes": [{"id": key, "name": name} for key, name in assigned.items()],
         })
     return [{**dict(row), "accounts": by_order[row["id"]]} for row in orders]
@@ -21095,10 +21112,15 @@ def _purchase_details(con, orders) -> list[dict]:
 @app.get("/bot/admin/purchased-accounts")
 def bot_admin_purchased_accounts(adminId: str, page: int = 0, _: None = Depends(require_internal)):
     _require_purchase_admin(adminId)
+    return _purchased_accounts_page(page)
+
+
+def _purchased_accounts_page(page: int, appeals: bool = False) -> dict:
     page = max(0, min(page, 10000))
+    scope = " AND pay.purchase_appeal_at <> ''" if appeals else ""
     with db() as c:
         orders = c.execute(
-            _PURCHASE_SELECT + " ORDER BY pay.created_at DESC, pay.id DESC LIMIT 9 OFFSET ?", (page * 8,),
+            _PURCHASE_SELECT + scope + " ORDER BY pay.created_at DESC, pay.id DESC LIMIT 9 OFFSET ?", (page * 8,),
         ).fetchall()
         items = _purchase_details(c, orders[:8])
     return {"items": items, "hasMore": len(orders) > 8}
@@ -21107,6 +21129,10 @@ def bot_admin_purchased_accounts(adminId: str, page: int = 0, _: None = Depends(
 @app.get("/bot/admin/purchased-accounts/{oid}")
 def bot_admin_purchase_detail(oid: str, adminId: str, _: None = Depends(require_internal)):
     _require_purchase_admin(adminId)
+    return _purchased_account_detail(oid)
+
+
+def _purchased_account_detail(oid: str) -> dict:
     with db() as c:
         order = c.execute(_PURCHASE_SELECT + " AND pay.id=?", (oid,)).fetchall()
         if not order:
@@ -21114,58 +21140,118 @@ def bot_admin_purchase_detail(oid: str, adminId: str, _: None = Depends(require_
         return _purchase_details(c, order)[0]
 
 
-class BotPurchaseAction(BaseModel):
+class PurchaseAction(BaseModel):
+    action: Literal["hold", "resume", "suspend", "unsuspend", "cancel", "restore"]
+
+
+class BotPurchaseAction(PurchaseAction):
     adminId: str
-    action: Literal["hold", "resume", "cancel"]
 
 
 @app.post("/bot/admin/purchased-accounts/{oid}")
 def bot_admin_purchase_action(oid: str, inp: BotPurchaseAction, _: None = Depends(require_internal)):
     _require_purchase_admin(inp.adminId)
-    actor = f"telegram:{inp.adminId}"
+    return _apply_purchase_action(oid, inp.action, f"telegram:{inp.adminId}")
+
+
+@app.get("/admin/purchased-accounts")
+def admin_purchased_accounts(page: int = 0, appeals: bool = False, _: str = Depends(require_auth)):
+    return _purchased_accounts_page(page, appeals)
+
+
+@app.get("/admin/purchased-accounts/{oid}")
+def admin_purchase_detail(oid: str, _: str = Depends(require_auth)):
+    return _purchased_account_detail(oid)
+
+
+@app.post("/admin/purchased-accounts/{oid}")
+def admin_purchase_action(oid: str, inp: PurchaseAction, user: str = Depends(require_auth)):
+    return _apply_purchase_action(oid, inp.action, user)
+
+
+def _apply_purchase_action(oid: str, action: str, actor: str) -> dict:
+    undo = {"resume": "hold", "unsuspend": "suspend", "restore": "cancel"}
+    actions = {"hold": "locked", "suspend": "suspended", "cancel": "locked"}
+    changed = []
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         order = c.execute("SELECT telegram_id FROM payments WHERE id=? AND status='approved'", (oid,)).fetchone()
-        if order is None:
-            raise HTTPException(404, "Approved purchase not found")
-        rows = c.execute("SELECT * FROM accounts WHERE payment_order_id=?", (oid,)).fetchall()
+        rows = c.execute("SELECT * FROM accounts WHERE payment_order_id=?", (oid,)).fetchall() if order else []
         if not rows:
-            raise HTTPException(404, "Purchase has no remaining accounts")
-        if inp.action == "cancel":
-            for row in rows:
-                _archive_deleted_account(c, row, actor=actor, reason="Cancelled in Telegram purchased accounts")
-            c.execute("DELETE FROM accounts WHERE payment_order_id=?", (oid,))
-            changed = rows
-        elif inp.action == "hold":
-            changed = [row for row in rows if row["status"] == "active"]
-            c.executemany(
-                "UPDATE accounts SET status='locked', note=? || COALESCE(note,'') WHERE id=?",
-                [(_PURCHASE_HOLD_PREFIX, row["id"]) for row in changed],
-            )
-        else:
-            changed = c.execute(
-                """UPDATE accounts SET status=CASE WHEN julianday(expires_at)<=julianday('now') THEN 'expired' ELSE 'active' END,
-                   note=NULLIF(substr(note, ?), '') WHERE payment_order_id=? AND status='locked'
-                   AND substr(note, 1, ?)=? RETURNING id""",
-                (len(_PURCHASE_HOLD_PREFIX) + 1, oid, len(_PURCHASE_HOLD_PREFIX), _PURCHASE_HOLD_PREFIX),
-            ).fetchall()
-    if inp.action == "cancel":
-        for row in changed:
-            _finish_account_removal(row)
-        tg_notify(order["telegram_id"], "<b>Subscription cancelled</b>\nContact support if you have questions about your plan.")
-    elif inp.action == "hold":
+            raise HTTPException(404, "Purchase has no linked accounts")
+        for row in rows:
+            state, original_status, original_note = _purchase_account_state(row)
+            if action in undo:
+                if state != undo[action]:
+                    continue
+                c.execute(
+                    """UPDATE accounts SET status=CASE WHEN ?='active' AND julianday(expires_at)<=julianday('now')
+                       THEN 'expired' ELSE ? END, note=? WHERE id=?""",
+                    (original_status, original_status, original_note or None, row["id"]),
+                )
+            else:
+                if state == "cancel" or (action != "cancel" and row["status"] != "active"):
+                    continue
+                status = row["status"]
+                note = f"{_PURCHASE_STATE_PREFIX}{action}:{status}:{row['note'] or ''}"
+                c.execute("UPDATE accounts SET status=?, note=? WHERE id=?", (actions[action], note, row["id"]))
+            changed.append(row)
+        if changed and action in undo:
+            c.execute("UPDATE payments SET purchase_appeal_at='' WHERE id=?", (oid,))
+    if action in actions:
         for row in changed:
             try:
                 _withdraw_account_from_node_sets(row["id"])
             except Exception:
-                _logger.exception("Could not withdraw held purchase from saved node sets")
+                _logger.exception("Could not withdraw purchase from saved node sets")
             try:
                 revoke_account(row_to_account(row))
             except Exception:
-                _logger.exception("Could not revoke held purchase access locally")
+                _logger.exception("Could not revoke purchase access locally")
     if changed:
-        log("audit", f"purchase.{inp.action}", f"{oid}: {len(changed)} account(s)", actor=actor, target=oid)
+        title, detail = {
+            "hold": ("⏸ Access on hold", "Your VPN access is paused. You can ask an admin to review it."),
+            "suspend": ("🚫 Access suspended", "Your VPN access is suspended. You can ask an admin to review it."),
+            "cancel": ("🗑 Subscription cancelled", "Your VPN access has ended. You can ask an admin to restore it."),
+            "resume": ("▶️ Hold lifted", "Open My subscriptions to check your plan and connect."),
+            "unsuspend": ("✅ Suspension lifted", "Open My subscriptions to check your plan and connect."),
+            "restore": ("✅ Subscription restored", "Open My subscriptions to check your plan and connect."),
+        }[action]
+        markup = ({"inline_keyboard": [[{"text": "📩 Appeal decision", "callback_data": f"u:pa:{oid}"}]]}
+                  if action in actions else _my_accounts_markup())
+        tg_notify(order["telegram_id"], f"<b>{title}</b>\n🧾 <code>{html.escape(oid)}</code>\n\n{detail}", reply_markup=markup)
+        log("audit", f"purchase.{action}", f"{oid}: {len(changed)} account(s)", actor=actor, target=oid)
     return {"ok": True, "changed": len(changed)}
+
+
+class BotPurchaseAppeal(BaseModel):
+    telegramId: str
+
+
+@app.post("/bot/purchased-accounts/{oid}/appeal")
+def bot_purchase_appeal(oid: str, inp: BotPurchaseAppeal, _: None = Depends(require_internal)):
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        order = c.execute("SELECT telegram_id, purchase_appeal_at FROM payments WHERE id=? AND status='approved'", (oid,)).fetchone()
+        if not order or order["telegram_id"] != inp.telegramId:
+            raise HTTPException(404, "Purchase not found")
+        accounts = c.execute("SELECT id, status, note FROM accounts WHERE payment_order_id=?", (oid,)).fetchall()
+        account = next((row for row in accounts if _purchase_account_state(row)[0]), None)
+        if account is None:
+            raise HTTPException(409, "This purchase has no restriction to appeal")
+        if order["purchase_appeal_at"]:
+            return {"ok": True, "alreadySubmitted": True}
+        now = datetime.now(timezone.utc).isoformat()
+        c.execute("UPDATE payments SET purchase_appeal_at=? WHERE id=?", (now, oid))
+        c.execute(
+            "INSERT INTO support_messages(account_id,telegram_id,sender,text,created_at,source) VALUES(?,?,'user',?,?,'telegram')",
+            (account["id"], inp.telegramId, f"Appeal for purchased subscription {oid}", now),
+        )
+    markup = {"inline_keyboard": [[{"text": "🛍 Review purchase", "callback_data": f"a:po:0:{oid}:0"}]]}
+    for admin in _bot_admin_ids():
+        tg_notify(admin, f"📩 <b>Subscription appeal</b>\n🧾 <code>{html.escape(oid)}</code>\n👤 <code>{html.escape(inp.telegramId)}</code>",
+                  reply_markup=markup)
+    return {"ok": True}
 
 
 @app.get("/bot/admin/accounts/{aid}")

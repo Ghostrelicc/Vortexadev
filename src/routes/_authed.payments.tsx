@@ -147,6 +147,9 @@ function PaymentsPage() {
         title="Payments"
         description="Approve, hold, reject with a reason, or message the buyer directly on Telegram."
       />
+      <div className="flex justify-end">
+        <Button asChild variant="outline"><Link to="/purchased-accounts">Purchased accounts</Link></Button>
+      </div>
       <div className={GRID_3}>
         <StatCard icon={Check} label="Direct payments received" value={direct === undefined ? "—" : formatMoney(direct)} tone="success" />
         <StatCard icon={CreditCard} label="Paid wallet deposits" value={wallet.data ? deposits || "None" : "—"} tone="primary" />

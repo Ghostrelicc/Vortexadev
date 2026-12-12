@@ -856,21 +856,21 @@ async def user_account_detail(update: Update, context: ContextTypes.DEFAULT_TYPE
     host    = detail.get("host") or a.get("host") or ""
     profiles = [p for p in as_list(detail.get("connectionProfiles")) if isinstance(p, dict)]
 
-    if a.get("paymentOrderId"):
-        if not update.effective_chat or update.effective_chat.type != "private":
-            return await screen(update, "🔒 Open a private chat with the bot to set up your subscription.")
-        name = detail.get("subscriptionName") or uname
-        body = hero(f"📱 {h(name)}", "Your subscription")
-        body += "\n\n🌐 <b>Open in browser</b> for setup instructions and the import link."
-        body += "\n📊 <b>View usage</b> for data, speed, and history inside Telegram."
-        controls = _acc_action_kb(aid, is_ssh=is_ssh, proto=proto, sub_url=sub_url,
-                                  has_configs=bool(profiles or is_ssh), webview_url=detail.get("webviewUrl") or "")
-        return await screen(update, body, controls)
+    if not update.effective_chat or update.effective_chat.type != "private":
+        return await screen(update, "🔒 Open a private chat with the bot to view your subscription details.")
+    label = detail.get("subscriptionName") or uname
+    purchase_state = detail.get("purchaseState")
+    if purchase_state and a.get("paymentOrderId"):
+        restrictions = {"hold": "Your access is on hold.", "suspend": "Your access is suspended.",
+                        "cancel": "This subscription was cancelled."}
+        return await screen(update, hero(f"🔒 {h(label)}", restrictions.get(purchase_state, "Access restricted."))
+                            + "\n\n📩 Tap Appeal decision to ask an admin to review your subscription.",
+                            kb([InlineKeyboardButton("📩 Appeal decision", callback_data=f"u:pa:{a['paymentOrderId']}")],
+                               nav_row(home_cb="u:home", back_cb="u:me")))
 
-    # Hero
     hero_sub = f"{proto_l}  ·  {expiry_pill(expires)} {h(time_left(expires))}"
     body = [
-        hero(f"📦 {h(uname)}", hero_sub),
+        hero(f"📦 {h(label)}", hero_sub),
         section("📊 Overview"),
         kv("Status",   status_pill(status, online > 0), icon="•"),
         kv("Expires",  h(time_left(expires)),           icon="⏳"),
@@ -882,7 +882,7 @@ async def user_account_detail(update: Update, context: ContextTypes.DEFAULT_TYPE
     if host:
         body.append(kv("Server", f"<code>{h(host)}</code>",  icon="🌐"))
     if sub_url:
-        body.append(kv("Sub link", f"<code>{h(sub_url)}</code>", icon="🔗"))
+        body.append("🌐 Tap <b>Open in browser</b> below for your subscription link and setup.")
 
     # SSH login block
     if is_ssh:
@@ -903,8 +903,8 @@ async def user_account_detail(update: Update, context: ContextTypes.DEFAULT_TYPE
     # Xray / other transports
     if profiles and not is_ssh:
         ports = sorted({p.get("port") for p in profiles if p.get("port")})
-        trs   = sorted({(p.get("label") or "").split("·")[0].strip()
-                        for p in profiles if p.get("label")})
+        trs = sorted({TRANSPORT_LABEL.get(p["network"], str(p["network"]).upper())
+                      for p in profiles if p.get("network")})
         body.append(section(f"📡 Connection profiles · {len(profiles)}"))
         if trs:
             body.append(f"🧬 <b>Transports</b>  <code>{h(', '.join(trs))}</code>")
@@ -913,8 +913,10 @@ async def user_account_detail(update: Update, context: ContextTypes.DEFAULT_TYPE
         # Show first 2 inline; rest are available from the web dashboard.
         preview = profiles[:2]
         for p in preview:
-            body.append(f"\n• <b>{h(p.get('label'))}</b> · <code>{h(p.get('host'))}:{p.get('port')}</code>")
-            body.append(f"<pre>{h(p.get('link',''))}</pre>")
+            line = f"\n• <b>{h(p.get('label'))}</b> · <code>{h(p.get('host'))}:{p.get('port')}</code>"
+            link = f"<pre>{h(p.get('link',''))}</pre>"
+            if sum(len(item) for item in body) + len(line) + len(link) < 3150:
+                body.extend((line, link))
         if len(profiles) > len(preview):
             body.append(f"\n<i>…{len(profiles) - len(preview)} more — open the web dashboard</i>")
 
@@ -931,8 +933,12 @@ async def user_account_detail(update: Update, context: ContextTypes.DEFAULT_TYPE
                               allow_chooser=bool(detail.get("allowConfigChooser")),
                               webview_url=detail.get("webviewUrl") or "",
                               private_chat=bool(update.effective_chat and update.effective_chat.type == "private"))
-    text = "\n".join(body)
-    await screen(update, text[:3900], controls)
+    text = ""
+    for line in body:
+        if len(text) + len(line) >= 3800:
+            break
+        text += f"\n{line}" if text else line
+    await screen(update, text, controls)
 
 
 # ─── VPN account: action handlers ────────────────────────────────────────────
@@ -3335,6 +3341,8 @@ async def admin_purchase_detail(update: Update, page: int, order_id: str, node_p
     body = hero("🛍 Purchased account", h(purchase["planName"][:100]))
     body += (f"\n\n👤 <b>{h(str(purchase.get('buyer') or 'Buyer')[:100])}</b> · <code>{h(purchase['telegramId'])}</code>"
              f"\n🧾 <code>{h(order_id)}</code>\n🌐 {len(nodes)} nodes · {len(protocols)} protocols")
+    if purchase.get("appealedAt"):
+        body += "\n📩 <b>Customer appeal pending</b>"
     lines = []
     for account in purchase["accounts"]:
         protocol = PROTO_LABEL.get(account["protocol"], account["protocol"].upper())
@@ -3347,24 +3355,34 @@ async def admin_purchase_detail(update: Update, page: int, order_id: str, node_p
     body += "\n\n" + "\n".join(lines[node_page * size:(node_page + 1) * size])
     if notice:
         body += f"\n\n{h(notice)}"
-    controls = []
-    if any(a["status"] == "active" for a in purchase["accounts"]):
-        controls.append(InlineKeyboardButton("⏸ Hold access", callback_data=f"a:pc:{page}:{order_id}:hold"))
-    if any(a.get("canResume") for a in purchase["accounts"]):
-        controls.append(InlineKeyboardButton("▶️ Resume", callback_data=f"a:pc:{page}:{order_id}:resume"))
-    controls.append(InlineKeyboardButton("✖ Cancel purchase", callback_data=f"a:pc:{page}:{order_id}:cancel"))
+    states = {account.get("purchaseState") for account in purchase["accounts"]}
+    active = any(account["status"] == "active" for account in purchase["accounts"])
+    actions = [
+        ("⏸ Hold", "hold", active), ("🚫 Suspend", "suspend", active),
+        ("▶️ Unhold", "resume", "hold" in states), ("✅ Unsuspend", "unsuspend", "suspend" in states),
+        ("🗑 Delete / cancel", "cancel", any(state != "cancel" for state in states)),
+        ("♻️ Restore", "restore", "cancel" in states),
+    ]
+    buttons = [InlineKeyboardButton(label, callback_data=f"a:pc:{page}:{order_id}:{action}")
+               for label, action, available in actions if available]
+    controls = [buttons[i:i+2] for i in range(0, len(buttons), 2)]
     pager = []
     if node_page:
         pager.append(InlineKeyboardButton("‹ Nodes", callback_data=f"a:po:{page}:{order_id}:{node_page-1}"))
     if node_page + 1 < pages:
         pager.append(InlineKeyboardButton("More nodes ›", callback_data=f"a:po:{page}:{order_id}:{node_page+1}"))
-    await screen(update, body, kb(pager, controls, nav_row(home_cb="a:home", back_cb=back)))
+    await screen(update, body, kb(pager, *controls, nav_row(home_cb="a:home", back_cb=back)))
 
 
 async def admin_purchase_action(update: Update, page: int, order_id: str, action: str, confirm: bool):
-    labels = {"hold": ("⏸ Hold access", "Pause active accounts on all assigned nodes."),
-              "resume": ("▶️ Resume access", "Restore accounts held from this screen."),
-              "cancel": ("✖ Cancel purchase", "Permanently remove all associated accounts. Payment history stays in the panel.")}
+    labels = {
+        "hold": ("⏸ Hold access", "Pause active accounts on all assigned nodes."),
+        "resume": ("▶️ Lift hold", "Resume accounts placed on hold from this screen."),
+        "suspend": ("🚫 Suspend access", "Disable the current VPN access for this purchase."),
+        "unsuspend": ("✅ Lift suspension", "Resume accounts suspended from this screen."),
+        "cancel": ("🗑 Delete / cancel", "Withdraw all access and keep the purchase available to restore."),
+        "restore": ("♻️ Restore purchase", "Return each account to its previous state. Expired accounts still need renewal."),
+    }
     title, detail = labels[action]
     back = f"a:po:{page}:{order_id}:0"
     if not confirm:
@@ -3378,8 +3396,6 @@ async def admin_purchase_action(update: Update, page: int, order_id: str, action
     except Exception as exc:
         return await screen(update, hero(title, h(_clean_err(exc))), kb(nav_row(home_cb="a:home", back_cb=back)))
     changed = int(result.get("changed") or 0)
-    if action == "cancel":
-        return await admin_purchased_accounts(update, page, f"✅ Purchase cancelled. {changed} account(s) removed.")
     await admin_purchase_detail(update, page, order_id, notice=f"✅ {changed} account(s) updated.")
 
 
@@ -3465,6 +3481,13 @@ async def admin_extend(update: Update, context: ContextTypes.DEFAULT_TYPE, aid: 
 
 async def admin_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE, verb: str, aid: str):
     """Show confirmation for destructive actions."""
+    if verb == "del":
+        account = await _fetch_account(aid)
+        if not account:
+            return await screen(update, "⚠️ Account could not be loaded. Refresh and try again.", kb(nav_row(home_cb="a:home")))
+        order_id = str(account.get("paymentOrderId") or "")
+        if re.fullmatch(r"pay-[A-Za-z0-9_-]{1,32}", order_id):
+            return await admin_purchase_action(update, 0, order_id, "cancel", False)
     labels = {"del": ("Cancel subscription", "The customer will lose access and receive a Telegram message."),
               "rst": ("♻️ Reset traffic", "This zeroes the user's counted traffic."),
               "lock": ("⏸ Hold subscription", "Access pauses until you resume the subscription.")}
@@ -3477,6 +3500,12 @@ async def admin_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE, verb
 async def admin_go(update: Update, context: ContextTypes.DEFAULT_TYPE, verb: str, aid: str):
     try:
         if verb == "del":
+            account = await _fetch_account(aid)
+            if not account:
+                return await screen(update, "⚠️ Account could not be loaded. Refresh and try again.", kb(nav_row(home_cb="a:home")))
+            order_id = str(account.get("paymentOrderId") or "")
+            if re.fullmatch(r"pay-[A-Za-z0-9_-]{1,32}", order_id):
+                return await admin_purchase_action(update, 0, order_id, "cancel", False)
             await agent("DELETE", f"/bot/admin/accounts/{aid}")
             return await screen(update, "Subscription cancelled.",
                                 kb(nav_row(home_cb="a:home", back_cb="a:accs:0")))
@@ -4511,6 +4540,17 @@ async def _route_user(update: Update, context: ContextTypes.DEFAULT_TYPE, rest: 
         return await user_section(update, context, rest)
 
     if rest == "dash":       return await user_dashboard(update, context)
+    appeal = re.fullmatch(r"pa:(pay-[A-Za-z0-9_-]{1,32})", rest)
+    if appeal:
+        if not update.effective_chat or update.effective_chat.type != "private":
+            return await screen(update, "🔒 Submit your appeal in a private chat with the bot.")
+        try:
+            result = as_dict(await agent("POST", f"/bot/purchased-accounts/{appeal[1]}/appeal",
+                                         json={"telegramId": str(update.effective_user.id)}))
+        except Exception as exc:
+            return await screen(update, hero("📩 Subscription appeal", h(_clean_err(exc))), kb(nav_row(home_cb="u:home")))
+        message = "Your appeal is already with the admins." if result.get("alreadySubmitted") else "Your appeal has been sent to the admins for review."
+        return await screen(update, hero("📩 Subscription appeal", message), kb(nav_row(home_cb="u:home")))
     if rest.startswith("usage:"):
         return await user_usage(update, context, rest.split(":", 1)[1])
     if rest == "me":         return await user_accounts(update, context, 0)
@@ -4671,7 +4711,7 @@ async def _route_admin(update: Update, context: ContextTypes.DEFAULT_TYPE, rest:
     match = re.fullmatch(r"po:(\d{1,5}):(pay-[A-Za-z0-9_-]{1,32}):(\d{1,3})", rest)
     if match:
         return await admin_purchase_detail(update, int(match[1]), match[2], int(match[3]))
-    match = re.fullmatch(r"(pc|pa):(\d{1,5}):(pay-[A-Za-z0-9_-]{1,32}):(hold|resume|cancel)", rest)
+    match = re.fullmatch(r"(pc|pa):(\d{1,5}):(pay-[A-Za-z0-9_-]{1,32}):(hold|resume|suspend|unsuspend|cancel|restore)", rest)
     if match:
         return await admin_purchase_action(update, int(match[2]), match[3], match[4], match[1] == "pa")
     if rest.startswith("accs:"):

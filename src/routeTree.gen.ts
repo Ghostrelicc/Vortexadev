@@ -34,6 +34,7 @@ import { Route as AuthedPaymentsRouteImport } from './routes/_authed.payments'
 import { Route as AuthedPlansRouteImport } from './routes/_authed.plans'
 import { Route as AuthedProtocolsRouteImport } from './routes/_authed.protocols'
 import { Route as AuthedProvidersRouteImport } from './routes/_authed.providers'
+import { Route as AuthedPurchasedAccountsRouteImport } from './routes/_authed.purchased-accounts'
 import { Route as AuthedRedeemCodesRouteImport } from './routes/_authed.redeem-codes'
 import { Route as AuthedReferralsRouteImport } from './routes/_authed.referrals'
 import { Route as AuthedRoutingRouteImport } from './routes/_authed.routing'
@@ -219,6 +220,11 @@ const AuthedProtocolsRoute = AuthedProtocolsRouteImport.update({
 const AuthedProvidersRoute = AuthedProvidersRouteImport.update({
   id: '/providers',
   path: '/providers',
+  getParentRoute: () => AuthedRoute,
+} as any)
+const AuthedPurchasedAccountsRoute = AuthedPurchasedAccountsRouteImport.update({
+  id: '/purchased-accounts',
+  path: '/purchased-accounts',
   getParentRoute: () => AuthedRoute,
 } as any)
 const AuthedRedeemCodesRoute = AuthedRedeemCodesRouteImport.update({
@@ -560,6 +566,7 @@ export interface FileRoutesByFullPath {
   '/plans': typeof AuthedPlansRoute
   '/protocols': typeof AuthedProtocolsRoute
   '/providers': typeof AuthedProvidersRoute
+  '/purchased-accounts': typeof AuthedPurchasedAccountsRoute
   '/redeem-codes': typeof AuthedRedeemCodesRoute
   '/referrals': typeof AuthedReferralsRoute
   '/routing': typeof AuthedRoutingRoute
@@ -647,6 +654,7 @@ export interface FileRoutesByTo {
   '/plans': typeof AuthedPlansRoute
   '/protocols': typeof AuthedProtocolsRoute
   '/providers': typeof AuthedProvidersRoute
+  '/purchased-accounts': typeof AuthedPurchasedAccountsRoute
   '/redeem-codes': typeof AuthedRedeemCodesRoute
   '/referrals': typeof AuthedReferralsRoute
   '/routing': typeof AuthedRoutingRoute
@@ -737,6 +745,7 @@ export interface FileRoutesById {
   '/_authed/plans': typeof AuthedPlansRoute
   '/_authed/protocols': typeof AuthedProtocolsRoute
   '/_authed/providers': typeof AuthedProvidersRoute
+  '/_authed/purchased-accounts': typeof AuthedPurchasedAccountsRoute
   '/_authed/redeem-codes': typeof AuthedRedeemCodesRoute
   '/_authed/referrals': typeof AuthedReferralsRoute
   '/_authed/routing': typeof AuthedRoutingRoute
@@ -828,6 +837,7 @@ export interface FileRouteTypes {
     | '/plans'
     | '/protocols'
     | '/providers'
+    | '/purchased-accounts'
     | '/redeem-codes'
     | '/referrals'
     | '/routing'
@@ -915,6 +925,7 @@ export interface FileRouteTypes {
     | '/plans'
     | '/protocols'
     | '/providers'
+    | '/purchased-accounts'
     | '/redeem-codes'
     | '/referrals'
     | '/routing'
@@ -1004,6 +1015,7 @@ export interface FileRouteTypes {
     | '/_authed/plans'
     | '/_authed/protocols'
     | '/_authed/providers'
+    | '/_authed/purchased-accounts'
     | '/_authed/redeem-codes'
     | '/_authed/referrals'
     | '/_authed/routing'
@@ -1296,6 +1308,13 @@ declare module '@tanstack/react-router' {
       path: '/providers'
       fullPath: '/providers'
       preLoaderRoute: typeof AuthedProvidersRouteImport
+      parentRoute: typeof AuthedRoute
+    }
+    '/_authed/purchased-accounts': {
+      id: '/_authed/purchased-accounts'
+      path: '/purchased-accounts'
+      fullPath: '/purchased-accounts'
+      preLoaderRoute: typeof AuthedPurchasedAccountsRouteImport
       parentRoute: typeof AuthedRoute
     }
     '/_authed/redeem-codes': {
@@ -1758,6 +1777,7 @@ interface AuthedRouteChildren {
   AuthedPlansRoute: typeof AuthedPlansRoute
   AuthedProtocolsRoute: typeof AuthedProtocolsRoute
   AuthedProvidersRoute: typeof AuthedProvidersRoute
+  AuthedPurchasedAccountsRoute: typeof AuthedPurchasedAccountsRoute
   AuthedRedeemCodesRoute: typeof AuthedRedeemCodesRoute
   AuthedReferralsRoute: typeof AuthedReferralsRoute
   AuthedRoutingRoute: typeof AuthedRoutingRoute
@@ -1796,6 +1816,7 @@ const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedPlansRoute: AuthedPlansRoute,
   AuthedProtocolsRoute: AuthedProtocolsRoute,
   AuthedProvidersRoute: AuthedProvidersRoute,
+  AuthedPurchasedAccountsRoute: AuthedPurchasedAccountsRoute,
   AuthedRedeemCodesRoute: AuthedRedeemCodesRoute,
   AuthedReferralsRoute: AuthedReferralsRoute,
   AuthedRoutingRoute: AuthedRoutingRoute,
