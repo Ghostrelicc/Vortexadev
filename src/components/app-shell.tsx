@@ -42,6 +42,7 @@ import {
 } from "@/lib/panel-mirror";
 import { hasWarmPanelState } from "@/lib/panel-storage";
 import { toast } from "sonner";
+import { useRealtime } from "@/hooks/use-realtime";
 
 type NavItem = { to: string; label: string; icon: typeof Users };
 type NavGroup = { label: string; icon: typeof Users; items: NavItem[] };
@@ -225,8 +226,31 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { data: me } = useQuery({ queryKey: ["me"], queryFn: () => api.auth.me(), staleTime: Infinity });
   const { data: alerts } = useQuery({ queryKey: ["alerts"], queryFn: () => api.alerts.list(), refetchInterval: 60000 });
   const unread = (alerts ?? []).filter((a) => !a.acknowledged).length;
-  const { data: pendingPayments } = useQuery({ queryKey: ["payments", "pending"], queryFn: () => api.payments.list("pending"), refetchInterval: 60000 });
+  const supportFeed = useRealtime(["support.changed"], () => {
+    void qc.invalidateQueries({ queryKey: ["support"] });
+  });
+  const { data: supportInbox } = useQuery({
+    queryKey: ["support", "threads"], queryFn: () => api.support.threads(),
+    refetchInterval: supportFeed.connected ? 30_000 : 5000,
+  });
+  const unreadSupport = supportInbox?.threads.filter((thread) => thread.unread > 0).length ?? 0;
+  useEffect(() => {
+    if (supportFeed.connected) void qc.invalidateQueries({ queryKey: ["support"] });
+  }, [qc, supportFeed.connected]);
+  const { data: pendingPayments } = useQuery({ queryKey: ["payments", "pending"], queryFn: () => api.payments.list("pending"), refetchInterval: 10_000 });
   const pendingCount = (pendingPayments ?? []).length;
+  const previousPending = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!pendingPayments) return;
+    const ids = new Set(pendingPayments.map((payment) => payment.id));
+    if (previousPending.current) {
+      const incoming = pendingPayments.filter((payment) => !previousPending.current?.has(payment.id));
+      if (incoming.length) toast.info(incoming.length === 1 ? "New payment proof to review" : `${incoming.length} new payments to review`, {
+        action: { label: "Review", onClick: () => void navigate({ to: "/payments" }) },
+      });
+    }
+    previousPending.current = ids;
+  }, [navigate, pendingPayments]);
 
   const logout = useMutation({
     onError: (e: Error) => toast.error(e?.message || "Action failed"),
@@ -379,6 +403,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                       <span className={cn("flex-1 truncate", collapsed && "lg:hidden")}>{item.label}</span>
                       {item.to === "/alerts" && unread > 0 && (
                         <Badge className={cn(collapsed && "lg:hidden")} variant="destructive" size="xs">{unread > 99 ? "99+" : unread}</Badge>
+                      )}
+                      {item.to === "/support" && unreadSupport > 0 && (
+                        <Badge variant="secondary" aria-label={`${unreadSupport} unread conversations`}>{unreadSupport}</Badge>
                       )}
                       {item.to === "/payments" && pendingCount > 0 && (
                         <Badge className={cn(collapsed && "lg:hidden")} variant="warning" size="xs">{pendingCount > 99 ? "99+" : pendingCount}</Badge>

@@ -13,6 +13,8 @@
 // the whole point of §5.3 — stop shipping the fleet document every 8 seconds.
 
 import { redisPublish, redisSubscribe, redisReady } from "@/lib/redis.server";
+import { upstreamRaw } from "@/lib/panel-upstream.server";
+import { internalAuthToken } from "@/lib/panel-security";
 
 export const REALTIME_CHANNEL = "panel:events";
 
@@ -21,6 +23,7 @@ export type RealtimeKind =
   | "node.usage"
   | "user.usage"
   | "fleet.alert"
+  | "support.changed"
   // Tier A config write (hosts, aliases, regions, pricing, …). Payload is
   // `{ domain }` only — the client re-fetches that one config key.
   | "config.changed"
@@ -39,6 +42,9 @@ const g = globalThis as unknown as {
   __panelRtListeners?: Set<Listener>;
   __panelRtSubscribed?: boolean;
   __panelRtStats?: { published: number; delivered: number; listeners: number };
+  __panelSupportWatch?: ReturnType<typeof setInterval>;
+  __panelSupportRevision?: number;
+  __panelSupportReading?: boolean;
 };
 
 const listeners = (g.__panelRtListeners ??= new Set<Listener>());
@@ -93,9 +99,36 @@ export function subscribeRealtime(fn: Listener): () => void {
   ensureSubscribed();
   listeners.add(fn);
   stats.listeners = listeners.size;
+  if (!g.__panelSupportWatch) {
+    const read = async () => {
+      if (g.__panelSupportReading || !listeners.size) return;
+      g.__panelSupportReading = true;
+      try {
+        const token = internalAuthToken();
+        if (!token) return;
+        const response = await upstreamRaw("/admin/support/revision", { headers: { "x-internal-token": token }, timeoutMs: 2000 });
+        if (response.status !== 200 || !response.body) return;
+        const revision = Number(JSON.parse(response.body).revision);
+        if (!Number.isSafeInteger(revision) || revision === g.__panelSupportRevision) return;
+        g.__panelSupportRevision = revision;
+        deliverLocal({ kind: "support.changed", at: Date.now(), data: {} });
+      } catch {
+        return;
+      } finally {
+        g.__panelSupportReading = false;
+      }
+    };
+    void read();
+    g.__panelSupportWatch = setInterval(() => void read(), 2000);
+    g.__panelSupportWatch.unref?.();
+  }
   return () => {
     listeners.delete(fn);
     stats.listeners = listeners.size;
+    if (!listeners.size && g.__panelSupportWatch) {
+      clearInterval(g.__panelSupportWatch);
+      g.__panelSupportWatch = undefined;
+    }
   };
 }
 

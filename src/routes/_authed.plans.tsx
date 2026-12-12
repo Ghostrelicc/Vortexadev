@@ -17,6 +17,7 @@ import { DialogSteps } from "@/components/dialog-steps";
 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api, formatMoney, type Plan, type PlanMode, type Cdn } from "@/lib/api";
+import { useNodes } from "@/lib/nodes-store";
 import { toast } from "sonner";
 import { PlansSkeleton } from "@/components/skeletons";
 import { PageBody, PageHeader, SectionRule } from "@/components/patterns/page";
@@ -434,6 +435,9 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
               </div>
             );
           })()}
+          <div className="col-span-2">
+            <PlanNodePicker value={f.nodeIds ?? []} onChange={(nodeIds) => setF({ ...f, nodeIds })} />
+          </div>
           {((f.protocol ?? "").split(",").map(s => s.trim()).filter(Boolean).includes("xray")) && (
             <div className="col-span-2 flex items-center justify-between rounded-md border p-3">
               <div>
@@ -454,6 +458,27 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function PlanNodePicker({ value, onChange }: { value: string[]; onChange: (ids: string[]) => void }) {
+  const nodes = useNodes();
+  return (
+    <fieldset className="space-y-2 rounded-md border p-3">
+      <legend className="px-1 text-sm font-medium">Delivery nodes</legend>
+      <p className="text-xs text-muted-foreground">New accounts on this plan use the selected nodes. With none selected, assign nodes on each account.</p>
+      {nodes.length === 0 && <p className="text-sm text-muted-foreground">No nodes are registered.</p>}
+      <div className="grid max-h-44 gap-1 overflow-auto sm:grid-cols-2">
+        {nodes.map((node) => {
+          const id = node.uuid || node.id;
+          const selected = value.includes(id) || value.includes(node.id);
+          return <label key={id} className="flex min-w-0 items-center gap-2 rounded-md border px-2 py-1.5 text-sm">
+            <input type="checkbox" checked={selected} onChange={() => onChange(selected ? value.filter((ref) => ref !== id && ref !== node.id) : [...value, id])} />
+            <span className="truncate">{node.tag || node.id}</span>
+          </label>;
+        })}
+      </div>
+    </fieldset>
   );
 }
 

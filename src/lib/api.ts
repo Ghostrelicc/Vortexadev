@@ -432,7 +432,7 @@ export interface Account {
   dailyQuotaGb?: number; lastResetAt?: string; localUsedBytes?: number;
   trial?: boolean; subscriptionToken?: string; warning?: string | boolean;
   cfTlsPort?: number | boolean; cfNtlsPort?: number | boolean;
-  dailyQuotaEnabled?: boolean; showRaw?: boolean; cdnIds?: string[]; cdnOnly?: boolean;
+  dailyQuotaEnabled?: boolean; showRaw?: boolean; cdnIds?: string[]; cdnOnly?: boolean; planNodeIds?: string[]; paymentOrderId?: string;
   resetEnabled?: boolean; resetIntervalDays?: number;
   /** VLESS flow (e.g. xtls-rprx-vision). Empty string = none. */
   flow?: string;
@@ -461,7 +461,7 @@ export interface Plan {
   ipLimit: number; active: boolean; protocol?: Protocol | "";
   allowedCombos?: string[]; allowedTransports?: string[]; 
   allowedXhttpModes?: string[]; maxProtocols?: number;
-  showRaw?: boolean; cdnIds?: string[]; allowConfigChooser?: boolean;
+  showRaw?: boolean; cdnIds?: string[]; nodeIds?: string[]; allowConfigChooser?: boolean;
 }
 
 
@@ -503,6 +503,7 @@ export interface Payment {
   telegramName?: string; planName?: string; planId?: string; method?: string; note?: string;
   proofUrl?: string; username?: string; accountId?: string; currency?: string;
   paidWith?: string;
+  funding?: { giftedTopupCents: number; paidTopupCents: number; cashCents: number };
 }
 
 
@@ -527,12 +528,18 @@ export interface WalletTx {
 
 
 
+export interface InvoiceFunding {
+  cashCents: number; paidTopupCents: number; giftedTopupCents: number;
+  pointsCents: number; pointsUsed: number; prepaidCents: number; unclassifiedCents: number;
+}
+
 export interface Invoice {
   id: string; number: string; telegramId?: string; planName: string;
   amountCents: number; method: string; issuedAt: string; pdfUrl: string;
   planId?: string; 
 
   paidAt?: string; username?: string;
+  accountUsername?: string; deliveryNodeIds?: string[]; funding?: InvoiceFunding;
 }
 
 export interface BotSettings {
@@ -710,7 +717,7 @@ export interface SupportThread {
   id: string; telegramId: string; telegramName: string; lastMessageAt: string; 
   unreadCount: number; status: "open" | "closed"; messages: SupportMessage[];
   name: string; total: number; lastAt: string; lastSender: string; lastText: string;
-  unread: number; accountId?: string;
+  unread: number; accountId?: string; lastId?: number;
 }
 
 
@@ -911,7 +918,15 @@ export const api = {
     // Backend route is /accounts/{id}/reset-traffic — the old /traffic/reset
     // path 404'd, so "Reset traffic" silently did nothing.
     async resetTraffic(id: string) { const res = await req<any>(`/accounts/${id}/reset-traffic`, { method: "POST" }); invalidateFeed(); void getFeed(); return res; },
-    async cancelPrepaid(id: string) { const res = await req<any>(`/accounts/${id}/prepaid/cancel`, { method: "POST" }); invalidateFeed(); void getFeed(); return res; },
+    async cancelPrepaid(id: string, options: { refund: boolean; reason: string }) {
+      const res = await req<{ ok: boolean; refunded: boolean; nodeIds?: string[] }>(`/accounts/${encodeURIComponent(id)}/cancel-prepaid`, {
+        method: "POST", body: JSON.stringify(options),
+      });
+      void import("./nodes-store").then(({ syncAccountToNodes }) => {
+        syncAccountToNodes(id, { instant: true, nodeIds: res.nodeIds });
+      });
+      invalidateFeed(); void getFeed(); return res;
+    },
     async rateHistory(id: string, limit = 1440) { return req<any[]>(`/accounts/${id}/rate-history?limit=${limit}`); },
     async detail(id: string) { return req<UserDetail>(`/accounts/${id}/detail`); },
     async sendTelegram(id: string, msg?: string) { return req<any>(`/accounts/${id}/telegram/send`, { method: "POST", body: msg ? JSON.stringify({ message: msg }) : undefined }); },
@@ -1041,7 +1056,10 @@ export const api = {
       if (caption) fd.append("caption", caption);
       return req<any>("/admin/support/reply/media", { method: "POST", body: fd });
     },
-    async markRead(threadId: string) { return req<any>(`/admin/support/thread/${encodeURIComponent(threadId)}/read`, { method: "POST" }); },
+    async markRead(threadId: string, through?: number) {
+      const suffix = through === undefined ? "" : `?through=${encodeURIComponent(through)}`;
+      return req<{ ok: boolean }>(`/admin/support/thread/${encodeURIComponent(threadId)}/read${suffix}`, { method: "POST" });
+    },
     fileUrl(fileId: string, bot: string = "main") { return `/api/admin/support/file/${fileId}?bot=${bot}`; },
     async getMute(threadId: string) { return req<{ ok: boolean; mute: any }>(`/support/mute/${encodeURIComponent(threadId)}`); },
     async setMute(threadId: string, minutes: number, reason = "") {

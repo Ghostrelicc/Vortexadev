@@ -313,6 +313,9 @@ export function getScope(accountOrId: string | ScopeAccountRef): AccountNodeScop
   // Decisions use every identity the account is known by — the UUID, its
   // credential UUID and the protocol-row id are aliases of the same account.
   const hit = findScopeEntry(all, accountOrId);
+  const defaults = typeof accountOrId === "object" ? accountOrId.planNodeIds : undefined;
+  if (hit?.scope.nodes?.length) return hit.scope;
+  if (defaults?.length) return { accountId: scopeAccountKeys(accountOrId)[0] ?? "", nodes: defaults, restricted: true, protoByNode: {} };
   if (hit) return hit.scope;
   const canon = scopeAccountKeys(accountOrId)[0] ?? "";
   // A brand-new account is deliberately unassigned. It cannot be pushed until

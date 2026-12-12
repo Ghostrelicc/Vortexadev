@@ -160,6 +160,15 @@ describe("buildNodeUserSet", () => {
     expect(names((await sync.buildNodeUserSet(openB)).xray)).toEqual(["assigned"]);
   });
 
+  it("delivers a plan account to its selected node and respects a later account assignment", async () => {
+    accounts = [{ ...xrayAcct("customer"), planNodeIds: ["uuid-B"] }];
+    expect(names((await sync.buildNodeUserSet(nodeB)).xray)).toEqual(["customer"]);
+    expect(names((await sync.buildNodeUserSet(nodeA)).xray)).toEqual([]);
+    kv.set(SCOPES_KEY, { customer: { restricted: true, nodes: ["sg-sin-02"] } });
+    expect(names((await sync.buildNodeUserSet(nodeA)).xray)).toEqual(["customer"]);
+    expect(names((await sync.buildNodeUserSet(nodeB)).xray)).toEqual([]);
+  });
+
   it("delivers ssh and zivpn accounts to an explicitly assigned node", async () => {
     accounts = [sshAcct("s1"), zivpnAcct("z1"), xrayAcct("x1")];
     kv.set(SCOPES_KEY, {

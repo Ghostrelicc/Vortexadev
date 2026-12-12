@@ -11,7 +11,7 @@ import {
 
 export const Route = createFileRoute("/sub/$token")({
   validateSearch: (search: Record<string, unknown>) => ({
-    view: search.view === "webview" ? ("webview" as const) : undefined,
+    view: search.view === "webview" ? ("webview" as const) : search.view === "telegram" ? ("telegram" as const) : undefined,
   }),
   head: () => ({
     meta: [
@@ -270,6 +270,10 @@ function TrafficChart({ stats }: { stats: Stats }) {
   };
   const previous = stats.periods?.[selectedRange.previous]?.bytes;
   const detail = displayRows[focus ?? -1];
+  const down = Math.max(0, Number(totals.downBytes) || 0);
+  const up = Math.max(0, Number(totals.upBytes) || 0);
+  const transferred = down + up;
+  const downShare = transferred ? down / transferred * 100 : 0;
   return <section id="usage" className="signal-card signal-usage" aria-labelledby="usage-title">
     <div className="signal-row signal-panel-heading"><div className="signal-section-icon"><Activity /></div>
       <div><h2 id="usage-title">Usage</h2><p>Traffic history in UTC</p></div></div>
@@ -287,6 +291,15 @@ function TrafficChart({ stats }: { stats: Stats }) {
       <strong>{formatSize(speed ? (stats.downBps || 0) + (stats.upBps || 0) : totals.bytes, speed)}</strong>
       <span>{speed ? "Current throughput" : previous !== undefined ? formatSize(previous) + " in the previous period" : "Total transferred"}</span>
     </div>
+    {!speed && transferred > 0 && <figure className="signal-traffic-split" aria-label={`${selectedRange.label} download and upload breakdown`}>
+      <div aria-hidden="true" className="signal-traffic-ring" style={{
+        background: `conic-gradient(var(--signal-down) 0 ${downShare}%, var(--signal-up) ${downShare}% 100%)`,
+      }}><span>{Math.round(downShare)}%<small>download</small></span></div>
+      <figcaption>
+        <span><i aria-hidden="true" /><strong>Download</strong> {formatSize(down)}</span>
+        <span><i aria-hidden="true" /><strong>Upload</strong> {formatSize(up)}</span>
+      </figcaption>
+    </figure>}
     {displayRows.some((row) => row.up + row.down > 0) ? <>
       <div className="signal-chart" role="group" aria-label={speed ? "Average throughput per interval" : "Traffic per interval"}>
         {displayRows.map((row, index) => <button type="button" className="signal-bar" key={index}

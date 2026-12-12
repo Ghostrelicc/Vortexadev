@@ -35,7 +35,7 @@ from typing import Any, BinaryIO, Iterable, Optional
 from urllib.parse import quote, unquote
 
 import psutil
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
+from fastapi import Body, Depends, FastAPI, BackgroundTasks, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -207,6 +207,7 @@ CREATE TABLE IF NOT EXISTS payments (
     custom_protocol TEXT,
     paid_with_points INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS idx_payments_status_date ON payments(status, created_at DESC);
 CREATE TABLE IF NOT EXISTS bot_users (
     telegram_id TEXT PRIMARY KEY,
     telegram_name TEXT,
@@ -368,6 +369,14 @@ CREATE TABLE IF NOT EXISTS support_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_support_acc ON support_messages(account_id, id);
 CREATE INDEX IF NOT EXISTS idx_support_tg  ON support_messages(telegram_id, id);
+CREATE TABLE IF NOT EXISTS support_revision (id INTEGER PRIMARY KEY CHECK(id = 1), version INTEGER NOT NULL);
+INSERT OR IGNORE INTO support_revision(id, version) VALUES (1, 0);
+CREATE TRIGGER IF NOT EXISTS support_revision_insert AFTER INSERT ON support_messages
+BEGIN UPDATE support_revision SET version = version + 1 WHERE id = 1; END;
+CREATE TRIGGER IF NOT EXISTS support_revision_update AFTER UPDATE ON support_messages
+BEGIN UPDATE support_revision SET version = version + 1 WHERE id = 1; END;
+CREATE TRIGGER IF NOT EXISTS support_revision_delete AFTER DELETE ON support_messages
+BEGIN UPDATE support_revision SET version = version + 1 WHERE id = 1; END;
 CREATE TABLE IF NOT EXISTS wallet_txns (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     ts            TEXT NOT NULL,
@@ -470,6 +479,8 @@ ACCOUNT_COLUMNS = {
     "cdn_only":             "INTEGER NOT NULL DEFAULT 0",
     "sub_token":            "TEXT NOT NULL DEFAULT ''",
     "show_raw":             "INTEGER NOT NULL DEFAULT 0",
+    "plan_node_ids":        "TEXT NOT NULL DEFAULT ''",
+    "payment_order_id":     "TEXT NOT NULL DEFAULT ''",
     "cf_tls_port":          "INTEGER NOT NULL DEFAULT 0",
     "cf_ntls_port":         "INTEGER NOT NULL DEFAULT 0",
     # VLESS flow control chosen by the admin: "" (none), xtls-rprx-vision or
@@ -502,6 +513,7 @@ PLAN_COLUMNS = {
     "allowed_combos": "TEXT NOT NULL DEFAULT ''",
     "cdn_ids": "TEXT NOT NULL DEFAULT ''",
     "show_raw": "INTEGER NOT NULL DEFAULT 0",
+    "node_ids": "TEXT NOT NULL DEFAULT ''",
     "allow_config_chooser": "INTEGER NOT NULL DEFAULT 0",
 }
 
@@ -513,6 +525,7 @@ PAYMENT_COLUMNS = {
     "paid_with_points": "INTEGER NOT NULL DEFAULT 0",
     "cf_tls_port":  "INTEGER NOT NULL DEFAULT 0",
     "cf_ntls_port": "INTEGER NOT NULL DEFAULT 0",
+    "delivery_node_ids": "TEXT NOT NULL DEFAULT ''",
 }
 
 
@@ -1343,7 +1356,6 @@ class AccountIn(BaseModel):
     cdnIds: Optional[list[str]] = None
     cdnOnly: Optional[bool] = None
     showRaw: Optional[bool] = None
-    wgSettings: Optional[dict] = None
     cfTlsPort: Optional[int] = None      # preferred CF TLS port (unset → 443)
     cfNtlsPort: Optional[int] = None     # preferred CF plain port (unset → 80)
     flow: Optional[str] = None           # VLESS flow: "" | xtls-rprx-vision | …
@@ -1398,6 +1410,7 @@ class AccountPatch(BaseModel):
 
 
 class PlanIn(BaseModel):
+    nodeIds: Optional[list[str]] = None
     name: str
     mode: str
     priceCents: int = 0                # legacy: base-currency price
@@ -1703,6 +1716,8 @@ def row_to_account(r: sqlite3.Row) -> dict:
         "trial": bool(_col(r, "trial", 0)) or (_col(r, "status", "") == "trial"),
 
         "telegramId": _col(r, "telegram_id"), "planId": _col(r, "plan_id"),
+        "planNodeIds": (_col(r, "plan_node_ids", "") or "").split(",") if _col(r, "plan_node_ids", "") else [],
+        "paymentOrderId": _col(r, "payment_order_id") or "",
         "note": _col(r, "note"),
         "blockTorrent": bool(_col(r, "block_torrent", 1)),
         "unlockAll": bool(_col(r, "unlock_all", 0)),
@@ -2875,7 +2890,7 @@ def _clean_fleet_configs(rows: list) -> list[dict[str, Any]]:
             "allowInsecure": bool(r.get("allowInsecure")),
             "alpn": str(r.get("alpn") or "") if re.fullmatch(r"[a-z0-9/.,-]{0,32}", str(r.get("alpn") or "")) else "",
             "fingerprint": str(r.get("fingerprint") or "chrome") if re.fullmatch(r"[a-z0-9]{1,16}", str(r.get("fingerprint") or "chrome")) else "chrome",
-            "flow": str(r.get("flow") or "") if r.get("flow") in ("xtls-rprx-vision", "") else "",
+            "flow": str(r.get("flow") or "") if r.get("flow") in ("xtls-rprx-vision", "xtls-rprx-vision-udp443") else "",
             "realityServerNames": [str(x).lower() for x in (r.get("realityServerNames") or [])[:16] if _CFG_HOST_RE.fullmatch(str(x).lower())],
             "realityShortIds": [str(x).lower() for x in (r.get("realityShortIds") or [])[:16] if re.fullmatch(r"(?:[0-9a-f]{2}){4,8}", str(x).lower())],
             **hosts,
@@ -3065,17 +3080,18 @@ def _fleet_nodes_all() -> list[dict[str, Any]]:
 
 def _fleet_scope_for_account(a: dict) -> Optional[set[str]]:
     """The node ids this account is assigned to, or None when unrestricted."""
+    defaults = set(a.get("planNodeIds") or [])
     try:
         scopes = json.loads(kv_get(FLEET_SCOPES_KEY, "") or "{}")
     except Exception:
-        return None
+        return defaults or None
     if not isinstance(scopes, dict):
-        return None
+        return defaults or None
     for key in (a.get("id"), a.get("accountUuid"), a.get("username")):
         entry = scopes.get(key) if key else None
-        if isinstance(entry, list):
+        if isinstance(entry, list) and (entry or not defaults):
             return {str(x) for x in entry}
-    return None
+    return defaults or None
 
 
 def _fleet_local_allowed(a: dict) -> bool:
@@ -3095,6 +3111,8 @@ def _fleet_local_allowed(a: dict) -> bool:
         return n["id"] in allowed or bool(set(n.get("aliases") or []) & allowed)
     if any(n["master"] and matches(n) for n in nodes):
         return True
+    if a.get("planNodeIds"):
+        return LOCAL_NODE_ID in allowed
     # No master grant. Only drop the local configs when some other assigned
     # node can actually serve this account.
     return not any((not n["master"]) and matches(n) for n in nodes)
@@ -4377,6 +4395,7 @@ def row_to_plan(r: sqlite3.Row) -> dict:
             "maxProtocols": _col(r, "max_protocols", 0) or 0,
             "allowedCombos": _csv(_col(r, "allowed_combos", "") or ""),
             "cdnIds": _csv(_col(r, "cdn_ids", "") or ""),
+            "nodeIds": _csv(_col(r, "node_ids", "") or ""),
             "showRaw": bool(_col(r, "show_raw", 0)),
             "allowConfigChooser": bool(_col(r, "allow_config_chooser", 0)),
             "active": bool(_col(r, "active", 1))}
@@ -5134,7 +5153,7 @@ def _mark_bot_blocked(tg_id: str, blocked: bool, reason: str = "") -> None:
 
 def tg_notify(chat_id: str | None, text: str, reply_markup: dict | None = None) -> bool:
     """Best-effort Telegram send with an auditable success result."""
-    token = kv_get("bot.token", "")
+    token = _resolve_bot_token_value(kv_get("bot.token", ""), strict=False) or os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not token or not chat_id:
         log("service", "telegram.notify.skip", "Bot token or chat id missing", target=str(chat_id or ""), level="warn")
         return False
@@ -8110,6 +8129,9 @@ async def _proxy_frontend(request: Request, path: str | None = None):
         if is_public_sub:
             r = await _FRONTEND_CLIENT.request(request.method, target, headers=headers,
                                                content=body, timeout=12.0)
+        elif target == "/api/public/bot/api/bot/order/screenshot":
+            timeout = _frontend_httpx.Timeout(connect=5.0, read=36.0, write=10.0, pool=5.0)
+            r = await _FRONTEND_CLIENT.request(request.method, target, headers=headers, content=body, timeout=timeout)
         else:
             r = await _FRONTEND_CLIENT.request(request.method, target, headers=headers, content=body)
             # One transparent retry: a just-restarted web process often refuses the
@@ -9775,6 +9797,8 @@ def accounts_list(
             "status": r["status"] or "active",
             "trial": bool(r["status"] == "trial"),
             "telegramId": r["telegram_id"], "planId": r["plan_id"],
+            "planNodeIds": (r["plan_node_ids"] or "").split(",") if r["plan_node_ids"] else [],
+            "paymentOrderId": r["payment_order_id"] or "",
             "note": r["note"],
             "blockTorrent": bool(r["block_torrent"] if "block_torrent" in r.keys() else 1),
             "unlockAll": bool(r["unlock_all"] if "unlock_all" in r.keys() else 0),
@@ -10076,6 +10100,10 @@ def accounts_get(aid: str, _: str = Depends(require_auth)):
 
 @app.post("/accounts")
 def accounts_create(inp: AccountIn, user: str = Depends(require_auth)):
+    return _create_account(inp, user)
+
+
+def _create_account(inp: AccountIn, user: str, *, payment_order_id: str = "", delivery_node_ids: str = ""):
     proto = inp.protocol.lower().strip()
     # New unified "xray" alias — always provisioned as VLESS underneath.
     if proto == "xray":
@@ -10181,15 +10209,17 @@ def accounts_create(inp: AccountIn, user: str = Depends(require_auth)):
     cdn_ids_raw = [x.strip() for x in (inp.cdnIds or []) if isinstance(x, str) and x.strip()]
     # If a plan is attached, auto-grant its default CDNs (union) + inherit showRaw default.
     plan_show_raw = None
+    plan_node_ids = delivery_node_ids
     if inp.planId:
         try:
             with db() as c:
-                pr = c.execute("SELECT cdn_ids, show_raw FROM plans WHERE id = ?", (inp.planId,)).fetchone()
+                pr = c.execute("SELECT cdn_ids, show_raw, node_ids FROM plans WHERE id = ?", (inp.planId,)).fetchone()
             plan_cdns = [x for x in ((pr["cdn_ids"] if pr else "") or "").split(",") if x]
             for cid in plan_cdns:
                 if cid not in cdn_ids_raw:
                     cdn_ids_raw.append(cid)
             if pr is not None:
+                plan_node_ids = delivery_node_ids or pr["node_ids"] or ""
                 try: plan_show_raw = bool(pr["show_raw"])
                 except Exception: plan_show_raw = None
         except Exception:
@@ -10198,6 +10228,8 @@ def accounts_create(inp: AccountIn, user: str = Depends(require_auth)):
     cdn_only_val = 1 if (inp.cdnOnly and cdn_ids_raw) else 0
     if inp.showRaw is not None:
         show_raw_val = 1 if inp.showRaw else 0
+    elif inp.trial:
+        show_raw_val = 1
     elif plan_show_raw is not None:
         show_raw_val = 1 if plan_show_raw else 0
     else:
@@ -10232,8 +10264,8 @@ def accounts_create(inp: AccountIn, user: str = Depends(require_auth)):
             c.execute("""INSERT INTO accounts(id,protocol,username,password,uuid,account_uuid,created_at,expires_at,
                          ip_limit,speed_up_kbps,speed_dn_kbps,quota_gb,telegram_id,plan_id,status,block_torrent,
                          daily_quota_gb,daily_quota_enabled,xray_transports,xhttp_mode,cdn_ids,cdn_only,sub_token,show_raw,
-                         cf_tls_port,cf_ntls_port,flow)
-                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                         cf_tls_port,cf_ntls_port,flow,plan_node_ids,payment_order_id)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                       (aid, proto, username, password, u, account_uuid,
                        datetime.now(timezone.utc).isoformat(), inp.expiresAt,
                        ip_limit_v, speed_up_v, speed_dn_v, quota_v,
@@ -10241,7 +10273,7 @@ def accounts_create(inp: AccountIn, user: str = Depends(require_auth)):
                        block_torrent,
                        daily_quota_v, daily_quota_on,
                        transports_csv, xmode, cdn_ids_csv, cdn_only_val, sub_token, show_raw_val,
-                       cf_tls_val, cf_ntls_val, _norm_flow(inp.flow, proto)))
+                       cf_tls_val, cf_ntls_val, _norm_flow(inp.flow, proto), plan_node_ids, payment_order_id))
 
             r = c.execute("SELECT * FROM accounts WHERE id = ?", (aid,)).fetchone()
     except sqlite3.IntegrityError as exc:
@@ -10262,7 +10294,7 @@ def accounts_create(inp: AccountIn, user: str = Depends(require_auth)):
     # published to the assigned nodes by _zivpn_reconcile() / the node user set.
     # Running the generic provisioner (and the tc shaper) for it only produced
     # spurious "pending" accounts.
-    if proto != "zivpn":
+    if proto != "zivpn" and (not plan_node_ids or _fleet_local_allowed(a)):
         try:
             provision_account(a)
         except HTTPException as exc:
@@ -10742,9 +10774,21 @@ def accounts_delete(aid: str, user: str = Depends(require_auth)):
         if not r: raise HTTPException(404, "Not found")
         _archive_deleted_account(c, r, actor=user, reason="admin delete")
         c.execute("DELETE FROM accounts WHERE id = ?", (aid,))
-    revoke_account(row_to_account(r))
+    _finish_account_removal(r)
     log("audit", "account.delete", f"Deleted {r['protocol']} account {r['username']}",
         actor=user, target=r["username"], level="warn")
+    return {"ok": True}
+
+
+def _finish_account_removal(r):
+    try:
+        _withdraw_account_from_node_sets(str(r["id"]))
+    except Exception:
+        _logger.exception("Could not withdraw the account from saved node delivery sets")
+    try:
+        revoke_account(row_to_account(r))
+    except Exception:
+        _logger.exception("Account removal could not revoke local service access")
     # Drop this username's Xray counter baseline so leftover stat counters can
     # never be credited to a future account that reuses the name.
     try: _xray_baseline_rebase([r["username"], str(r["id"])])
@@ -10760,50 +10804,102 @@ def accounts_delete(aid: str, user: str = Depends(require_auth)):
     if r["protocol"] == "zivpn":
         try: _zivpn_reconcile()
         except Exception as _e: print(f"zivpn-reconcile-failed: {_e}", flush=True)
-    return {"ok": True}
+
+
+def _withdraw_account_from_node_sets(account_id: str) -> None:
+    _kv_cache_load()
+    updated = {}
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        for row in c.execute("SELECT key,value FROM settings WHERE key LIKE 'node.users.%' AND instr(value,?)>0", (account_id,)):
+            try:
+                snapshot = json.loads(row["value"])
+                users = snapshot.get("users") or {}
+            except (ValueError, AttributeError):
+                continue
+            if not isinstance(users, dict):
+                continue
+            changed = False
+            for plane in ("xray", "ssh", "zivpn", "wireguard", "mtproto"):
+                entries = users.get(plane)
+                if not isinstance(entries, list):
+                    continue
+                kept = [entry for entry in entries if not isinstance(entry, dict) or str(entry.get("accountId")) != account_id]
+                if len(kept) != len(entries):
+                    users[plane] = kept
+                    changed = True
+            if changed:
+                body = json.dumps(users, separators=(",", ":"), sort_keys=True)
+                snapshot["rev"] = hashlib.sha256(body.encode()).hexdigest()[:16]
+                updated[row["key"]] = json.dumps(snapshot, separators=(",", ":"))
+        c.executemany("UPDATE settings SET value=? WHERE key=?", [(value, key) for key, value in updated.items()])
+    _KV_CACHE.update(updated)
 
 
 class CancelPrepaidIn(BaseModel):
-    refund: bool = True
+    refund: bool = False
     reason: str = "Admin cancellation"
+
+
+def _cancelled_prepaid_order(c, account) -> str:
+    tg_id = account["telegram_id"]
+    plan_id = account["plan_id"]
+    if not tg_id or not plan_id:
+        return ""
+    order = _col(account, "payment_order_id", "") or ""
+    if not order:
+        candidates = c.execute(
+            "SELECT id, custom_username FROM payments WHERE telegram_id=? AND plan_id=? "
+            "AND status='approved' AND created_at<=? AND paid_with_points=0 "
+            "AND note LIKE '%paid with prepaid credit%' ORDER BY created_at DESC",
+            (tg_id, plan_id, account["created_at"]),
+        ).fetchall()
+        matches = []
+        for row in candidates:
+            username = row["custom_username"] or f"tg{tg_id}"
+            if account["username"] in {username, ssh_login_username(username)}:
+                matches.append(row["id"])
+        if len(matches) != 1:
+            return ""
+        order = matches[0]
+    original = f"order:{order}:{plan_id}"
+    refund = f"cancel-order:{order}:{plan_id}"
+    spent = c.execute(
+        "SELECT 1 FROM wallet_txns WHERE telegram_id=? AND track='prepaid' AND ref=? AND delta<0",
+        (tg_id, original),
+    ).fetchone()
+    refunded = c.execute(
+        "SELECT 1 FROM wallet_txns WHERE telegram_id=? AND track='prepaid' AND ref IN (?,?) AND delta>0",
+        (tg_id, refund, f"cancel-account:{account['username']}"),
+    ).fetchone()
+    return refund if spent and not refunded else ""
 
 
 @app.post("/accounts/{aid}/cancel-prepaid")
 def accounts_cancel_prepaid(aid: str, inp: CancelPrepaidIn, user: str = Depends(require_auth)):
-    """Cancel a subscription/account and (optionally) refund one prepaid credit
-    to the owning Telegram user. Tracks a wallet_txn with kind='refund' and
-    ref='cancel-account:<username>' so cancellations are countable per-user."""
-    bal_after = 0
-    refunded = False
+    balance = 0
+    reason = inp.reason.strip()[:240] or "Admin cancellation"
     with db() as c:
+        c.execute("BEGIN IMMEDIATE")
         r = c.execute("SELECT * FROM accounts WHERE id = ?", (aid,)).fetchone()
-        if not r: raise HTTPException(404, "Not found")
-        tg_id = (r["telegram_id"] or "").strip() if "telegram_id" in r.keys() else ""
-        uname = r["username"]
-        if inp.refund and tg_id:
-            res = _wallet_insert(c, telegram_id=tg_id, track="prepaid",
-                                 delta=1, kind="refund",
-                                 ref=f"cancel-account:{uname}",
-                                 note=f"Cancelled account {uname}: {inp.reason}",
-                                 admin_actor=user)
-            bal_after = res["balance_after"]; refunded = True
-        _archive_deleted_account(c, r, actor=user,
-                                 reason=f"cancel-prepaid: {inp.reason}")
+        if not r:
+            raise HTTPException(404, "Account not found")
+        refund_ref = _cancelled_prepaid_order(c, r) if inp.refund else ""
+        if refund_ref:
+            result = _wallet_insert(c, telegram_id=r["telegram_id"], track="prepaid",
+                                    delta=1, kind="refund", ref=refund_ref,
+                                    note=f"Cancelled account {r['username']}: {reason}", admin_actor=user)
+            balance = result["balance_after"]
+        _archive_deleted_account(c, r, actor=user, reason=f"Cancelled subscription: {reason}")
         c.execute("DELETE FROM accounts WHERE id = ?", (aid,))
-    revoke_account(row_to_account(r))
-    log("audit", "account.cancel.prepaid",
-        f"Cancelled account {uname} (refund={refunded}): {inp.reason}",
-        actor=user, target=uname, level="warn")
-    if r["protocol"] == "zivpn":
-        try: _zivpn_reconcile()
-        except Exception as _e: print(f"zivpn-reconcile-failed: {_e}", flush=True)
-    if refunded and tg_id:
-        try:
-            tg_notify(tg_id,
-                f"🚫 <b>Subscription cancelled</b>\nAccount: <code>{uname}</code>\n"
-                f"Reason: {inp.reason}\n1 prepaid credit refunded. New prepaid balance: <b>{bal_after}</b>")
-        except Exception: pass
-    return {"ok": True, "refunded": refunded, "balanceAfter": bal_after}
+    node_ids = sorted(_fleet_scope_for_account(row_to_account(r)) or ())
+    _finish_account_removal(r)
+    log("audit", "account.cancel.prepaid", f"Cancelled {r['username']}: {reason}", actor=user, level="warn")
+    if r["telegram_id"]:
+        refund_message = f"\nOne prepaid credit returned. Balance: <b>{balance}</b>." if refund_ref else ""
+        tg_notify(r["telegram_id"], f"<b>Subscription cancelled</b>\nAccount: <code>{html.escape(r['username'])}</code>\n"
+                                    f"Reason: {html.escape(reason)}{refund_message}")
+    return {"ok": True, "refunded": bool(refund_ref), "balanceAfter": balance, "nodeIds": node_ids}
 
 
 @app.get("/accounts/{aid}/wireguard")
@@ -13656,11 +13752,6 @@ async def public_subscription(token: str, request: Request):
     include_expiry = kv_get("subscription.includeExpiry", "1") == "1"
     include_usage = kv_get("subscription.includeUsage", "1") == "1"
     show_raw = bool(a.get("showRaw"))
-    # Trial accounts always show raw configs on the landing page so evaluators
-    # can copy strings directly without waiting for admin approval.
-    is_trial_acct = (a.get("status") == "trial") or bool(a.get("trial"))
-    if is_trial_acct:
-        show_raw = True
 
     # Browsers → landing HTML page (never leak raw configs unless admin allows).
     # SSH-family accounts (ssh, zivpn) never have importable v2ray/clash/singbox
@@ -13688,7 +13779,7 @@ async def public_subscription(token: str, request: Request):
             # also works with custom public subscription paths, unlike a
             # hard-coded /sub/webview/<token> rewrite.
             view = (request.query_params.get("view") or "").lower().strip()
-            suffix = "?view=webview" if view == "webview" else ""
+            suffix = f"?view={view}" if view in ("webview", "telegram") else ""
             return await _proxy_frontend(request, f"/sub/{tok}{suffix}")
         # SSH/ZiVPN have no importable raw string format — never expose "raw" toggle
         # regardless of the account/plan showRaw preference.
@@ -14142,7 +14233,7 @@ def _sub_page_data(token: str):
     used = max(int(a.get("usedBytes") or 0), int(buckets.get("last30d") or 0))
     quota_bytes = int(a.get("quotaGb") or 0) * 1024 ** 3
     is_trial = (a.get("status") == "trial") or bool(a.get("trial"))
-    show_raw = True if is_trial else bool(a.get("showRaw"))
+    show_raw = bool(a.get("showRaw"))
     if a.get("protocol") in ("ssh", "zivpn"):
         show_raw = False
     plan_name = ""
@@ -14674,36 +14765,24 @@ def _tg_api(token: str, method: str, *, timeout: float = 30, **kw) -> dict:
 def admin_support_threads(_: str = Depends(require_auth)):
     with db() as c:
         rows = c.execute("""
-          SELECT telegram_id AS tg,
-                 MAX(user_name) AS name,
-                 MAX(account_id) AS account_id,
-                 MAX(id) AS last_id,
-                 (SELECT text FROM support_messages WHERE telegram_id = s.telegram_id ORDER BY id DESC LIMIT 1) AS last_text,
-                 (SELECT media_type FROM support_messages WHERE telegram_id = s.telegram_id ORDER BY id DESC LIMIT 1) AS last_media,
-                 (SELECT sender FROM support_messages WHERE telegram_id = s.telegram_id ORDER BY id DESC LIMIT 1) AS last_sender,
-                 (SELECT created_at FROM support_messages WHERE telegram_id = s.telegram_id ORDER BY id DESC LIMIT 1) AS last_at,
-                 SUM(CASE WHEN sender='user' AND (read_at IS NULL OR read_at='') THEN 1 ELSE 0 END) AS unread,
-                 COUNT(*) AS total
-          FROM support_messages s
-          WHERE telegram_id != ''
-          GROUP BY telegram_id
-          ORDER BY last_id DESC
-          LIMIT 500
+          WITH threads AS (
+            SELECT telegram_id AS tg, MAX(user_name) AS name, MAX(account_id) AS account_id,
+                   MAX(id) AS last_id, COUNT(*) AS total,
+                   SUM(CASE WHEN sender='user' AND COALESCE(read_at,'')='' THEN 1 ELSE 0 END) AS unread
+            FROM support_messages WHERE telegram_id != ''
+            GROUP BY telegram_id ORDER BY last_id DESC LIMIT 500
+          )
+          SELECT t.*, m.text AS last_text, m.media_type AS last_media, m.sender AS last_sender,
+                 m.created_at AS last_at, COALESCE(NULLIF(t.name,''), NULLIF(u.telegram_name,''),
+                   (SELECT username FROM accounts a WHERE a.telegram_id=t.tg ORDER BY created_at DESC LIMIT 1), t.tg) AS display_name
+          FROM threads t JOIN support_messages m ON m.id=t.last_id
+          LEFT JOIN bot_users u ON u.telegram_id=t.tg
+          ORDER BY t.last_id DESC
         """).fetchall()
     out = []
     for r in rows:
         tg = r["tg"] or ""
-        name = r["name"] or ""
-        # enrich from bot_users / accounts if empty
-        if (not name) and tg:
-            with db() as c:
-                b = c.execute("SELECT telegram_name FROM bot_users WHERE telegram_id = ?", (tg,)).fetchone()
-                if b:
-                    name = (b["telegram_name"] or "").strip()
-                if not name:
-                    a = c.execute("SELECT username FROM accounts WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 1", (tg,)).fetchone()
-                    if a:
-                        name = a["username"] or ""
+        name = r["display_name"]
         preview = r["last_text"] or ""
         if r["last_media"]:
             preview = f"[{r['last_media']}] " + preview
@@ -14721,28 +14800,35 @@ def admin_support_threads(_: str = Depends(require_auth)):
     return {"threads": out}
 
 
+@app.get("/admin/support/revision")
+def admin_support_revision(_: str = Depends(require_auth)):
+    with db() as c:
+        return {"revision": c.execute("SELECT version FROM support_revision WHERE id=1").fetchone()["version"]}
+
+
 @app.get("/admin/support/thread/{tg}")
 def admin_support_thread(tg: str, after: int = 0, _: str = Depends(require_auth)):
     tg = (tg or "").strip()
     if not tg:
         raise HTTPException(400, "telegramId required")
     with db() as c:
-        rows = c.execute(
-            "SELECT * FROM support_messages WHERE telegram_id = ? AND id > ? ORDER BY id ASC LIMIT 500",
-            (tg, int(after or 0))
-        ).fetchall()
+        if after > 0:
+            rows = c.execute("SELECT * FROM support_messages WHERE telegram_id=? AND id>? ORDER BY id LIMIT 500",
+                             (tg, after)).fetchall()
+        else:
+            rows = c.execute("SELECT * FROM support_messages WHERE telegram_id=? ORDER BY id DESC LIMIT 500",
+                             (tg,)).fetchall()[::-1]
     return {"messages": [_support_serialize(r) for r in rows]}
 
 
 @app.post("/admin/support/thread/{tg}/read")
-def admin_support_read(tg: str, _: str = Depends(require_auth)):
+def admin_support_read(tg: str, through: int | None = None, _: str = Depends(require_auth)):
     now = datetime.now(timezone.utc).isoformat()
     with db() as c:
-        c.execute(
-            "UPDATE support_messages SET read_at = ? "
-            "WHERE telegram_id = ? AND sender='user' AND (read_at IS NULL OR read_at='')",
-            (now, (tg or "").strip())
-        )
+        condition = " AND id <= ?" if through is not None else ""
+        params = (now, tg.strip(), max(0, through)) if through is not None else (now, tg.strip())
+        c.execute("UPDATE support_messages SET read_at=? WHERE telegram_id=? AND sender='user' "
+                  "AND (read_at IS NULL OR read_at='')" + condition, params)
     return {"ok": True}
 
 
@@ -16321,15 +16407,30 @@ def plans_list(_: str = Depends(require_auth)):
     return [row_to_plan(r) for r in rows]
 
 
+def _plan_node_ids_csv(node_ids: list[str]) -> str:
+    if len(node_ids) > 200 or any(not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", node) for node in node_ids):
+        raise HTTPException(400, "Invalid delivery node selection")
+    return ",".join(dict.fromkeys(node_ids))
+
+
+def _require_plan_delivery(node_ids: str) -> str:
+    if not node_ids.strip():
+        raise HTTPException(409, "This plan needs at least one delivery node. Open Plans and select its nodes before selling it.")
+    return node_ids
+
+
 @app.post("/plans")
 def plans_create(inp: PlanIn, user: str = Depends(require_auth)):
     pid = "plan-" + _uuid.uuid4().hex[:8]
     cdn_csv = ",".join(dict.fromkeys([str(x).strip() for x in (inp.cdnIds or []) if str(x).strip()]))
+    node_ids = _plan_node_ids_csv(inp.nodeIds or [])
+    if inp.active:
+        _require_plan_delivery(node_ids)
     with db() as c:
         c.execute("""INSERT INTO plans(id,name,mode,price_cents,price_usd_cents,price_pkr_cents,
                      duration_days,quota_gb,speed_up_kbps,speed_dn_kbps,ip_limit,active,protocol,tier,
-                     allowed_transports,allowed_xhttp_modes,max_protocols,allowed_combos,cdn_ids,show_raw,allow_config_chooser)
-                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     allowed_transports,allowed_xhttp_modes,max_protocols,allowed_combos,cdn_ids,show_raw,allow_config_chooser,node_ids)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                   (pid, inp.name, inp.mode, inp.priceCents,
                    inp.priceUsdCents or inp.priceCents, inp.pricePkrCents,
                    inp.durationDays, inp.quotaGb,
@@ -16340,7 +16441,8 @@ def plans_create(inp: PlanIn, user: str = Depends(require_auth)):
                    ",".join([m.lower().strip() for m in (inp.allowedXhttpModes or []) if m]),
                    max(0, int(inp.maxProtocols or 0)),
                    ",".join([x.lower().strip() for x in (inp.allowedCombos or []) if x]),
-                   cdn_csv, 1 if inp.showRaw else 0, 1 if inp.allowConfigChooser else 0))
+                   cdn_csv, 1 if inp.showRaw else 0, 1 if inp.allowConfigChooser else 0,
+                   node_ids))
         r = c.execute("SELECT * FROM plans WHERE id = ?", (pid,)).fetchone()
     log("audit", "plan.create", f"Created plan {inp.name}", actor=user)
     return row_to_plan(r)
@@ -16350,9 +16452,16 @@ def plans_create(inp: PlanIn, user: str = Depends(require_auth)):
 def plans_update(pid: str, inp: PlanIn, user: str = Depends(require_auth)):
     cdn_csv = ",".join(dict.fromkeys([str(x).strip() for x in (inp.cdnIds or []) if str(x).strip()]))
     with db() as c:
+        previous = c.execute("SELECT node_ids FROM plans WHERE id=?", (pid,)).fetchone()
+        if previous is None:
+            raise HTTPException(404, "Plan not found")
+        node_ids = _plan_node_ids_csv(inp.nodeIds) if inp.nodeIds is not None else previous["node_ids"] or ""
+        if inp.active:
+            _require_plan_delivery(node_ids)
         c.execute("""UPDATE plans SET name=?,mode=?,price_cents=?,price_usd_cents=?,price_pkr_cents=?,
                      duration_days=?,quota_gb=?,speed_up_kbps=?,speed_dn_kbps=?,ip_limit=?,active=?,protocol=?,tier=?,
-                     allowed_transports=?,allowed_xhttp_modes=?,max_protocols=?,allowed_combos=?,cdn_ids=?,show_raw=?,allow_config_chooser=? WHERE id=?""",
+                     allowed_transports=?,allowed_xhttp_modes=?,max_protocols=?,allowed_combos=?,cdn_ids=?,show_raw=?,allow_config_chooser=?,
+                     node_ids=? WHERE id=?""",
                   (inp.name, inp.mode, inp.priceCents,
                    inp.priceUsdCents or inp.priceCents, inp.pricePkrCents,
                    inp.durationDays, inp.quotaGb,
@@ -16364,7 +16473,7 @@ def plans_update(pid: str, inp: PlanIn, user: str = Depends(require_auth)):
                    max(0, int(inp.maxProtocols or 0)),
                    ",".join([x.lower().strip() for x in (inp.allowedCombos or []) if x]),
                    cdn_csv, 1 if inp.showRaw else 0, 1 if inp.allowConfigChooser else 0,
-                   pid))
+                   node_ids, pid))
 
         r = c.execute("SELECT * FROM plans WHERE id = ?", (pid,)).fetchone()
     if not r: raise HTTPException(404, "Not found")
@@ -17059,6 +17168,7 @@ def payments_list(status: Optional[str] = None, _: str = Depends(require_auth)):
             "amountCents": r["amount_cents"], "proofUrl": f"/api/payments/{r['id']}/proof",
             "createdAt": r["created_at"], "status": r["status"], "note": r["note"],
             "paidWith": method,
+            "funding": _payment_funding(r["note"] or "", _col(r, "paid_with_points", 0), r["amount_cents"]),
             "invoiceNumber": f"INV-{r['id']}" if r["status"] == "approved" else "",
         })
     return out
@@ -17070,11 +17180,25 @@ def _infer_pay_method(note: str, paid_with_points: int) -> str:
         return "points"
     if "prepaid credit" in n or "prepaid" in n and "credit" in n:
         return "prepaid"
-    if "gifted=" in n and "real=0" in n:
+    split = re.search(r"gifted=(\d+)\s+real=(\d+)", n)
+    if split and int(split[1]) > 0 and int(split[2]) == 0:
         return "gift"
+    if split and int(split[2]) > 0:
+        return "topup"
     if "paid with balance" in n or "top-up" in n or "topup" in n:
         return "topup"
     return "manual"
+
+
+def _payment_funding(note: str, paid_with_points: int, amount_cents: int) -> dict:
+    amount = max(0, int(amount_cents or 0))
+    method = _infer_pay_method(note, int(paid_with_points or 0))
+    split = re.search(r"gifted=(\d+)\s+real=(\d+)", note)
+    return {
+        "giftedTopupCents": int(split[1]) if split else (amount if method == "gift" else 0),
+        "paidTopupCents": int(split[2]) if split else (amount if method == "topup" else 0),
+        "cashCents": amount if method == "manual" else 0,
+    }
 
 
 def _parse_invoice_breakdown(note: str, paid_with_points: int, amount_cents: int) -> dict:
@@ -17113,7 +17237,22 @@ def payments_proof(pid: str, user: str = Depends(require_auth)):
     pp = (p["proof_path"] or "").strip()
     if not pp or not Path(pp).exists():
         raise HTTPException(404, "No proof uploaded")
-    return FileResponse(pp, media_type="image/jpeg")
+    path = Path(pp)
+    with path.open("rb") as image:
+        mime = _proof_image_type(image.read(16))
+    if not mime:
+        raise HTTPException(415, "Unsupported payment proof format")
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+def _proof_image_type(header: bytes) -> str:
+    if header.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if header.startswith(b"RIFF") and header[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
 
 
 @app.post("/payments/{pid}/approve")
@@ -17124,12 +17263,13 @@ def payments_approve(pid: str, user: str = Depends(require_auth)):
         if not p: raise HTTPException(404, "Not found")
         plan = c.execute("SELECT * FROM plans WHERE id = ?", (p["plan_id"],)).fetchone()
         if not plan: raise HTTPException(404, "Plan not found")
+        delivery_nodes = _require_plan_delivery(_col(p, "delivery_node_ids") or _col(plan, "node_ids") or "")
         # Atomic status flip: only the first caller wins. Prevents duplicate
         # account provisioning if approve is fired twice (race, retry, bot
         # double-tap, or a rogue caller reusing the same order id).
         cur = c.execute(
-            "UPDATE payments SET status = 'approved' "
-            "WHERE id = ? AND status IN ('pending','processing')", (pid,))
+            "UPDATE payments SET status = 'approved', delivery_node_ids = ? "
+            "WHERE id = ? AND status IN ('pending','processing')", (delivery_nodes, pid))
         if cur.rowcount != 1:
             raise HTTPException(409, "Order already decided")
 
@@ -17157,13 +17297,13 @@ def payments_approve(pid: str, user: str = Depends(require_auth)):
                 _uname = ssh_login_username(username)
             else:
                 _uname = username
-            account = accounts_create(AccountIn(protocol=proto, username=_uname, password=password,
+            account = _create_account(AccountIn(protocol=proto, username=_uname, password=password,
                                       expiresAt=expires, ipLimit=plan["ip_limit"],
                                       speedUpKbps=plan["speed_up_kbps"], speedDnKbps=plan["speed_dn_kbps"],
                                       quotaGb=plan["quota_gb"], telegramId=p["telegram_id"], planId=p["plan_id"],
                                       transports=_tr_for_proto, xhttpMode=(_am[0] if _am else None),
                                       cfTlsPort=(_pay_cf_tls or None), cfNtlsPort=(_pay_cf_ntls or None)),
-                            "bot-paid")
+                            "bot-paid", payment_order_id=pid, delivery_node_ids=delivery_nodes)
 
 
             created_labels.append(proto.upper())
@@ -18073,6 +18213,9 @@ def invoices_list(_: str = Depends(require_auth)):
             "planId": r["plan_id"] or "",
             "planName": plan_map.get(r["plan_id"], r["plan_id"] or "—"),
             "amountCents": int(r["amount_cents"] or 0),
+            "accountUsername": _col(r, "custom_username") or "",
+            "deliveryNodeIds": [node for node in (_col(r, "delivery_node_ids") or "").split(",") if node],
+            "funding": _invoice_earnings_funding(r["note"] or "", pwp, r["amount_cents"]),
             "method": method,
             "issuedAt": r["created_at"],
             "paidAt": r["created_at"],
@@ -18080,6 +18223,33 @@ def invoices_list(_: str = Depends(require_auth)):
         })
 
     return out
+
+
+def _invoice_earnings_funding(note: str, points: int, amount_cents: int) -> dict:
+    amount = max(0, int(amount_cents or 0))
+    funding = {"cashCents": 0, "paidTopupCents": 0, "giftedTopupCents": 0,
+               "pointsCents": 0, "pointsUsed": max(0, points), "prepaidCents": 0, "unclassifiedCents": 0}
+    split = re.search(r"gifted=(\d+)\s+real=(\d+)", note)
+    if split:
+        gifted, paid = int(split[1]), int(split[2])
+        wallet = gifted + paid
+        recorded_total = re.search(r"total_user_cents=(\d+)", note)
+        denominator = int(recorded_total[1]) if recorded_total else (wallet if not points else 0)
+        if denominator and wallet <= denominator:
+            wallet_value = (wallet * amount + denominator // 2) // denominator
+            funding["giftedTopupCents"] = (gifted * wallet_value + wallet // 2) // wallet if wallet else 0
+            funding["paidTopupCents"] = wallet_value - funding["giftedTopupCents"]
+            funding["pointsCents"] = amount - wallet_value if points else 0
+        elif not wallet and points:
+            funding["pointsCents"] = amount
+        else:
+            funding["unclassifiedCents"] = amount
+        return funding
+    method = _infer_pay_method(note, points)
+    key = {"topup": "paidTopupCents", "gift": "giftedTopupCents", "points": "pointsCents",
+           "prepaid": "prepaidCents", "manual": "cashCents"}.get(method, "unclassifiedCents")
+    funding[key] = amount
+    return funding
 
 
 def _fetch_invoice(iid: str) -> dict:
@@ -20030,17 +20200,18 @@ def bot_order_create(inp: BotOrderIn, _: None = Depends(require_internal)):
         raise HTTPException(400, "The selection exceeds the number of transports allowed on this plan.")
     if limit and not selected and proto in allowed_transports:
         selected = allowed_transports[proto][:limit]
+    delivery_nodes = _require_plan_delivery(_col(plan, "node_ids") or "")
     _tr_csv = ",".join(selected)
     with db() as c:
         c.execute("""INSERT INTO payments(id,telegram_id,telegram_name,plan_id,amount_cents,proof_path,
                      created_at,status,custom_username,custom_password,custom_protocol,
-                     custom_transports,cf_tls_port,cf_ntls_port)
-                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     custom_transports,cf_tls_port,cf_ntls_port,delivery_node_ids)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                   (pid, str(inp.telegramId), inp.telegramName, inp.planId,
                    plan["price_cents"], proof_path,
 
                    datetime.now(timezone.utc).isoformat(), "pending",
-                   uname, pwd, proto, _tr_csv, _cf_tls, _cf_ntls))
+                   uname, pwd, proto, _tr_csv, _cf_tls, _cf_ntls, delivery_nodes))
 
 
     # NOTE: no admin ping / audit log yet — orders are noisy until proof arrives.
@@ -20078,7 +20249,7 @@ class BotOrderScreenshotIn(BaseModel):
 
 
 @app.post("/bot/order/screenshot")
-def bot_order_screenshot(inp: BotOrderScreenshotIn, _: None = Depends(require_internal)):
+def bot_order_screenshot(inp: BotOrderScreenshotIn, background_tasks: BackgroundTasks = None, _: None = Depends(require_internal)):
     with db() as c:
         p = c.execute("SELECT * FROM payments WHERE id = ?", (inp.orderId,)).fetchone()
         plan = c.execute("SELECT * FROM plans WHERE id = ?", (p["plan_id"],)).fetchone() if p else None
@@ -20091,30 +20262,48 @@ def bot_order_screenshot(inp: BotOrderScreenshotIn, _: None = Depends(require_in
     if (p["status"] or "") != "pending":
         raise HTTPException(409, f"Order already {p['status']}")
 
-    token = _resolve_bot_token_value(kv_get("bot.token", ""), strict=False) or ""
+    token = _resolve_bot_token_value(kv_get("bot.token", ""), strict=False) or os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     dest = Path(p["proof_path"] or (UPLOAD_DIR / f"{p['id']}.jpg"))
     if not token:
         raise HTTPException(503, "Payment proof upload is temporarily unavailable")
     try:
         meta = _tg_api(token, "getFile", timeout=8, json={"file_id": inp.fileId})
         file_path = str(meta.get("file_path") or "")
-        if not file_path:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", file_path):
             raise ValueError("Telegram did not return the file")
         import requests
-        response = requests.get(f"https://api.telegram.org/file/bot{token}/{file_path}", timeout=12)
-        response.raise_for_status()
-        if not response.content or len(response.content) > 10 * 1024 * 1024:
-            raise ValueError("Payment proof is empty or too large")
         dest.parent.mkdir(parents=True, exist_ok=True)
         temp = None
         try:
-            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as output:
-                temp = Path(output.name)
-                output.write(response.content)
+            with requests.get(f"https://api.telegram.org/file/bot{token}/{file_path}", timeout=10, stream=True) as response:
+                response.raise_for_status()
+                deadline = time.monotonic() + 15
+                with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as output:
+                    temp = Path(output.name)
+                    size = 0
+                    for chunk in response.iter_content(chunk_size=64 * 1024):
+                        if time.monotonic() > deadline:
+                            raise TimeoutError("Telegram proof download timed out")
+                        size += len(chunk)
+                        if size > 10 * 1024 * 1024:
+                            raise ValueError("Payment proof is too large")
+                        output.write(chunk)
+            with temp.open("rb") as image:
+                mime = _proof_image_type(image.read(16))
+            if not mime:
+                raise HTTPException(415, "Send a JPEG, PNG, or WebP screenshot")
+            with db() as c:
+                state = c.execute("SELECT status FROM payments WHERE id=?", (inp.orderId,)).fetchone()
+                if not state or state["status"] != "pending":
+                    raise HTTPException(409, "Order already decided")
             temp.replace(dest)
         finally:
             if temp is not None:
                 temp.unlink(missing_ok=True)
+    except HTTPException as error:
+        if error.status_code in (409, 415):
+            raise
+        raise HTTPException(502, "Could not save payment proof. Please retry.") from error
     except Exception as error:
         print(f"order-screenshot-download-failed: {type(error).__name__}", flush=True)
         raise HTTPException(502, "Could not save payment proof. Please retry.") from error
@@ -20130,53 +20319,57 @@ def bot_order_screenshot(inp: BotOrderScreenshotIn, _: None = Depends(require_in
         actor=p["telegram_name"] or str(p["telegram_id"]))
 
     # 3) Rich admin notification: screenshot + amount + account type + telegram id + Approve/Reject.
-    admin_chat = kv_get("bot.adminChatId", "")
     caption = (
         f"🖼 <b>New payment proof</b>\n"
         f"Order: <code>{p['id']}</code>\n"
         f"Plan: <b>{html.escape(plan_name)}</b>"
         + (f" · {plan['duration_days']}d" if plan else "")
-        + f"\nAmount: <b>{amount_txt}</b>\n"
-        f"Type: <b>{proto or '—'}</b>"
-        + (f" / <code>{uname}</code>" if uname else "")
+        + f"\nAmount: <b>{html.escape(amount_txt)}</b>\n"
+        f"Type: <b>{html.escape(proto or '—')}</b>"
+        + (f" / <code>{html.escape(uname)}</code>" if uname else "")
         + f"\nFrom: {html.escape(p['telegram_name'] or '—')} (<code>{html.escape(str(p['telegram_id']))}</code>)"
     )
     reply_markup = {"inline_keyboard": [[
         {"text": "✅ Approve", "callback_data": f"a:pyok:{p['id']}"},
         {"text": "❌ Reject",  "callback_data": f"a:pyno:{p['id']}"},
     ]]}
-    sent = False
-    if token and admin_chat:
-        try:
-            _tg_api(token, "sendPhoto", timeout=6, json={
-                "chat_id": str(admin_chat),
-                "photo": inp.fileId,
-                "caption": caption,
-                "parse_mode": "HTML",
-                "reply_markup": reply_markup,
-            })
-            sent = True
-        except Exception as exc:
-            print(f"order-screenshot-sendphoto-failed: {exc}", flush=True)
-    if not sent:
-        # Fallback: at least surface a message so admin isn't blind.
-        try:
-            if token and admin_chat:
-                _tg_api(token, "sendMessage", timeout=6, json={
-                    "chat_id": str(admin_chat), "text": caption,
-                    "parse_mode": "HTML", "reply_markup": reply_markup,
-                })
-        except HTTPException:
-            pass
+    if background_tasks is not None:
+        background_tasks.add_task(_send_payment_proof, token, inp.fileId, dest, mime, caption, reply_markup)
+    else:
+        _send_payment_proof(token, inp.fileId, dest, mime, caption, reply_markup)
     return {"ok": True}
 
 
+def _send_payment_proof(token: str, file_id: str, proof: Path, mime: str, caption: str, reply_markup: dict) -> None:
+    for chat_id in sorted(_bot_admin_ids()):
+        message = {"chat_id": chat_id, "caption": caption, "parse_mode": "HTML", "reply_markup": reply_markup}
+        try:
+            _tg_api(token, "sendPhoto", timeout=6, json={**message, "photo": file_id})
+            continue
+        except HTTPException:
+            pass
+        try:
+            with proof.open("rb") as image:
+                _tg_api(token, "sendPhoto", timeout=8,
+                        data={**message, "reply_markup": json.dumps(reply_markup)},
+                        files={"photo": (f"payment-proof.{mime.split('/')[1]}", image, mime)})
+            continue
+        except (OSError, HTTPException):
+            pass
+        try:
+            _tg_api(token, "sendMessage", timeout=5, json={
+                "chat_id": chat_id, "text": caption + "\nOpen Payment approvals in the panel to view the screenshot.",
+                "parse_mode": "HTML", "reply_markup": reply_markup,
+            })
+        except HTTPException:
+            log("service", "payment.proof.delivery", "Telegram could not deliver payment proof", target=chat_id, level="warn")
 
 
-def _active_checkout_plan(con, plan_id: str):
+def _active_checkout_plan(con, plan_id: str, order=None):
     plan = con.execute("SELECT * FROM plans WHERE id = ? AND active = 1", (plan_id,)).fetchone()
     if not plan:
         raise HTTPException(409, "This plan is no longer available. Start a new order from /plans.")
+    _require_plan_delivery(_col(order, "delivery_node_ids") or _col(plan, "node_ids") or "")
     return plan
 
 
@@ -20201,7 +20394,7 @@ def bot_order_pay_points(inp: BotPayPointsIn, _: None = Depends(require_internal
             raise HTTPException(409, "Order already decided")
         u = c.execute("SELECT * FROM bot_users WHERE telegram_id = ?", (str(inp.telegramId),)).fetchone()
         user_cur = (u["currency"] if u and "currency" in u.keys() else "") or ""
-        plan = _active_checkout_plan(c, p["plan_id"])
+        plan = _active_checkout_plan(c, p["plan_id"], p)
         amt_user_cents, ctx = _plan_price_user_cents(plan, user_cur)
         need = max(1, (amt_user_cents * int(ctx["pointsPerUnit"]) + 99) // 100)
 
@@ -20259,7 +20452,7 @@ def bot_order_pay_money(inp: BotPayMoneyIn, _: None = Depends(require_internal))
             raise HTTPException(409, "Order already decided")
         u = c.execute("SELECT * FROM bot_users WHERE telegram_id = ?", (str(inp.telegramId),)).fetchone()
         user_cur = (u["currency"] if u and "currency" in u.keys() else "") or ""
-        plan = _active_checkout_plan(c, p["plan_id"])
+        plan = _active_checkout_plan(c, p["plan_id"], p)
         need_cents = _plan_price_user_cents(plan, user_cur)[0]
         bal = _wallet_balance(c, str(inp.telegramId), "money")
         if bal < need_cents:
@@ -20296,7 +20489,7 @@ def bot_order_pay_money(inp: BotPayMoneyIn, _: None = Depends(require_internal))
                        ref=f"order:{inp.orderId}",
                        note=f"Paid order {inp.orderId} [gifted={gifted_used} real={real_used} scope={scope}]")
         c.execute("UPDATE payments SET note = COALESCE(note,'') || ? WHERE id = ?",
-                  (f" [paid with balance {need_cents/100:.2f} gifted={gifted_used} real={real_used}]", inp.orderId))
+                  (f" [paid with balance {need_cents/100:.2f} gifted={gifted_used} real={real_used} total_user_cents={need_cents}]", inp.orderId))
     log("audit", "wallet.money.spend",
         f"tg={inp.telegramId} spent {need_cents}c on order {inp.orderId} (gifted={gifted_used} real={real_used} scope={scope})",
         actor=str(inp.telegramId), target=inp.orderId)
@@ -20341,7 +20534,7 @@ def bot_order_pay_mixed(inp: BotPayMixedIn, _: None = Depends(require_internal))
 
         u = c.execute("SELECT * FROM bot_users WHERE telegram_id = ?", (str(inp.telegramId),)).fetchone()
         user_cur = (u["currency"] if u and "currency" in u.keys() else "") or ""
-        plan = _active_checkout_plan(c, p["plan_id"])
+        plan = _active_checkout_plan(c, p["plan_id"], p)
         need_cents = _plan_price_user_cents(plan, user_cur)[0]
         ctx = _currency_ctx(user_cur)
         ppu = max(1, int(ctx.get("pointsPerUnit") or 300))
@@ -20403,7 +20596,7 @@ def bot_order_pay_mixed(inp: BotPayMixedIn, _: None = Depends(require_internal))
             c.execute("UPDATE payments SET paid_with_points = COALESCE(paid_with_points,0) + ? WHERE id = ?",
                       (int(pts_needed), inp.orderId))
         c.execute("UPDATE payments SET note = COALESCE(note,'') || ? WHERE id = ?",
-                  (f" [mixed scope={money_scope}: money={money_use/100:.2f} (gifted={gifted_used} real={real_used}) + pts={pts_needed}]",
+                  (f" [mixed scope={money_scope}: money={money_use/100:.2f} (gifted={gifted_used} real={real_used}) + pts={pts_needed} total_user_cents={need_cents}]",
                    inp.orderId))
     log("audit", "wallet.mixed.spend",
         f"tg={inp.telegramId} order={inp.orderId} scope={money_scope} money={money_use} (g={gifted_used} r={real_used}) pts={pts_needed}",
@@ -20432,6 +20625,7 @@ def bot_order_pay_prepaid(inp: BotPayPrepaidIn, _: None = Depends(require_intern
         if str(p["telegram_id"]) != str(inp.telegramId): raise HTTPException(403, "Not your order")
         if not p["plan_id"]:
             raise HTTPException(400, "Order has no plan — prepaid credits require a plan")
+        _active_checkout_plan(c, p["plan_id"], p)
         claim = c.execute(
             "UPDATE payments SET status='processing' WHERE id=? AND status='pending'",
             (inp.orderId,))
@@ -20810,6 +21004,29 @@ def bot_admin_accounts(search: str = "", limit: int = 20, _: None = Depends(requ
     return out
 
 
+@app.get("/bot/admin/search")
+def bot_admin_search(search: str, _: None = Depends(require_internal)):
+    query = search.strip().lstrip("@").lower()[:80]
+    if not query:
+        return {"customers": [], "subscriptions": []}
+    with db() as c:
+        customers = c.execute(
+            "SELECT telegram_id AS telegramId, telegram_name AS name FROM bot_users "
+            "WHERE instr(telegram_id,:q)>0 OR instr(lower(COALESCE(telegram_name,'')),:q)>0 "
+            "OR instr(lower(COALESCE(referral_code,'')),:q)>0 "
+            "ORDER BY (telegram_id=:q) DESC, joined_at DESC LIMIT 6", {"q": query},
+        ).fetchall()
+        subscriptions = c.execute(
+            "SELECT a.id, a.username, a.protocol, a.status FROM accounts a "
+            "LEFT JOIN bot_users u ON a.telegram_id=u.telegram_id "
+            "WHERE instr(lower(a.id),:q)>0 OR instr(lower(a.username),:q)>0 "
+            "OR instr(COALESCE(a.telegram_id,''),:q)>0 OR instr(lower(COALESCE(u.telegram_name,'')),:q)>0 "
+            "OR instr(lower(COALESCE(u.referral_code,'')),:q)>0 "
+            "ORDER BY (lower(a.username)=:q) DESC, a.created_at DESC LIMIT 6", {"q": query},
+        ).fetchall()
+    return {"customers": [dict(row) for row in customers], "subscriptions": [dict(row) for row in subscriptions]}
+
+
 class BotAdminExtend(BaseModel):
     days: int = 30
 
@@ -20945,18 +21162,10 @@ def bot_admin_torrent(aid: str, inp: dict, _: None = Depends(require_internal)):
 
 @app.delete("/bot/admin/accounts/{aid}")
 def bot_admin_delete(aid: str, _: None = Depends(require_internal)):
-    with db() as c:
-        r = c.execute("SELECT * FROM accounts WHERE id = ?", (aid,)).fetchone()
-        if not r: raise HTTPException(404, "Not found")
-        a = row_to_account(r)
-        _archive_deleted_account(c, r, actor="bot-admin", reason="bot admin delete")
-        c.execute("DELETE FROM accounts WHERE id = ?", (aid,))
-    try: revoke_account(a)
-    except Exception: pass
-    log("audit", "bot.admin.delete", f"Deleted {a['username']}", actor="bot-admin", target=a["username"])
     global _FLEET_IPS_VIEW_REV
+    result = accounts_cancel_prepaid(aid, CancelPrepaidIn(reason="Cancelled by an admin in Telegram"), "bot-admin")
     _FLEET_IPS_VIEW_REV += 1
-    return {"ok": True}
+    return result
 
 
 
@@ -21044,7 +21253,7 @@ def bot_admin_user_activity(tg_id: str, limit: int = 25, _: None = Depends(requi
             "FROM payments WHERE telegram_id = ? "
             "ORDER BY datetime(created_at) DESC LIMIT ?", (tg, limit)).fetchall()
         user_row = c.execute(
-            "SELECT points, trial_used_at, trial_reset_allowed, first_purchase_at, "
+            "SELECT telegram_name, referral_code, points, trial_used_at, trial_reset_allowed, first_purchase_at, "
             "joined_at, referred_by FROM bot_users WHERE telegram_id = ?", (tg,)
         ).fetchone()
         try:

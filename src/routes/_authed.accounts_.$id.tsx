@@ -1,4 +1,5 @@
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
+import QRCode from "qrcode";
 import { NodeConfigPicker } from "@/components/accounts/node-config-picker";
 import { accountConfigIds, findNodeConfig, setAccountConfigIds, useNodeConfigsVersion } from "@/lib/node-configs-store";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -288,7 +289,7 @@ function AccountDetail() {
   // Scope rows may be keyed by the internal row id, the account UUID or the
   // credential UUID (older builds wrote different aliases). Resolve the same
   // set the panel server resolves when it builds the node user set.
-  const scopeAccount = { id, accountUuid: data?.accountUuid, uuid: data?.uuid };
+  const scopeAccount = { id, accountUuid: data?.accountUuid, uuid: data?.uuid, planNodeIds: data?.planNodeIds };
   const [f, setF] = useState<Partial<Account>>({});
   // Seed the form once per account id — refetches (every 4s) must NOT clobber
   // in-progress edits like a protocol switch to VMess/Trojan.
@@ -320,7 +321,7 @@ function AccountDetail() {
     scopeEdits.current = false;
     const refresh = () => {
       if (scopeEdits.current) return;
-      const ref = { id, accountUuid: data?.accountUuid, uuid: data?.uuid };
+      const ref = { id, accountUuid: data?.accountUuid, uuid: data?.uuid, planNodeIds: data?.planNodeIds };
       const stored = getScope(ref);
       const scope = stored.nodes.length || !routeKey || id === routeKey ? stored : getScope(routeKey);
       const nodeIds = new Map(listNodes().map((node) => [node.uuid, node.id]));
@@ -333,7 +334,7 @@ function AccountDetail() {
       offScopes();
       window.removeEventListener(NODES_CHANGED, refresh);
     };
-  }, [id, routeKey, data?.accountUuid, data?.uuid]);
+  }, [id, routeKey, data?.accountUuid, data?.uuid, data?.planNodeIds?.join(",")]);
   const save = useMutation({
     mutationFn: async () => {
       if (scopeNodes.length === 0) {
@@ -434,7 +435,7 @@ function AccountDetail() {
   // Cancel-with-refund flow (mirrors the Telegram users page). Loads
   // payments + prepaid txns just to infer the funding source for the badge.
   const [cancelOpen, setCancelOpen] = useState(false);
-  const [cancelRefund, setCancelRefund] = useState(true);
+  const [cancelRefund, setCancelRefund] = useState(false);
   const [cancelReason, setCancelReason] = useState("Admin cancellation");
   const { data: payments = [] } = useQuery({
     queryKey: ["payments-approved"],
@@ -442,12 +443,12 @@ function AccountDetail() {
   });
   const cancelMut = useMutation({
     mutationFn: () =>
-      (api.accounts as any).cancelPrepaid(id, {
+      api.accounts.cancelPrepaid(id, {
         refund: cancelRefund,
         reason: cancelReason || "Admin cancellation",
       }),
     onSuccess: (res: any) => {
-      toast.success(res?.refunded ? "Cancelled — 1 prepaid credit refunded" : "Cancelled");
+      toast.success(res.refunded ? "Subscription cancelled and one prepaid credit refunded" : "Subscription cancelled");
 
       qc.invalidateQueries({ queryKey: ["accounts"] });
       setCancelOpen(false);
@@ -879,9 +880,8 @@ function AccountDetail() {
           <DialogHeader>
             <DialogTitle>Cancel this subscription</DialogTitle>
             <DialogDescription>
-              Revokes <span className="mono">{data.username}</span> immediately. Optionally refunds
-              one prepaid credit to <span className="mono">{data.telegramId}</span> — enable for
-              prepaid-funded plans, leave off for top-up / points / manual accounts.
+              Cancel access for <span className="mono">{data.username}</span> and notify the customer in Telegram.
+              The panel can return one credit if this order used prepaid credit.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
@@ -1916,10 +1916,9 @@ function AccountDetail() {
                 {data.protocol !== "ssh" && data.protocol !== "zivpn" && data.protocol !== "mtproto" && (
                   <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/20 p-4">
                     <div className="min-w-0">
-                      <div className="text-sm font-medium">Show raw connection strings</div>
+                      <div className="text-sm font-medium">Show individual configs</div>
                       <div className="text-xs text-muted-foreground">
-                        When on, this user can view & copy each individual config on their
-                        subscription landing page. Default: off.
+                        Let this customer copy individual configs in Telegram and on their subscription page.
                       </div>
                     </div>
                     <label className="relative inline-flex cursor-pointer items-center shrink-0">
@@ -2895,9 +2894,15 @@ function SubscriptionCard({
   // which produced a 404 on installations using a dedicated subscription
   // domain or path.
   const webviewUrl = url ? `${url}${url.includes("?") ? "&" : "?"}view=webview` : "";
-  const qrSrc = url
-    ? `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(url)}`
-    : "";
+  const [qrSrc, setQrSrc] = useState("");
+  useEffect(() => {
+    let active = true;
+    setQrSrc("");
+    if (url) void QRCode.toDataURL(url, { margin: 1, width: 180 }).then((src) => {
+      if (active) setQrSrc(src);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [url]);
 
   return (
     <SectionCard

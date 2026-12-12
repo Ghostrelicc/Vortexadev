@@ -50,9 +50,10 @@ import {
   MessageSquare,
   UserPlus,
   ShieldCheck,
+  ShoppingBag,
 } from "lucide-react";
 import { Activity, Inbox } from "lucide-react";
-import { PageBody, PageHeader, GRID_5 } from "@/components/patterns/page";
+import { PageBody, PageHeader } from "@/components/patterns/page";
 import { StatCard } from "@/components/patterns/stat-card";
 import { CardHeaderRow, CardHeaderHint } from "@/components/patterns/card-header";
 import { cn } from "@/lib/utils";
@@ -294,7 +295,7 @@ function UsersPage() {
           w.topupCount += 1;
           if (isDiscount) w.discountTopupCents += t.delta;
         }
-        if (t.delta > 0 && hasAdmin) w.adminTopupCents += t.delta;
+        if (t.delta > 0 && hasAdmin && isGift) w.adminTopupCents += t.delta;
       } else if (t.track === "prepaid") {
         if (t.delta < 0) w.spentPrepaid += -t.delta;
         if (t.delta > 0 && isGift) w.giftedPrepaid += t.delta;
@@ -372,12 +373,15 @@ function UsersPage() {
       giftCodePoints = 0;
     let liveRealTopup = 0;
     for (const u of users) pts += u.points;
-    // Only count real cash inflows — exclude orders paid from internal wallet
-    // (top-up / prepaid / points / gift), which are spends, not receipts.
+    let paidTopupSpent = 0, giftedTopupSpent = 0, directPayments = 0, planSales = 0;
     for (const p of payments) {
       const src = (p.paidWith || "").toLowerCase();
-      if (src === "topup" || src === "prepaid" || src === "points" || src === "gift") continue;
-      spent += p.amountCents;
+      const cash = p.funding?.cashCents ?? (src === "manual" || !src ? p.amountCents : 0);
+      spent += cash;
+      if (cash > 0) directPayments += 1;
+      planSales += p.amountCents;
+      paidTopupSpent += p.funding?.paidTopupCents ?? (src === "topup" ? p.amountCents : 0);
+      giftedTopupSpent += p.funding?.giftedTopupCents ?? (src === "gift" ? p.amountCents : 0);
     }
 
     for (const w of byTg.walletMap.values()) {
@@ -398,6 +402,10 @@ function UsersPage() {
     return {
       pts,
       spent,
+      directPayments,
+      planSales,
+      paidTopupSpent,
+      giftedTopupSpent,
       money,
       prepaid,
       realTopup,
@@ -627,7 +635,7 @@ function UsersPage() {
         }
       />
 
-      <div className={GRID_5}>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
         <StatCard
           label="Users shown"
           value={filtered.length.toLocaleString()}
@@ -683,17 +691,19 @@ function UsersPage() {
           }
         />
         <StatCard
-          label="Cash revenue"
-          value={formatMoney(totals.spent)}
+          label="Cash received"
+          value={formatMoney(totals.spent + totals.realTopup)}
           icon={TrendingUp}
           trend="up"
           tone="success"
-          hint={`${
-            payments.filter((p: any) => {
-              const s = (p.paidWith || "").toLowerCase();
-              return s !== "topup" && s !== "prepaid" && s !== "points" && s !== "gift";
-            }).length
-          } payments received`}
+          hint={`${totals.directPayments} direct payments · ${formatMoney(totals.realTopup)} in paid top-ups`}
+        />
+        <StatCard
+          label="Plan purchases"
+          value={formatMoney(totals.planSales)}
+          icon={ShoppingBag}
+          tone="primary"
+          hint={`${formatMoney(totals.paidTopupSpent)} paid top-up · ${formatMoney(totals.giftedTopupSpent)} gifted top-up`}
         />
       </div>
 

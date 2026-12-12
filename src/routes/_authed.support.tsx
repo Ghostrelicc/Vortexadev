@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Send, Paperclip, MessageCircle, User as UserIcon, ShieldCheck, RefreshCw, Ticket, Search } from "lucide-react";
+import { Send, Paperclip, MessageCircle, User as UserIcon, ShieldCheck, Ticket, Search, ArrowLeft, ArrowDown, X } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -43,52 +43,68 @@ function fmtShort(iso: string): string {
 function SupportPage() {
   const qc = useQueryClient();
   const [selected, setSelected] = useState<string>("");
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draft = drafts[selected] || "";
+  const [attachments, setAttachments] = useState<Record<string, File | undefined>>({});
+  const activeFile = attachments[selected] ?? null;
   const [search, setSearch] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [atEnd, setAtEnd] = useState(true);
+  const [visible, setVisible] = useState(true);
+  const lastRead = useRef<{ thread: string; id: number } | null>(null);
 
   const threadsQ = useQuery({
     queryKey: ["support", "threads"],
     queryFn: () => api.support.threads(),
-    refetchInterval: 12_000,
-    placeholderData: (prev) => prev,
   });
   const threads = threadsQ.data?.threads ?? [];
 
   useEffect(() => {
-    if (!selected && threads.length) setSelected(threads[0].telegramId);
-  }, [selected, threads]);
+    const sync = () => setVisible(!document.hidden);
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
 
   const messagesQ = useQuery({
     queryKey: ["support", "thread", selected],
     queryFn: () => api.support.messages(selected),
     enabled: !!selected,
-    refetchInterval: 8_000,
-    placeholderData: (prev) => prev,
+    refetchInterval: 30_000,
   });
   const messages: SupportMessage[] = messagesQ.data?.messages ?? [];
+  const latestId = Number(messages.at(-1)?.id ?? 0);
+  const activeThread = useMemo(() => threads.find((thread) => thread.telegramId === selected), [threads, selected]);
+  useEffect(() => {
+    if (selected && activeThread?.lastId && activeThread.lastId > latestId) {
+      void messagesQ.refetch({ cancelRefetch: false });
+    }
+  }, [selected, activeThread?.lastId]);
 
   useEffect(() => {
-    if (!selected) return;
-    api.support.markRead(selected).catch(() => {});
-    qc.invalidateQueries({ queryKey: ["support", "threads"] });
-  }, [selected, messages.length, qc]);
+    if (!selected || !visible || !atEnd || !latestId || !activeThread?.unread ||
+        lastRead.current?.thread === selected && lastRead.current.id >= latestId) return;
+    const boundary = { thread: selected, id: latestId };
+    lastRead.current = boundary;
+    void api.support.markRead(selected, latestId).then(() => {
+      void qc.invalidateQueries({ queryKey: ["support", "threads"] });
+    }).catch(() => { if (lastRead.current === boundary) lastRead.current = null; });
+  }, [selected, latestId, activeThread?.unread, messagesQ.dataUpdatedAt, atEnd, visible, qc]);
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length, selected]);
+    if (el && atEnd) el.scrollTop = el.scrollHeight;
+  }, [latestId, selected, atEnd]);
 
-  const sendText = useMutation({
-    mutationFn: async () => {
-      if (!selected || !draft.trim()) return;
-      return api.support.reply(selected, draft.trim());
-    },
-    onSuccess: (result) => {
-      setDraft("");
-      qc.invalidateQueries({ queryKey: ["support", "thread", selected] });
+  const send = useMutation({
+    mutationFn: ({ thread, text, file }: { thread: string; text: string; file: File | null }) =>
+      file ? api.support.replyMedia(thread, file, text) : api.support.reply(thread, text),
+    onSuccess: (result, { thread, text, file }) => {
+      setDrafts((previous) => previous[thread]?.trim() === text ? { ...previous, [thread]: "" } : previous);
+      if (file) setAttachments((previous) => previous[thread] === file ? { ...previous, [thread]: undefined } : previous);
+      qc.invalidateQueries({ queryKey: ["support", "thread", thread] });
       qc.invalidateQueries({ queryKey: ["support", "threads"] });
       if (result?.queued) {
         const detail = (result?.deliveryError ?? "").toString().slice(0, 200);
@@ -103,49 +119,27 @@ function SupportPage() {
     onError: (e: any) => toast.error(e?.message ?? "Send failed"),
   });
 
-  const sendFile = useMutation({
-    mutationFn: async (file: File) => {
-      if (!selected) return;
-      await api.support.replyMedia(selected, file, draft.trim());
-    },
-    onSuccess: () => {
-      setDraft("");
-      if (fileRef.current) fileRef.current.value = "";
-      qc.invalidateQueries({ queryKey: ["support", "thread", selected] });
-      qc.invalidateQueries({ queryKey: ["support", "threads"] });
-    },
-    onError: (e: any) => toast.error(e?.message ?? "Upload failed"),
-  });
-
-  const activeThread = useMemo(
-    () => threads.find(t => t.telegramId === selected),
-    [threads, selected]
-  );
   const visibleThreads = threads.filter(t => (!unreadOnly || t.unread > 0) && `${t.name} ${t.telegramId} ${t.lastText}`.toLowerCase().includes(search.toLowerCase()));
 
   return (
     <PageBody>
       <PageHeader
         icon={Ticket}
-        title="Support tickets"
-        description="Replies from here or the Telegram bot land in the same thread."
-        actions={
-          <Button variant="ghost" size="sm" onClick={() => { threadsQ.refetch(); messagesQ.refetch(); }}>
-            <RefreshCw className="h-4 w-4 mr-2" /> Refresh
-          </Button>
-        }
+        title="Support inbox"
       />
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 overflow-hidden rounded-xl border bg-card lg:grid-cols-[minmax(250px,320px)_minmax(0,1fr)]">
         {/* Thread list */}
-        <section className="flex min-w-0 flex-col border-r border-border lg:max-h-[720px]">
+        <section aria-label="Conversations" className={cn("min-w-0 flex-col lg:flex lg:h-[min(74vh,760px)] lg:border-r", selected ? "hidden" : "flex")}>
           <CardHeaderRow icon={Ticket} title="Inbox" meta={<Badge variant="secondary">{threads.length}</Badge>} />
           <div className="space-y-3 p-4">
             <div className="relative"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input aria-label="Search support tickets" className="pl-9" placeholder="Search tickets…" value={search} onChange={e => setSearch(e.target.value)} /></div>
             <div className="flex gap-2"><Button size="sm" variant={unreadOnly ? "ghost" : "secondary"} onClick={() => setUnreadOnly(false)} aria-pressed={!unreadOnly}>All</Button><Button size="sm" variant={unreadOnly ? "secondary" : "ghost"} onClick={() => setUnreadOnly(true)} aria-pressed={unreadOnly}>Unread <Badge variant="outline">{threads.filter(t => t.unread > 0).length}</Badge></Button></div>
           </div>
-          <div className="max-h-72 overflow-y-auto divide-y lg:max-h-none lg:flex-1">
-            {threads.length === 0 && (
+          <div className="max-h-[65vh] overflow-y-auto divide-y lg:max-h-none lg:flex-1">
+            {threadsQ.isPending && <p role="status" className="p-4 text-sm text-muted-foreground">Loading conversations…</p>}
+            {threadsQ.isError && <Button variant="ghost" size="sm" onClick={() => void threadsQ.refetch()}>Retry loading conversations</Button>}
+            {threadsQ.isSuccess && threads.length === 0 && (
               <EmptyState inset title="No support messages yet" />
             )}
             {visibleThreads.map(t => (
@@ -153,7 +147,7 @@ function SupportPage() {
                 key={t.telegramId}
                 t={t}
                 active={t.telegramId === selected}
-                onClick={() => setSelected(t.telegramId)}
+                onClick={() => { setAtEnd(true); setSelected(t.telegramId); }}
               />
             ))}
           </div>
@@ -161,13 +155,16 @@ function SupportPage() {
         </section>
 
         {/* Chat pane */}
-        <Card className="flex h-[600px] min-w-0 flex-col overflow-hidden p-0 lg:h-[720px]">
+        <Card className={cn("h-[min(76dvh,760px)] min-w-0 flex-col overflow-hidden rounded-none border-0 p-0 shadow-none lg:flex lg:h-[min(74vh,760px)]", selected ? "flex" : "hidden")}>
           {!activeThread ? (
             <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground">
               Select a conversation
             </div>
           ) : (
             <>
+              <Button variant="ghost" size="sm" className="m-2 self-start lg:hidden" onClick={() => setSelected("")}>
+                <ArrowLeft /> All conversations
+              </Button>
               <CardHeaderRow
                 icon={UserIcon}
                 title={<span className="truncate">{activeThread.name}</span>}
@@ -189,31 +186,42 @@ function SupportPage() {
                 })()}
               />
 
-              <div ref={scrollRef} className="flex-1 overflow-y-auto bg-muted/20 p-4 space-y-3">
-                {messages.length === 0 && (
+              <div ref={scrollRef} role="log" aria-label="Conversation messages" aria-live="polite" onScroll={(event) => {
+                const element = event.currentTarget;
+                setAtEnd(element.scrollHeight - element.scrollTop - element.clientHeight < 80);
+              }} className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-muted/20 bg-[radial-gradient(var(--border)_1px,transparent_1px)] bg-[size:18px_18px] p-4">
+                {messagesQ.isPending && <p className="text-sm text-muted-foreground">Loading messages…</p>}
+                {messagesQ.isError && <Button variant="ghost" size="sm" onClick={() => void messagesQ.refetch()}>Retry loading messages</Button>}
+                {messagesQ.isSuccess && messages.length === 0 && (
                   <EmptyState inset title="No messages in this conversation yet" />
                 )}
                 {messages.map(m => (
                   <MessageBubble key={m.id} m={m} />
                 ))}
               </div>
+              {!atEnd && <Button variant="secondary" size="sm" className="-mt-10 mr-4 self-end" onClick={() => setAtEnd(true)}><ArrowDown /> Latest messages</Button>}
+              {activeFile && <div className="flex items-center gap-2 border-t px-4 py-2 text-sm">
+                <Paperclip className="size-4" /><span className="min-w-0 flex-1 truncate">{activeFile.name}</span>
+                <Button type="button" variant="ghost" size="icon-sm" aria-label="Remove attachment" onClick={() => setAttachments((previous) => ({ ...previous, [selected]: undefined }))}><X /></Button>
+              </div>}
 
               <form
                 className="flex items-end gap-2 border-t p-4"
-                onSubmit={(e) => { e.preventDefault(); sendText.mutate(); }}
+                onSubmit={(e) => { e.preventDefault(); if (!send.isPending && (draft.trim() || activeFile)) send.mutate({ thread: selected, text: draft.trim(), file: activeFile }); }}
               >
                 <input
                   ref={fileRef} type="file" className="hidden"
                   accept="image/*,video/*,audio/*,application/pdf,application/zip,.doc,.docx,.txt"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
-                    if (f) sendFile.mutate(f);
+                    if (f) setAttachments((previous) => ({ ...previous, [selected]: f }));
+                    e.target.value = "";
                   }}
                 />
                 <Button type="button" variant="ghost" size="icon"
                   onClick={() => fileRef.current?.click()}
-                  disabled={sendFile.isPending}
-                  title="Attach media">
+                  disabled={send.isPending}
+                  aria-label="Attach a file" title="Attach a file">
                   <Paperclip className="h-4 w-4" />
                 </Button>
                 <Input
@@ -221,12 +229,11 @@ function SupportPage() {
                   placeholder="Type a reply…"
                   aria-label="Reply message"
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  disabled={sendText.isPending}
+                  onChange={(e) => { const value = e.target.value; setDrafts((previous) => ({ ...previous, [selected]: value })); }}
                 />
                 <Button type="submit" size="icon"
-                  disabled={!draft.trim() || sendText.isPending}
-                  title="Send">
+                  disabled={(!draft.trim() && !activeFile) || send.isPending}
+                  aria-label="Send reply" title="Send reply">
                   <Send className="h-4 w-4" />
                 </Button>
               </form>
@@ -243,6 +250,7 @@ function ThreadRow({ t, active, onClick }: { t: SupportThread; active: boolean; 
     <Button
       variant="ghost"
       onClick={onClick}
+      aria-current={active ? "true" : undefined}
       className={cn(
         "h-auto w-full justify-start rounded-none whitespace-normal p-4 text-left hover:bg-muted/60 transition flex gap-3 items-start",
         active && "bg-primary/10 border-l-2 border-primary"

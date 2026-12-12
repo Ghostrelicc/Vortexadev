@@ -12,6 +12,7 @@ export type RealtimeKind =
   | "node.usage"
   | "user.usage"
   | "fleet.alert"
+  | "support.changed"
   | "config.changed"
   | "ping";
 
@@ -117,7 +118,7 @@ function connect() {
       setConnected(true);
     };
     es.onmessage = handle;
-    for (const kind of ["node.status", "node.usage", "user.usage", "fleet.alert", "config.changed", "ping"]) {
+    for (const kind of ["node.status", "node.usage", "user.usage", "fleet.alert", "config.changed", "support.changed", "ping"]) {
       es.addEventListener(kind, handle as EventListener);
     }
     es.onerror = () => {

@@ -31,6 +31,7 @@ export interface ScopeAccountRef {
   id?: string | null;
   uuid?: string | null;
   accountUuid?: string | null;
+  planNodeIds?: string[];
 }
 
 /**

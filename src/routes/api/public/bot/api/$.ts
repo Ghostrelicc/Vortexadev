@@ -22,7 +22,7 @@ const ROUTES: Record<string, RegExp[]> = {
     /^\/accounts\/[\w-]+\/(?:detail|traffic|subscription\/hits)$/,
     /^\/bot\/(?:catalog|support-mode|accounts\/\d+|wallet\/\d+)$/,
     /^\/bot\/(?:user\/\d+\/block-status|users\/\d+\/prefs)$/,
-    /^\/bot\/admin\/(?:stats|accounts|live|users\/\d+\/activity)$/,
+    /^\/bot\/admin\/(?:stats|accounts|live|search|users\/\d+\/activity)$/,
     /^\/system\/(?:status|totals|traffic)$/,
     /^\/support\/mute\/\d+$/,
   ],

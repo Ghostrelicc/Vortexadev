@@ -25,7 +25,7 @@ import subprocess
 import threading
 import time
 
-from . import marks
+from . import marks, xray_config
 
 
 ACCESS_LOG = pathlib.Path("/var/log/xray/access.log")
@@ -1272,6 +1272,22 @@ def _kill_ssh(user: str, ip: str) -> None:
 
 # ── main loop ────────────────────────────────────────────────────────────
 
+def _wireguard_routed_accounts(state: dict) -> set[str]:
+    try:
+        stamp = xray_config.CFG.stat().st_mtime_ns
+        cached = state.get("wireguard_routes")
+        if cached and cached[0] == stamp:
+            return cached[1]
+        config = json.loads(xray_config.CFG.read_text(encoding="utf-8"))
+        tags = {outbound["tag"] for outbound in config.get("outbounds", []) if outbound.get("protocol") == "wireguard"}
+        accounts = {str(account) for rule in config.get("routing", {}).get("rules", [])
+                    if rule.get("outboundTag") in tags for account in (rule.get("user") or [])}
+        state["wireguard_routes"] = (stamp, accounts)
+        return accounts
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return set()
+
+
 def _tick(state: dict) -> None:
     now = time.time()
     events = _tail_access(state) + _ssh_sessions()
@@ -1298,6 +1314,15 @@ def _tick(state: dict) -> None:
         live_peers = set()
     _live_peers[0], _live_peers[1] = now, set(live_peers)
     _refresh_from_sockets(now, live_peers)
+    wireguard_routed = _wireguard_routed_accounts(state)
+    wireguard_peers: dict[str, set[str]] = {}
+    if wireguard_routed:
+        with _lock:
+            for identity, ips in _seen.items():
+                for ip, last_seen in ips.items():
+                    wire_ip = ip.removeprefix("::ffff:")
+                    if ":" not in wire_ip and wire_ip in live_peers and now - last_seen <= WINDOW_SEC:
+                        wireguard_peers.setdefault(wire_ip, set()).add(identity)
 
     # ── primary enforcement: shape by identity, not by address ──────────
     #
@@ -1314,7 +1339,7 @@ def _tick(state: dict) -> None:
     marked: set[str] = set()
     if _marks_ok[0] or _sync_marks():
         for name, lim in limits.items():
-            if lim.get("up") or lim.get("dn"):
+            if name not in wireguard_routed and (lim.get("up") or lim.get("dn")):
                 if _shape_marked(name, int(lim["up"]), int(lim["dn"])):
                     marked.add(name)
             else:
@@ -1383,7 +1408,9 @@ def _tick(state: dict) -> None:
         onpath = [
             (ip[7:] if ip.startswith("::ffff:") else ip) for ip in ips
         ] if capped else []
-        if capped and peers:
+        if capped and name in wireguard_routed:
+            onpath = [ip for ip in onpath if wireguard_peers.get(ip) == {name}]
+        elif capped and peers:
             onpath = [ip for ip in onpath if ip in peers]
         share = max(1, len(onpath))
         for ip in ips:
@@ -1394,7 +1421,7 @@ def _tick(state: dict) -> None:
                     _unshape(wire_ip)
                     shaped_any = True
                     continue
-                if peers and wire_ip not in peers:
+                if (name in wireguard_routed and wire_ip not in onpath) or (peers and wire_ip not in peers):
                     # The IP Xray logged is not a peer of this box: no u32
                     # filter can match it, so only the mark class holds it.
                     offpath.append(wire_ip)
@@ -1417,7 +1444,7 @@ def _tick(state: dict) -> None:
                     ips=offpath[:8],
                     upKbps=lim["up"],
                     dnKbps=lim["dn"],
-                    reason="client IPs never reach this node directly (proxied/CDN path)",
+                    reason="no exclusive client addresses reachable directly from this node",
                 )
         elif not capped or name in marked:
             _shape_warned.pop(name, None)

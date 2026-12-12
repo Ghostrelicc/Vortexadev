@@ -23,6 +23,23 @@ sys.path.insert(0, str(ROOT))
 from agent.services import limits  # noqa: E402
 
 
+def test_wireguard_routes_are_detected_from_the_applied_xray_config(monkeypatch, tmp_path):
+    from agent.services import xray_config
+    import json
+
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({
+        "outbounds": [{"tag": "warp", "protocol": "wireguard"}, {"tag": "mk-42", "protocol": "freedom"}],
+        "routing": {"rules": [
+            {"user": ["warp-customer"], "outboundTag": "warp"},
+            {"user": ["direct-customer"], "outboundTag": "mk-42"},
+            {"outboundTag": "warp"},
+        ]},
+    }), encoding="utf-8")
+    monkeypatch.setattr(xray_config, "CFG", config)
+    assert limits._wireguard_routed_accounts({}) == {"warp-customer"}
+
+
 def _reset_state():
     limits._ip_class.clear()
     limits._used_cids.clear()

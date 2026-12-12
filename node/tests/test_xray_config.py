@@ -330,7 +330,7 @@ def test_reality_chain_uses_two_loopback_hops(monkeypatch):
     assert "flow" not in fronts[1]["settings"]["clients"][0]
 
 
-def test_reality_tcp_preserves_udp443_vision_and_xhttp_has_no_flow(monkeypatch):
+def test_reality_tcp_normalizes_server_vision_and_xhttp_has_no_flow(monkeypatch):
     monkeypatch.setattr(xray_config, "front_ports", lambda: {"tls": [443], "plain": [], "vmessTls": 0, "vmessPlain": 0})
     monkeypatch.setattr(xray_config, "cert_paths", lambda: ("/cert", "/key"))
     settings = {name: {"privateKey": "a" * 43, "publicKey": "b" * 43, "shortIds": ["a1b2c3d4e5f60718"], "serverNames": ["vpn.test"]} for name in ("tcp", "xhttp")}
@@ -338,7 +338,8 @@ def test_reality_tcp_preserves_udp443_vision_and_xhttp_has_no_flow(monkeypatch):
     buckets = {("vless", k): [{"id": "id", "email": "u", "flow": "xtls-rprx-vision-udp443"}] for k in ("tcp", "rtcp", "rxh")}
     buckets[("vmess", "tcp")] = []
     fronts = xray_config._front_inbounds(buckets, False)
-    assert fronts[0]["settings"]["clients"][0]["flow"] == "xtls-rprx-vision-udp443"
+    assert fronts[0]["settings"]["clients"][0]["flow"] == "xtls-rprx-vision"
+    assert fronts[0]["settings"]["clients"][0]["level"] == xray_config.REALITY_TCP_USER_LEVEL
     assert "flow" not in fronts[1]["settings"]["clients"][0]
     assert fronts[1]["streamSettings"]["xhttpSettings"] == {"mode": "stream-one", "path": "/playback"}
     tls_front = next(front for front in fronts if front["tag"] == "front-tls-443")

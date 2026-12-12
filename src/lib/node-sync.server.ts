@@ -94,6 +94,7 @@ interface AgentAccount {
   blockTorrent?: boolean;
   unlockAll?: boolean;
   telegramId?: string | number;
+  planNodeIds?: string[];
   /** WireGuard accounts: client PUBLIC key + stable address slot. */
   wgPublicKey?: string;
   wgIndex?: number;
@@ -185,6 +186,7 @@ function scopeForAccount(scopes: Record<string, Scope>, account: AgentAccount): 
     }
     empty ??= scope;
   }
+  if (account.planNodeIds?.length) return { nodes: account.planNodeIds, restricted: true };
   return empty;
 }
 

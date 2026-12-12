@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sqlite3
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -17,6 +18,70 @@ def test_plan_commands_share_the_catalog_handler():
                for handler in handlers if hasattr(handler, "commands"))
     assert "plans" in [command.command for command in bot._bot_commands("main")]
     assert "plans" not in [command.command for command in bot._bot_commands("support")]
+    commands = {name for handler in handlers for name in getattr(handler, "commands", ())}
+    assert {"wallet", "support", "find", "manage", "payments"} <= commands
+
+
+def test_quick_checkout_uses_plan_supported_defaults(monkeypatch):
+    plan = {"availableProtocols": ["vmess", "vless"], "protocol": "xray", "allowConfigChooser": True,
+            "transportsByProtocol": {"vless": ["grpc", "ws"]}}
+    context = SimpleNamespace(user_data={"buy": {"planId": "plan-a", "plan": plan}})
+
+    async def user(_update):
+        return {}
+
+    async def checkout(_update, ctx):
+        return ctx.user_data["buy"]
+
+    monkeypatch.setattr(bot, "get_user_ctx", user)
+    monkeypatch.setattr(bot, "feat", lambda *_: True)
+    monkeypatch.setattr(bot, "_create_order", checkout)
+    result = asyncio.run(bot.user_quick_checkout(SimpleNamespace(), context, "plan-a"))
+    assert result["planId"] == "plan-a" and result["protocol"] == "vless"
+    assert result["transports"] == ["ws"]
+    assert result["username"].startswith("vpn-") and len(result["password"]) >= 12
+
+
+def test_account_webapp_opens_the_full_subscription_first():
+    keyboard = bot._acc_action_kb("account-a", is_ssh=False, proto="vless", has_configs=True,
+                                  sub_url="https://example.test/sub/token", webview_url="https://example.test/sub/webview/token")
+    subscription, traffic = keyboard.inline_keyboard[0]
+    assert subscription.web_app.url == "https://example.test/sub/token?type=html&view=telegram"
+    assert traffic.web_app.url == "https://example.test/sub/webview/token"
+
+
+def test_admin_search_connects_a_referral_code_to_its_customer_and_subscription(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript(main.SCHEMA)
+        connection.execute("INSERT INTO bot_users(telegram_id,telegram_name,referral_code,joined_at) VALUES(?,?,?,?)",
+                           ("42", "@testcustomer", "TEST-REF", "2026-12-12"))
+        connection.execute("INSERT INTO accounts(id,protocol,username,password,created_at,expires_at,telegram_id) VALUES(?,?,?,?,?,?,?)",
+                           ("account-a", "vless", "alice", "private", "2026-12-12", "2027-01-12", "42"))
+        monkeypatch.setattr(main, "db", lambda: connection)
+        matches = main.bot_admin_search("test-ref")
+        assert matches["customers"] == [{"telegramId": "42", "name": "@testcustomer"}]
+        assert matches["subscriptions"] == [{"id": "account-a", "username": "alice", "protocol": "vless", "status": "active"}]
+
+
+def test_support_inbox_updates_revision_and_marks_only_read_messages(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript(main.SCHEMA)
+        connection.execute("ALTER TABLE support_messages ADD COLUMN user_name TEXT NOT NULL DEFAULT ''")
+        connection.execute("ALTER TABLE support_messages ADD COLUMN media_type TEXT NOT NULL DEFAULT ''")
+        connection.executemany("INSERT INTO support_messages(telegram_id, sender, text, created_at) VALUES(?,?,?,?)", [
+            ("42", "user", "First message", "2026-12-12T12:00:00Z"),
+            ("99", "user", "Other chat", "2026-12-12T12:01:00Z"),
+            ("42", "user", "Latest message", "2026-12-12T12:02:00Z"),
+        ])
+        monkeypatch.setattr(main, "db", lambda: connection)
+        assert main.admin_support_revision()["revision"] == 3
+        main.admin_support_read("42", through=1)
+        assert main.admin_support_revision()["revision"] == 4
+        threads = main.admin_support_threads()["threads"]
+        assert [(row["telegramId"], row["unread"]) for row in threads] == [("42", 1), ("99", 1)]
+        assert threads[0]["lastText"] == "Latest message"
 
 
 def test_catalog_and_checkout_share_allowed_combinations():
@@ -105,6 +170,135 @@ def test_order_proof_requires_the_order_owner(monkeypatch):
     monkeypatch.setattr(main, "db", database)
     with pytest.raises(HTTPException, match="Order not found"):
         main.bot_order_screenshot(main.BotOrderScreenshotIn(orderId="pay-a", fileId="photo", telegramId="200"))
+
+
+def test_order_proof_is_reviewable_before_telegram_delivery(monkeypatch, tmp_path):
+    from fastapi import BackgroundTasks
+    import requests
+
+    proof = tmp_path / "proof.jpg"
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE plans (id TEXT PRIMARY KEY, name TEXT, duration_days INTEGER);
+            CREATE TABLE payments (id TEXT PRIMARY KEY, plan_id TEXT, telegram_id TEXT,
+              telegram_name TEXT, status TEXT, amount_cents INTEGER, proof_path TEXT,
+              custom_protocol TEXT, custom_username TEXT, note TEXT, created_at TEXT);
+            INSERT INTO plans VALUES ('plan-a', 'Monthly', 30);
+        """)
+        connection.execute("INSERT INTO payments VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                           ("pay-a", "plan-a", "100", "Buyer", "pending", 500, str(proof),
+                            "vless", "user", "", "2026-12-12"))
+        monkeypatch.setattr(main, "db", lambda: connection)
+        monkeypatch.setattr(main, "kv_get", lambda key, default="": "test-token" if key == "bot.token" else default)
+        monkeypatch.setattr(main, "_resolve_bot_token_value", lambda token, **_: token)
+        monkeypatch.setattr(main, "log", lambda *_a, **_kw: None)
+        monkeypatch.setattr(main, "_bot_admin_ids", lambda: {"1", "2"})
+
+        @contextmanager
+        def download(*_args, **_kwargs):
+            yield SimpleNamespace(raise_for_status=lambda: None, iter_content=lambda **_: iter((b"\xff\xd8\xffproof",)))
+
+        deliveries = []
+
+        def telegram(_token, method, **kwargs):
+            if method == "getFile":
+                return {"file_path": "photos/file.jpg"}
+            if "json" in kwargs and kwargs["json"]["chat_id"] == "1":
+                raise HTTPException(502, "Photo ID rejected")
+            if "files" in kwargs:
+                assert kwargs["files"]["photo"][1].read() == b"\xff\xd8\xffproof"
+            deliveries.append((method, (kwargs.get("json") or kwargs["data"])["chat_id"]))
+            return {}
+
+        monkeypatch.setattr(requests, "get", download)
+        monkeypatch.setattr(main, "_tg_api", telegram)
+        tasks = BackgroundTasks()
+        assert main.payments_list("pending", _="admin") == []
+        result = main.bot_order_screenshot(main.BotOrderScreenshotIn(orderId="pay-a", fileId="image", telegramId="100"), tasks)
+        assert result == {"ok": True}
+        assert main.payments_list("pending", _="admin")[0]["proofUrl"] == "/api/payments/pay-a/proof"
+        assert not deliveries
+        tasks.tasks[0].func(*tasks.tasks[0].args, **tasks.tasks[0].kwargs)
+        assert deliveries == [("sendPhoto", "1"), ("sendPhoto", "2")]
+
+
+def test_payment_funding_separates_gifted_paid_and_direct_cash():
+    assert main._payment_funding("[mixed gifted=240 real=310]", 70, 650) == {
+        "giftedTopupCents": 240, "paidTopupCents": 310, "cashCents": 0,
+    }
+    assert main._infer_pay_method("[paid with balance gifted=0 real=500]", 0) == "topup"
+    assert main._payment_funding("", 0, 900)["cashCents"] == 900
+
+
+def test_customer_detail_keeps_the_subscription_and_hides_direct_links():
+    account = {"protocol": "vless", "showRaw": False}
+    detail = {"account": account, "subscriptionUrl": "https://example.test/sub/token",
+              "connectionProfiles": [{"link": "vless://example"}], "configLink": "vless://example"}
+    hidden = bot._customer_connection_detail(detail)
+    assert hidden["subscriptionUrl"] == detail["subscriptionUrl"]
+    assert not hidden["connectionProfiles"] and not hidden["configLink"]
+    assert bot._customer_connection_detail({**detail, "account": {**account, "showRaw": True}})["connectionProfiles"]
+
+
+def test_plan_delivery_defaults_survive_an_unrelated_edit(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript(main.SCHEMA)
+        installed = {row["name"] for row in connection.execute("PRAGMA table_info(plans)")}
+        for field, declaration in main.PLAN_COLUMNS.items():
+            if field not in installed:
+                connection.execute(f"ALTER TABLE plans ADD COLUMN {field} {declaration}")
+        monkeypatch.setattr(main, "db", lambda: connection)
+        monkeypatch.setattr(main, "log", lambda *_a, **_kw: None)
+        plan = main.plans_create(main.PlanIn(name="Monthly", mode="prepaid", nodeIds=["node-a", "node-b", "node-b"]), "admin")
+        assert plan["nodeIds"] == ["node-a", "node-b"]
+        renamed = main.plans_update(plan["id"], main.PlanIn(name="Renamed", mode="prepaid"), "admin")
+        assert renamed["nodeIds"] == ["node-a", "node-b"]
+
+
+def test_cancellation_refunds_a_linked_prepaid_order_only_once(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript(main.SCHEMA)
+        connection.execute("ALTER TABLE accounts ADD COLUMN payment_order_id TEXT")
+        monkeypatch.setattr(main, "db", lambda: connection)
+        monkeypatch.setattr(main, "_archive_deleted_account", lambda *_a, **_kw: None)
+        monkeypatch.setattr(main, "_finish_account_removal", lambda *_: None)
+        monkeypatch.setattr(main, "log", lambda *_a, **_kw: None)
+        monkeypatch.setattr(main, "kv_get", lambda _key, default="": default)
+        notices = []
+        monkeypatch.setattr(main, "tg_notify", lambda recipient, _: notices.append(recipient))
+        for aid, name, order in [("a1", "alice", "prepaid"), ("a2", "alice-alt", "prepaid"), ("a3", "bob", "cash")]:
+            connection.execute("INSERT INTO accounts(id,protocol,username,created_at,expires_at,telegram_id,plan_id,payment_order_id) "
+                               "VALUES(?,?,?,?,?,?,?,?)", (aid, "vless", name, "2026-12-12", "2027-01-12", "100", "plan-a", order))
+        main._wallet_insert(connection, telegram_id="100", track="prepaid", delta=-1, kind="spend", ref="order:prepaid:plan-a")
+        connection.commit()
+        payload = main.CancelPrepaidIn(refund=True)
+        assert main.accounts_cancel_prepaid("a1", payload, "admin")["refunded"]
+        assert not main.accounts_cancel_prepaid("a2", payload, "admin")["refunded"]
+        assert not main.accounts_cancel_prepaid("a3", payload, "admin")["refunded"]
+        assert len(notices) == 3
+        assert connection.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 0
+
+
+def test_cancellation_withdraws_only_the_matching_account_from_node_sets(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript(main.SCHEMA)
+        snapshot = {"rev": "old", "users": {"policy": {"keep": True}, "xray": [
+            {"accountId": "vless-a", "username": "same"}, {"accountId": "vless-b", "username": "same"},
+        ]}}
+        connection.execute("INSERT INTO settings VALUES(?,?)", ("node.users.remote", json.dumps(snapshot)))
+        connection.commit()
+        monkeypatch.setattr(main, "db", lambda: connection)
+        monkeypatch.setattr(main, "_KV_CACHE", {})
+        monkeypatch.setattr(main, "_KV_CACHE_LOADED", True)
+        main._withdraw_account_from_node_sets("vless-a")
+        stored = main._get_node_user_set("remote")
+        assert stored["rev"] != "old"
+        assert stored["users"]["policy"] == {"keep": True}
+        assert stored["users"]["xray"] == [{"accountId": "vless-b", "username": "same"}]
 
 
 @pytest.mark.parametrize("active,expected_status", [(False, 409), (True, 402)])

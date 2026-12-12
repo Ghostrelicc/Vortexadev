@@ -137,8 +137,8 @@ export function ExpandedUser({
   const deletedAccts: any[] = ((activityQ.data as any)?.deletedAccounts ?? []) as any[];
   const quickCancel = useMutation({
     mutationFn: (aid: string) =>
-      (api.accounts as any).cancelPrepaid(aid, {
-        refund: true,
+      api.accounts.cancelPrepaid(aid, {
+        refund: false,
         reason: "Cancelled from activity log",
       }),
     onSuccess: (res: any) => {
@@ -196,7 +196,6 @@ export function ExpandedUser({
   const isGiftedPrepaid = (p: any) => /admin prepaid gift/i.test(p.note || "");
   const realPays = pays.filter((p) => !isGiftedPrepaid(p));
   const cashSpent = realPays.reduce((s, p) => s + p.amountCents, 0);
-  const realNetCents = Math.max(0, cashSpent - w.discountTopupCents);
   const acctValue = cashSpent;
 
   const bySource = {
@@ -280,11 +279,11 @@ export function ExpandedUser({
     .filter((p) => p.paidWith === "prepaid")
     .reduce((s, p) => s + p.amountCents, 0);
   const topupSpendOnAccts = pays
-    .filter((p) => p.paidWith === "topup")
-    .reduce((s, p) => s + p.amountCents, 0);
+    .reduce((s, p) => s + (p.funding?.paidTopupCents ?? (p.paidWith === "topup" ? p.amountCents : 0)), 0);
+  const giftedTopupSpend = pays
+    .reduce((s, p) => s + (p.funding?.giftedTopupCents ?? (p.paidWith === "gift" ? p.amountCents : 0)), 0);
   const cashOnAccts = pays
-    .filter((p) => !p.paidWith || p.paidWith === "manual")
-    .reduce((s, p) => s + p.amountCents, 0);
+    .reduce((s, p) => s + (p.funding?.cashCents ?? (!p.paidWith || p.paidWith === "manual" ? p.amountCents : 0)), 0);
 
   const topup = activityQ.data?.topup;
   const topupStatus = activityQ.isPending ? "Loading…" : "Unavailable";
@@ -1034,15 +1033,13 @@ export function ExpandedUser({
           <DashCard
             title="Financial summary"
             icon={<Banknote className="h-4 w-4" />}
-            meta="real-money only · virtual balances excluded"
           >
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
               <BigStat
                 tone="emerald"
-                label="Lifetime revenue"
-                value={formatMoney(cashSpent)}
-                sub={`${realPays.length} payments`}
-                onClick={() => openPayments("Lifetime revenue", undefined, "All approved payments")}
+                label="Cash received"
+                value={formatMoney(cashOnAccts + (topup?.paidCreditedCents ?? w.topupTotalCents))}
+                sub="Direct payments and paid top-ups"
               />
               <BigStat
                 label="Discounts received"
@@ -1051,19 +1048,19 @@ export function ExpandedUser({
               />
               <BigStat
                 tone="emerald"
-                label="Net spending"
-                value={formatMoney(realNetCents)}
-                sub="after discounts"
+                label="Spent from paid top-up"
+                value={formatMoney(topupSpendOnAccts)}
               />
-              <BigStat tone="rose" label="Refunds" value={formatMoney(0)} sub="none recorded" />
+              <BigStat tone="primary" label="Spent from gifted top-up" value={formatMoney(giftedTopupSpend)} />
             </div>
             <div className="mt-4">
-              <ChartCard title="Cash allocation">
+              <ChartCard title="How plans were paid">
                 <MiniBars
                   formatter={(v) => formatMoney(v)}
                   data={[
                     { label: "Direct accounts", value: cashOnAccts, color: "hsl(160 70% 45%)" },
-                    { label: "Top-up wallet", value: w.topupTotalCents, color: "hsl(217 90% 60%)" },
+                    { label: "Paid top-up", value: topupSpendOnAccts, color: "hsl(217 90% 60%)" },
+                    { label: "Gifted top-up", value: giftedTopupSpend, color: "hsl(270 60% 65%)" },
                     { label: "Prepaid orders", value: prepaidRevenue, color: "hsl(270 60% 65%)" },
                   ]}
                 />
@@ -2616,7 +2613,7 @@ function AdminDeductionsCard({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelId, setCancelId] = useState<string>("");
   const [cancelReason, setCancelReason] = useState("Admin cancellation");
-  const [cancelRefund, setCancelRefund] = useState(true);
+  const [cancelRefund, setCancelRefund] = useState(false);
 
   const isAdminGift = (t: WalletTxn) => (t.kind || "").toLowerCase() === "gift" || !!t.admin_actor;
 
@@ -2657,13 +2654,12 @@ function AdminDeductionsCard({
   realDed += legacyReal;
   giftDed += Math.max(0, untaggedDed - legacyReal);
 
-  // Cancellations: prepaid refund with ref=cancel-account:<username>
   const cancelTxns = w.txns.filter(
     (t) =>
       t.track === "prepaid" &&
       t.delta > 0 &&
       (t.kind || "").toLowerCase() === "refund" &&
-      (t.ref || "").startsWith("cancel-account:"),
+      /^cancel-(?:account|order):/.test(t.ref || ""),
   );
   const cancelCount = cancelTxns.length;
   const refundedCredits = cancelTxns.reduce((s, t) => s + t.delta, 0);
@@ -2675,7 +2671,7 @@ function AdminDeductionsCard({
   const cancelMut = useMutation({
     mutationFn: async () => {
       if (!cancelId) throw new Error("Pick an account to cancel");
-      return (api.accounts as any).cancelPrepaid(cancelId, {
+      return api.accounts.cancelPrepaid(cancelId, {
         refund: cancelRefund,
         reason: cancelReason || "Admin cancellation",
       });
@@ -2760,7 +2756,7 @@ function AdminDeductionsCard({
             onClick={() => {
               setCancelId(cancellableAccts[0]?.id ?? "");
               setCancelReason("Admin cancellation");
-              setCancelRefund(true);
+              setCancelRefund(false);
               setCancelOpen(true);
             }}
           >

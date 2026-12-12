@@ -20,6 +20,7 @@ import re
 
 
 CFG = pathlib.Path("/usr/local/etc/xray/config.json")
+REALITY_TCP_USER_LEVEL = 2
 
 PROTOS = ("vmess", "vless", "trojan")
 # transport suffix -> base port.
@@ -454,9 +455,9 @@ def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
         else: stream["tcpSettings"] = {"header": {"type": "none"}}
         clients = copy.deepcopy(buckets[("vless", kind)])
         if kind == "rtcp":
-            # Honour the admin-selected flow; REALITY-TCP falls back to Vision.
             for client in clients:
-                client["flow"] = client.get("flow") if client.get("flow") in ("xtls-rprx-vision", "xtls-rprx-vision-udp443") else "xtls-rprx-vision"
+                client["flow"] = "xtls-rprx-vision"
+                client["level"] = REALITY_TCP_USER_LEVEL
         else:
             for client in clients: client.pop("flow", None)
         return {"tag": tag, "listen": "127.0.0.1" if kind == "rxh" else "0.0.0.0", "port": port, "protocol": "vless", "settings": {"clients": clients, "decryption": "none"}, "streamSettings": stream, "sniffing": sniffing}
@@ -1083,6 +1084,12 @@ def build(users: list[dict] | None, policy: dict | None = None) -> dict:
         "outbounds": cfg_outbounds,
         "routing": routing,
     }
+    if any(client.get("level") == REALITY_TCP_USER_LEVEL
+           for inbound in inbounds for client in inbound.get("settings", {}).get("clients", [])):
+        cfg["policy"]["levels"][str(REALITY_TCP_USER_LEVEL)] = {
+            "statsUserUplink": True, "statsUserDownlink": True, "bufferSize": 4096,
+            "uplinkOnly": 10, "downlinkOnly": 30,
+        }
     dns = _dns(policy)
     if any(o.get("protocol") == "wireguard" for o in cfg_outbounds):
         # A wireguard outbound resolves destinations itself (domainStrategy
@@ -1330,7 +1337,11 @@ def custom_inbounds(users: list[dict], policy: dict | None, sniff: bool = False,
             entry["level"] = _user_level(u)
             if c["protocol"] == "vless":
                 flow = str(c.get("flow") or "")
-                entry["flow"] = flow if c["security"] == "reality" and c["transport"] == "tcp" and flow in ("xtls-rprx-vision", "xtls-rprx-vision-udp443") else ""
+                entry["flow"] = ""
+                if c["security"] == "reality" and c["transport"] == "tcp":
+                    entry["level"] = REALITY_TCP_USER_LEVEL
+                    if flow in ("xtls-rprx-vision", "xtls-rprx-vision-udp443"):
+                        entry["flow"] = "xtls-rprx-vision"
             clients.append(entry)
         settings: dict = {"clients": clients}
         if c["protocol"] == "vless":

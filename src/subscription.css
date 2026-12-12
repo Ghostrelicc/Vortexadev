@@ -159,6 +159,14 @@
 .signal-chart-summary { display: flex; gap: 8px 12px; align-items: baseline; flex-wrap: wrap; margin-block: 13px 10px; }
 .signal-chart-summary strong { font-size: clamp(1.55rem, 2.7vw, 2.125rem); letter-spacing: -.065em; line-height: 1.2; }
 .signal-chart-summary > span, .signal-axis { color: var(--signal-muted); font-size: .71875rem; }
+.signal-traffic-split { display: flex; align-items: center; gap: clamp(10px, 3vw, 24px); margin: 4px 0 16px; }
+.signal-traffic-ring { aspect-ratio: 1; width: clamp(72px, 22vw, 106px); padding: 8px; border-radius: 50%; flex: none; }
+.signal-traffic-ring span { display: grid; place-content: center; place-items: center; height: 100%; border-radius: inherit; background: #151320; line-height: 1.05; font-variant-numeric: tabular-nums; font-weight: 700; }
+.signal-traffic-ring small { margin-top: 4px; font-size: .58rem; color: #c6bbd8; font-weight: 500; }
+.signal-traffic-split figcaption { display: grid; gap: 8px; min-width: 0; font-size: .8rem; color: var(--signal-muted); }
+.signal-traffic-split figcaption span { display: flex; flex-wrap: wrap; gap: 5px 7px; align-items: center; }
+.signal-traffic-split figcaption i { width: 8px; height: 8px; border-radius: 50%; background: var(--signal-down); }
+.signal-traffic-split figcaption span + span i { background: var(--signal-up); }
 .signal-chart { height: 102px; display: flex; align-items: flex-end; gap: clamp(1px, .35vw, 5px); border-bottom: 1px solid var(--signal-line-strong); background: repeating-linear-gradient(to top, transparent 0 24px, #8c76a532 25px); }
 .signal-chart-empty { align-items: center; justify-content: center; color: var(--signal-muted); font-size: .8125rem; min-height: 108px; text-align: center; }
 .signal-bar { flex: 1; height: 100%; display: flex; flex-direction: column-reverse; justify-content: flex-start; padding: 0; min-width: 0; }
