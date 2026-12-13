@@ -52,15 +52,19 @@ def _passwords(users: list[dict], current: dict) -> list[str]:
 
 
 def _service_unit() -> str:
+    first_loaded = ""
     for unit in ("zivpn.service", "grvpn-zivpn.service"):
         try:
-            result = subprocess.run(["systemctl", "show", "-p", "LoadState", "--value", unit],
+            result = subprocess.run(["systemctl", "show", "-p", "LoadState", "-p", "ActiveState", "--value", unit],
                                     capture_output=True, text=True, timeout=5)
-            if result.stdout.strip() == "loaded":
-                return unit
+            states = result.stdout.splitlines()
+            if "loaded" in states:
+                first_loaded = first_loaded or unit
+                if "active" in states:
+                    return unit
         except (OSError, subprocess.SubprocessError):
-            return ""
-    return ""
+            break
+    return first_loaded
 
 
 def is_up() -> bool:

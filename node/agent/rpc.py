@@ -337,6 +337,8 @@ def build_app(cfg: Config) -> FastAPI:
         # panel instead of being logged on the box and answered with ok:true.
         errors: list[str] = []
         failed_ssh: list[str] = []
+        failed_zivpn: list[str] = []
+        zivpn_error = ""
         try:
             xray.apply_users(x_ok, policy)
         except Exception as e:  # noqa: BLE001
@@ -347,8 +349,11 @@ def build_app(cfg: Config) -> FastAPI:
             errors.append("ssh: %s" % e)
         try:
             zivpn.apply_users(z_ok, policy)
-        except Exception as e:  # noqa: BLE001
-            errors.append("zivpn: %s" % e)
+        except Exception as e:
+            zivpn_error = "zivpn: %s" % e
+            failed_zivpn = sorted({str(u["username"]) for u in z_ok if u.get("username")})
+            if not failed_zivpn:
+                errors.append(zivpn_error)
         try:
             from .services import wg as wg_svc
             wg_svc.apply_users(w_ok, policy)
@@ -374,13 +379,14 @@ def build_app(cfg: Config) -> FastAPI:
         # cumulative ledger, and the RPC path never acknowledged usersRev.
         from .services import warp
         failed_routes = warp.pending_ssh_routes(s_ok, policy, failed_ssh)
-        details = []
+        details = [zivpn_error] if failed_zivpn else []
         if failed_ssh:
             details.append("SSH accounts not created: " + ", ".join(failed_ssh))
         if failed_routes:
             details.append("SSH WARP route not verified: " + ", ".join(failed_routes))
         failed_ssh = sorted(set(failed_ssh) | set(failed_routes))
 
+        failed = {plane: names for plane, names in (("ssh", failed_ssh), ("zivpn", failed_zivpn)) if names}
         acked = False
         try:
             from . import heartbeat as heartbeat_state
@@ -401,7 +407,7 @@ def build_app(cfg: Config) -> FastAPI:
             # Individual SSH accounts the OS refused do not block the revision:
             # they are reported per account and retried by the heartbeat timer.
             if pushed_rev and not errors:
-                heartbeat_state._users_failed[0] = {"ssh": failed_ssh} if failed_ssh else {}
+                heartbeat_state._users_failed[0] = failed
                 heartbeat_state._users_failed_retry_at[0] = time.time() + heartbeat_state.USERS_FAILED_RETRY_S
                 acked = True
                 heartbeat_state._users_rev[0] = pushed_rev
@@ -410,14 +416,14 @@ def build_app(cfg: Config) -> FastAPI:
         except Exception as e:
             print("[warn] direct user-set state sync failed: %s" % e, flush=True)
         return {
-            "ok": not errors and not failed_ssh,
+            "ok": not errors and not failed,
             "error": "; ".join(errors + details),
             # Whole-plane failures only; per-account failures travel in `failed`
             # so the panel can confirm every other account of this revision.
             "errors": errors,
-            "failed": {"ssh": failed_ssh} if failed_ssh else {},
+            "failed": failed,
             "acked": acked,
-            "applied": {"xray": len(x_ok), "ssh": len(s_ok) - len(failed_ssh), "zivpn": len(z_ok),
+            "applied": {"xray": len(x_ok), "ssh": len(s_ok) - len(failed_ssh), "zivpn": len(z_ok) - len(failed_zivpn),
                         "wireguard": len(w_ok), "mtproto": len(m_ok)},
             "blocked": blocked,
             "usersRev": str(body.get("usersRev") or ""),

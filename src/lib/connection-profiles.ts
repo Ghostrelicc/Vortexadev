@@ -681,12 +681,13 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
         const r = realityForNode([n.id, n.uuid], host);
         const hop = net === "reality-tcp" ? r?.tcp : r?.xhttp;
         if (!hop || !host) continue;
+        const dial = (!a.cdnOnly && r?.directAddress) || host;
         const kind = net === "reality-tcp" ? "TCP" : "XHTTP - stream-one";
         const cc = (n.country || "XX").toUpperCase();
         const label = `${flagFor(cc)} ${countryName(cc) || cc} - VLESS - ${kind} - REALITY - ${a.username}`.trim();
         const link = realityLink({
           uuid: a.uuid ?? "",
-          host: (!a.cdnOnly && r?.directAddress) || host,
+          host: dial,
           net,
           hop,
           flow: String((a as { flow?: string }).flow ?? ""),
@@ -701,7 +702,7 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
           label,
           network: net,
           security: "reality" as any,
-          host,
+          host: dial,
           port: hop.port ?? 443,
           path: net === "reality-xhttp" ? pathFor("vless", "xhttp", "stream-one") : "",
           nodeId: n.id,

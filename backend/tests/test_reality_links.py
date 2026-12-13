@@ -103,3 +103,27 @@ def test_fleet_profiles_keep_reported_alternate_ports(monkeypatch):
         ("tcp", 2443), ("reality-tcp", 2443),
     ]
     assert all(urlsplit(profile["link"]).port == 2443 for profile in profiles)
+
+
+
+def test_raw_fleet_links_dial_reported_origin_and_keep_tls_names(monkeypatch):
+    node = {"id": "a", "aliases": [], "host": "vpn.test", "label": "Node A"}
+    monkeypatch.setattr(m, "_fleet_nodes_for_account", lambda *_args, **_kwargs: [node])
+    monkeypatch.setattr(m, "kv_get", lambda *_: json.dumps({"a": {
+        "directAddress": "93.184.216.34", "tcpTlsPorts": [2447], "tcp": {**HOP, "port": 443},
+        "zivpn": {"port": 7300, "obfs": "node obfs"},
+    }}))
+    monkeypatch.setattr(m, "_fleet_local_allowed", lambda *_: False)
+    xray = {"protocol": "vless", "username": "alice", "uuid": UUID, "transports": ["tcp", "reality-tcp"]}
+    tcp, reality = m._fleet_xray_profiles(xray)
+    assert [(urlsplit(p["link"]).hostname, p["port"]) for p in (tcp, reality)] == [
+        ("93.184.216.34", 2447), ("93.184.216.34", 443),
+    ]
+    assert q(tcp["link"])["sni"] == "vpn.test"
+    assert q(reality["link"])["sni"] == HOP["serverName"]
+    assert m._fleet_xray_profiles({**xray, "cdnOnly": True}) == []
+
+    monkeypatch.setattr(m, "_proto_host", lambda *_: "panel.test")
+    [zi] = m._connection_profiles_base({"protocol": "zivpn", "username": "alice", "password": "a/b"})
+    assert urlsplit(zi["link"]).hostname == "93.184.216.34"
+    assert zi["port"] == 7300 and q(zi["link"])["obfs"] == "node obfs"

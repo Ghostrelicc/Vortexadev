@@ -264,8 +264,13 @@ if isinstance(users, list):
     ok, detail = xray_svc.config_valid(cfg_path)
     if not ok:
         print("render-config: Xray rejected the full config, using core inbounds: " + detail[-300:], file=sys.stderr)
-        if not xray_svc.write_safe(users) and previous is not None:
+        ok = xray_svc.write_safe(users)
+        if not ok and previous is not None:
             cfg_path.write_text(previous)
+    port = xray_config.front_ports().get("directTls")
+    if ok and port in (2447, 2448):
+        from agent.services.wg import _fw_open
+        _fw_open(port, 0, proto="tcp", label="xray")
 else:
     print("render-config: no account snapshot readable, keeping current Xray config", file=sys.stderr)
 PY

@@ -725,6 +725,7 @@ def _apply_user_set_unlocked(users: dict, rev: str) -> None:
     except Exception as e:
         apply_errors.append("ssh: %s" % e)
         print(f"[warn] ssh user apply failed: {e}", flush=True)
+    failed_zivpn = []
     try:
         zivpn_svc.apply_users(z_ok, policy)
         ids_now = _acc_id_map(users.get("zivpn") or [])
@@ -736,7 +737,9 @@ def _apply_user_set_unlocked(users: dict, rev: str) -> None:
         _known_zivpn_ids.clear()
         _known_zivpn_ids.update(ids_now)
     except Exception as e:
-        apply_errors.append("zivpn: %s" % e)
+        failed_zivpn = sorted({str(u["username"]) for u in z_ok if u.get("username")})
+        if not failed_zivpn:
+            apply_errors.append("zivpn: %s" % e)
         print(f"[warn] zivpn user apply failed: {e}", flush=True)
     try:
         # Blocked accounts (expired / over quota / suspended) are absent from
@@ -797,7 +800,7 @@ def _apply_user_set_unlocked(users: dict, rev: str) -> None:
     if apply_errors:
         print("[warn] user set not acknowledged: %s" % "; ".join(apply_errors), flush=True)
         return
-    _users_failed[0] = {"ssh": sorted(set(failed_ssh))} if failed_ssh else {}
+    _users_failed[0] = {plane: failed for plane, failed in (("ssh", failed_ssh), ("zivpn", failed_zivpn)) if failed}
     _users_failed_retry_at[0] = time.time() + USERS_FAILED_RETRY_S
     if failed_ssh:
         print("[warn] SSH credentials or outbound not applied (will retry): %s" % ", ".join(failed_ssh), flush=True)

@@ -159,3 +159,27 @@ def test_updater_skips_units_turned_off_in_the_panel():
     text = (ROOT / "scripts" / "node-update.sh").read_text()
     assert 'skipping $u (turned off in the panel)' in text
     assert '! -e "$SVC_OFF_DIR/mtproto"' in text
+
+
+
+def test_zivpn_replays_single_password_without_restarting(tmp_path, monkeypatch):
+    import json
+    from agent.services import zivpn
+
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"listen": ":7300", "auth": {"config": ["old"]}}))
+    monkeypatch.setattr(zivpn, "CONFIG", config)
+    monkeypatch.setattr(zivpn, "_FW_PORTS", set())
+    monkeypatch.setattr(zivpn, "is_up", lambda: True)
+    monkeypatch.setattr(zivpn, "wait_until_up", lambda: True)
+    calls = []
+    monkeypatch.setattr(zivpn, "restart", lambda: calls.append("restart"))
+    def firewall(port, old, *, proto, label):
+        calls.append((port, proto))
+    for _ in range(2):
+        zivpn._apply_config([{"password": "assigned"}], {}, firewall)
+    assert json.loads(config.read_text())["auth"] == {"mode": "passwords", "config": ["assigned", "assigned"]}
+    assert calls == [(7300, "udp"), "restart"]
+    zivpn._apply_config([], {}, firewall)
+    stored = json.loads(config.read_text())["auth"]["config"]
+    assert stored[0] == stored[1] and stored[0].startswith("__grvpn_disabled_")

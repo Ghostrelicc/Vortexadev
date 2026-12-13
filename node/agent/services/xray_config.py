@@ -215,13 +215,16 @@ def _configured_front_ports(env: dict) -> dict:
             val = dflt
         return val if val > 0 else 0
 
-    return {
+    ports = {
         "tls": nums("XRAY_FRONT_TLS_PORTS", "XRAY_FRONT_TLS_PORT", DEFAULT_FRONT_TLS_PORTS),
         "plain": nums("XRAY_FRONT_PLAIN_PORTS", "XRAY_FRONT_PLAIN_PORT", DEFAULT_FRONT_PLAIN_PORTS),
         "vmessTls": num("XRAY_VMESS_TCP_TLS_PORT", DEFAULT_VMESS_TCP_TLS_PORT),
         "vmessPlain": num("XRAY_VMESS_TCP_PLAIN_PORT", DEFAULT_VMESS_TCP_PLAIN_PORT),
-        "directTls": num("XRAY_DIRECT_TCP_TLS_PORT", 0),
     }
+    direct = num("XRAY_DIRECT_TCP_TLS_PORT", 0)
+    if direct:
+        ports["directTls"] = direct
+    return ports
 
 
 def cert_paths(env: dict | None = None) -> tuple[str, str]:

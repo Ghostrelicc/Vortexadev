@@ -428,3 +428,22 @@ def test_public_reality_reports_only_usable_plain_tls_ports(monkeypatch):
     result = reality.public_params()
     assert result["tcp"]["port"] == 443
     assert result["tcpTlsPorts"] == [8443]
+
+
+
+def test_direct_tcp_tls_has_its_own_listener_and_is_advertised_first(monkeypatch):
+    from agent.services import reality
+
+    monkeypatch.setattr(xray_config, "front_ports", lambda *_: {
+        "tls": [443], "plain": [], "vmessTls": 0, "vmessPlain": 0, "directTls": 2447,
+    })
+    monkeypatch.setattr(xray_config, "cert_paths", lambda: ("/cert", "/key"))
+    hop = {"privateKey": "priv", "publicKey": "pub", "shortIds": ["0123456789abcdef"], "serverNames": ["vpn.test"]}
+    monkeypatch.setattr(xray_config, "reality_settings", lambda *_: {"tcp": hop, "xhttp": hop})
+    client = {"id": "id", "flow": "xtls-rprx-vision"}
+    ins = xray_config._front_inbounds({("vless", "tcp"): [client], ("vless", "rtcp"): [client], ("vless", "rxh"): []}, False)
+    assert [(i["port"], i["streamSettings"]["security"]) for i in ins if i["listen"] == "0.0.0.0"] == [
+        (443, "reality"), (2447, "tls"),
+    ]
+    public = reality.public_params()
+    assert public["tcp"]["port"] == 443 and public["tcpTlsPorts"] == [2447]
