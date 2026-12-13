@@ -138,11 +138,18 @@ def public_params(env: dict | None = None) -> dict:
         direct = ports.get("directTls") or 0
         forwarded = bool(hops.get("xhttp", {}).get("forwardDest"))
         normal_tls = [p for p in ports["tls"] if p != port or not (hops and (direct or forwarded))]
-        out["tcpTlsPorts"] = list(dict.fromkeys(([direct] if direct else []) + normal_tls)) if has_cert else []
+        out["tcpTlsPorts"] = ([direct] if direct else []) if "directRealityTcp" in ports else list(dict.fromkeys(([direct] if direct else []) + normal_tls))
+        if not has_cert:
+            out["tcpTlsPorts"] = []
         out["vmessTcpTlsPort"] = ports["vmessTls"] if has_cert else 0
-    for name, hop in (hops.items() if port or env is not None else ()):
+    for name, hop in hops.items():
+        hop_port = port
+        if name == "tcp" and "directRealityTcp" in ports:
+            hop_port = (ports["directRealityTcp"] or 0) if has_cert and ports.get("directTls") else 0
+        if not hop_port and (env is None or "directRealityTcp" in ports):
+            continue
         out[name] = {
-            **({"port": port} if port else {}),
+            **({"port": hop_port} if hop_port else {}),
             "publicKey": hop["publicKey"],
             "shortId": hop["shortIds"][0],
             "serverName": hop["serverNames"][0],

@@ -217,7 +217,7 @@ restart_stunnel() {
 
 trap - ERR
 set +e
-for unit in nginx xray zivpn autoscript-node-ssh-ws; do
+for unit in xray nginx zivpn autoscript-node-ssh-ws; do
   restart_unit "$unit"
 done
 restart_stunnel

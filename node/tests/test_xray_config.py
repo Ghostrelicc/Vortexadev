@@ -447,3 +447,36 @@ def test_direct_tcp_tls_has_its_own_listener_and_is_advertised_first(monkeypatch
     ]
     public = reality.public_params()
     assert public["tcp"]["port"] == 443 and public["tcpTlsPorts"] == [2447]
+
+
+
+def test_split_fronts_move_raw_users_off_web_ports(monkeypatch):
+    from agent.services import reality
+
+    ports = {"tls": [443, 8443], "plain": [8080], "vmessTls": 2444, "vmessPlain": 2086,
+             "directTls": 2447, "directRealityTcp": 2449}
+    monkeypatch.setattr(xray_config, "front_ports", lambda *_: ports)
+    monkeypatch.setattr(xray_config, "cert_paths", lambda: ("/cert", "/key"))
+    hop = {"privateKey": "priv", "publicKey": "pub", "shortIds": ["0123456789abcdef"], "serverNames": ["vpn.test"]}
+    monkeypatch.setattr(xray_config, "reality_settings", lambda *_: {"tcp": hop, "xhttp": hop})
+    users = [
+        {"username": "vless-user", "uuid": "11111111-1111-4111-8111-111111111111", "protocol": "vless",
+         "transports": ["tcp", "reality-tcp", "reality-xhttp"], "flow": "xtls-rprx-vision"},
+        {"username": "trojan-user", "password": "trojan-key", "protocol": "trojan", "transports": ["tcp"]},
+    ]
+    inbounds = {item["tag"]: item for item in xray_config.build(users)["inbounds"]}
+    assert not inbounds["reality-tcp"]["settings"]["clients"]
+    assert not inbounds["front-tls-8443"]["settings"]["clients"]
+    assert not inbounds["trojan-tcp"]["settings"]["clients"]
+    assert inbounds["trojan-tcp-dedicated"]["settings"]["clients"][0]["email"] == "trojan-user"
+    assert inbounds["reality-xhttp"]["settings"]["clients"][0]["email"] == "vless-user"
+    assert inbounds["front-tls-2447"]["settings"]["clients"][0]["flow"] == "xtls-rprx-vision"
+    tcp = inbounds["reality-tcp-dedicated"]
+    assert tcp["port"] == 2449 and tcp["settings"]["clients"][0]["flow"] == "xtls-rprx-vision"
+    assert tcp["streamSettings"]["realitySettings"]["dest"] == "127.0.0.1:2447"
+    assert tcp["streamSettings"]["realitySettings"]["xver"] == 0
+    public = reality.public_params()
+    assert public["tcpTlsPorts"] == [2447] and public["tcp"]["port"] == 2449 and public["xhttp"]["port"] == 443
+
+    ports["directRealityTcp"] = 0
+    assert "tcp" not in reality.public_params()

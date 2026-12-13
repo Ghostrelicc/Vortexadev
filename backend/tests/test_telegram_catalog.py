@@ -42,15 +42,39 @@ def test_quick_checkout_uses_plan_supported_defaults(monkeypatch):
     assert result["username"].startswith("vpn-") and len(result["password"]) >= 12
 
 
-def test_subscription_has_external_browser_handoff_and_usage_stays_in_telegram():
+def test_subscription_is_direct_url_and_usage_stays_in_telegram():
     keyboard = bot._acc_action_kb("account-a", is_ssh=False, proto="vless", has_configs=True,
                                   sub_url="https://example.test/sub/token", webview_url="https://example.test/sub/webview/token")
     subscription, traffic = keyboard.inline_keyboard[0]
-    assert subscription.web_app.url == "https://example.test/sub/webview/token?open=subscription"
+    assert subscription.url == "https://example.test/sub/token?type=html"
+    assert subscription.web_app is None
     assert traffic.web_app.url == "https://example.test/sub/webview/token"
     handoff = main._subscription_browser_handoff("https://example.test/sub/token?type=html")
     assert b'app.openLink(link.href' in handoff.body and b'href="https://example.test/sub/token?type=html"' in handoff.body
     assert handoff.headers["referrer-policy"] == "no-referrer"
+
+
+def test_referral_program_remains_disabled_after_cache_reload(tmp_path, monkeypatch):
+    import contextlib
+
+    @contextlib.contextmanager
+    def database():
+        with sqlite3.connect(tmp_path / "settings.db") as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            yield connection
+
+    monkeypatch.setattr(main, "db", database)
+    monkeypatch.setattr(main, "_KV_CACHE", {})
+    monkeypatch.setattr(main, "_KV_CACHE_LOADED", False)
+    monkeypatch.setattr(main, "log", lambda *args, **kwargs: None)
+    assert main.referral_program_save(main.ReferralProgramIn(enabled=False), "operator") == {"enabled": False}
+    main.kv_invalidate_cache()
+    assert main.referral_program_get("operator") == {"enabled": False}
+    monkeypatch.setattr(main, "_load_rewards_cfg", lambda *_: pytest.fail("Referral rewards loaded while disabled"))
+    main._apply_referral_signup_reward("42", "43")
+    main._apply_referral_milestones("42")
+    main._grant_referral_on_signup("43")
 
 
 @pytest.mark.parametrize("username,protocol,expected", [

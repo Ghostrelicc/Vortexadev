@@ -70,6 +70,12 @@ function ReferralsPage() {
     placeholderData: (prev) => prev,
   });
 
+  const programKey = ["referral-program"];
+  const program = useQuery({
+    queryKey: programKey,
+    queryFn: api.referrals.program,
+  });
+
   const actualLoading = isLoading && !qc.getQueryData(["referrals-overview"]);
 
 
@@ -81,13 +87,12 @@ function ReferralsPage() {
 
   // Local editable settings
   const [form, setForm] = useState<{
-    enabled: boolean; pointsPerReferrer: number; pointsPerReferee: number;
+    pointsPerReferrer: number; pointsPerReferee: number;
     pointsOnTrial: number; pointsPerSignup: number; pointsPerUnit: number;
     maxPointsPerUser: number; maxReferralsPerUser: number;
   } | null>(null);
 
   const settings = form ?? (data?.settings ? {
-    enabled: data.settings.enabled,
     pointsPerReferrer: data.settings.pointsPerReferrer,
     pointsPerReferee: data.settings.pointsPerReferee,
     pointsOnTrial: data.settings.pointsOnTrial,
@@ -101,7 +106,6 @@ function ReferralsPage() {
     mutationFn: async () => {
       if (!settings) return;
       await api.settings.save({
-        referralEnabled: settings.enabled,
         pointsPerReferrer: settings.pointsPerReferrer,
         pointsPerReferee: settings.pointsPerReferee,
         // pointsOnTrial isn't exposed via settings API; skip until backend adds it
@@ -121,15 +125,16 @@ function ReferralsPage() {
   });
 
   const toggleEnabled = useMutation({
-    onError: (e: Error) => toast.error(e?.message || "Action failed"),
-    mutationFn: async (next: boolean) => {
-      await api.settings.save({ referralEnabled: next });
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["referrals-overview"] });
-      qc.invalidateQueries({ queryKey: ["settings"] });
+    mutationFn: api.referrals.setProgram,
+    onMutate: () => qc.cancelQueries({ queryKey: programKey }),
+    onError: (error: Error) => toast.error(error.message || "Could not save the referral program setting"),
+    onSuccess: (saved) => {
+      qc.setQueryData(programKey, saved);
+      void qc.invalidateQueries({ queryKey: ["referrals-overview"] });
+      void qc.invalidateQueries({ queryKey: ["settings"] });
     },
   });
+  const programEnabled = program.data?.enabled;
 
   const filteredLogs = useMemo(() => {
     if (!data) return [];
@@ -192,8 +197,8 @@ function ReferralsPage() {
         actions={
           <>
             <Badge variant="outline" className="mono">
-              <span className={`mr-1.5 h-1.5 w-1.5 rounded-full ${data?.settings.enabled ? "bg-success" : "bg-muted-foreground"}`} />
-              {data?.settings.enabled ? "Active" : "Disabled"}
+              <span className={`mr-1.5 h-1.5 w-1.5 rounded-full ${programEnabled ? "bg-success" : "bg-muted-foreground"}`} />
+              {program.isPending ? "Loading status…" : programEnabled === undefined ? "Status unavailable" : programEnabled ? "Active" : "Disabled"}
             </Badge>
             <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}>
               <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
@@ -227,14 +232,15 @@ function ReferralsPage() {
             <div className="flex items-center gap-3 rounded-lg border border-border/60 bg-background/60 px-3 py-2">
               <div className="text-right">
                 <div className="text-[10px] font-medium text-muted-foreground">Program</div>
-                <div className="text-sm font-medium">{settings?.enabled ? "Enabled" : "Disabled"}</div>
+                <div className="text-sm font-medium">
+                  {toggleEnabled.isPending ? "Saving…" : program.isPending ? "Loading…" : programEnabled === undefined ? "Unavailable" : programEnabled ? "Enabled" : "Disabled"}
+                </div>
               </div>
               <Switch
-                checked={!!settings?.enabled}
-                onCheckedChange={(v) => {
-                  setForm({ ...(settings as NonNullable<typeof settings>), enabled: v });
-                  toggleEnabled.mutate(v);
-                }}
+                aria-label="Referral program enabled"
+                checked={programEnabled === true}
+                disabled={programEnabled === undefined || toggleEnabled.isPending}
+                onCheckedChange={(next) => toggleEnabled.mutate(next)}
               />
             </div>
           </div>

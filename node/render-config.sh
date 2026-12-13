@@ -107,7 +107,7 @@ _claim_fronts() {
 XRAY_FRONT_TLS_PORTS="$(_claim_fronts "${XRAY_FRONT_TLS_PORTS:-443 2053 2083 2096 8443}")"
 # Plain :80 never carries raw TCP; nginx keeps it for WS/HTTP.
 XRAY_FRONT_PLAIN_PORTS="$(_claim_fronts "$(printf '%s' "${XRAY_FRONT_PLAIN_PORTS:-8080 8880 2052 2082 2095}" | tr ' ,' '\n\n' | grep -vx '80' | xargs || true)")"
-XRAY_VMESS_TCP_TLS_PORT="$(_claim_front "${XRAY_VMESS_TCP_TLS_PORT:-2087}")"
+XRAY_VMESS_TCP_TLS_PORT=0
 XRAY_VMESS_TCP_PLAIN_PORT="$(_claim_front "${XRAY_VMESS_TCP_PLAIN_PORT:-2086}")"
 
 _claim_direct_tls() {
@@ -133,6 +133,7 @@ if [ "$XRAY_VMESS_TCP_TLS_PORT" = "0" ]; then
   XRAY_VMESS_TCP_TLS_PORT="$(_claim_direct_tls 2444 2446)"
 fi
 XRAY_DIRECT_TCP_TLS_PORT="$(_claim_direct_tls 2447 2448)"
+XRAY_DIRECT_REALITY_TCP_PORT="$(_claim_direct_tls 2449 2450)"
 
 _drop_ports() {   # $1 = list, $2… = ports to remove
   local list="$1"; shift
@@ -158,6 +159,7 @@ XRAY_FRONT_TLS_PORTS="${XRAY_FRONT_TLS_PORTS}"
 XRAY_FRONT_PLAIN_PORTS="${XRAY_FRONT_PLAIN_PORTS}"
 XRAY_VMESS_TCP_TLS_PORT=${XRAY_VMESS_TCP_TLS_PORT}
 XRAY_DIRECT_TCP_TLS_PORT=${XRAY_DIRECT_TCP_TLS_PORT}
+XRAY_DIRECT_REALITY_TCP_PORT=${XRAY_DIRECT_REALITY_TCP_PORT}
 XRAY_VMESS_TCP_PLAIN_PORT=${XRAY_VMESS_TCP_PLAIN_PORT}
 FULLCHAIN=${FULLCHAIN:-}
 CERTKEY=${CERTKEY:-}
@@ -267,10 +269,8 @@ if isinstance(users, list):
         ok = xray_svc.write_safe(users)
         if not ok and previous is not None:
             cfg_path.write_text(previous)
-    port = xray_config.front_ports().get("directTls")
-    if ok and port in (2447, 2448):
-        from agent.services.wg import _fw_open
-        _fw_open(port, 0, proto="tcp", label="xray")
+    if ok:
+        xray_svc.open_direct_ports(xray_config.front_ports())
 else:
     print("render-config: no account snapshot readable, keeping current Xray config", file=sys.stderr)
 PY

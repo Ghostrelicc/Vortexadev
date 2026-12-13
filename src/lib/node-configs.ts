@@ -65,6 +65,7 @@ export const PORT_OWNERS: ReadonlyMap<number, string> = new Map<number, string>(
   [10085, "the Xray stats API"],
   [18443, "the REALITY loopback front"],
   [18445, "the REALITY xHTTP loopback"],
+  [18446, "the dedicated Trojan loopback"],
   [2086, "built-in VMess TCP (plain)"],
   [2087, "built-in VMess TCP (TLS)"],
   [2443, "direct Xray TLS"],
@@ -73,6 +74,8 @@ export const PORT_OWNERS: ReadonlyMap<number, string> = new Map<number, string>(
   [2446, "direct VMess TLS fallback"],
   [2447, "dedicated TCP TLS"],
   [2448, "dedicated TCP TLS fallback"],
+  [2449, "dedicated TCP REALITY"],
+  [2450, "dedicated TCP REALITY fallback"],
   ...[2053, 2083, 2096, 8443].map((p) => [p, "the built-in TLS front"] as [number, string]),
   ...[8080, 8880, 2052, 2082, 2095].map((p) => [p, "the built-in plain front"] as [number, string]),
   ...[10000, 10010, 10020, 10030, 10040, 10050, 10060, 10070, 10080, 10090].flatMap((b) =>

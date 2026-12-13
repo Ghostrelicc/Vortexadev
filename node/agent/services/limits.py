@@ -126,6 +126,7 @@ FLEET_TTL = 120.0
 # Keeping management SSH out of this list is intentional and non-negotiable.
 VPN_BAN_TCP_PORTS = [80, 443, 8080, 8880, 2052, 2082, 2086, 2095,
                      2053, 2083, 2087, 2096, 8443]
+DIRECT_VPN_BAN_TCP_PORTS = [2444, 2446, 2447, 2448, 2449, 2450]
 VPN_BAN_UDP_PORTS = [5667]
 
 
@@ -772,7 +773,8 @@ def _block_ip(ip: str, owner: str) -> None:
         return
     # Never emit a bare source-IP DROP here.  That would match SSH, the panel,
     # and every other host service before they can protect themselves.
-    for proto, ports in (("tcp", VPN_BAN_TCP_PORTS), ("udp", VPN_BAN_UDP_PORTS)):
+    for proto, ports in (("tcp", VPN_BAN_TCP_PORTS), ("tcp", DIRECT_VPN_BAN_TCP_PORTS),
+                         ("udp", VPN_BAN_UDP_PORTS)):
         rule = ["-s", ip, "-p", proto, "-m", "multiport", "--dports",
                 ",".join(str(port) for port in ports), "-j", "DROP"]
         if _sh(["iptables", "-C", CHAIN, *rule]) != 0:
@@ -793,7 +795,8 @@ def _unblock_ip(ip: str, owner: str | None = None) -> None:
         return
     if _banned_here(ip) - ({owner} if owner else set()):
         return
-    for proto, ports in (("tcp", VPN_BAN_TCP_PORTS), ("udp", VPN_BAN_UDP_PORTS)):
+    for proto, ports in (("tcp", VPN_BAN_TCP_PORTS), ("tcp", DIRECT_VPN_BAN_TCP_PORTS),
+                         ("udp", VPN_BAN_UDP_PORTS)):
         rule = ["-s", ip, "-p", proto, "-m", "multiport", "--dports",
                 ",".join(str(port) for port in ports), "-j", "DROP"]
         while _sh(["iptables", "-D", CHAIN, *rule]) == 0:

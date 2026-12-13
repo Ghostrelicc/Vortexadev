@@ -1274,6 +1274,12 @@ export const api = {
     async issueSubscriptionCert() { return req<any>("/settings/subscription/issue-cert", { method: "POST" }); },
   },
   referrals: {
+    program() { return req<{ enabled: boolean }>("/referrals/program"); },
+    setProgram(enabled: boolean) {
+      return req<{ enabled: boolean }>("/referrals/program", {
+        method: "PATCH", body: JSON.stringify({ enabled }),
+      });
+    },
     async overview(limit = 1000) { return req<ReferralOverview>(`/referrals/overview?limit=${limit}`); },
     async userActivity(id: string) { return req<BotUserActivity>(`/referrals/user/${id}`); },
     async listUsers(q?: string, limit = 50, offset = 0) { return req<{ items: BotUser[]; total: number }>(`/referrals/users?limit=${limit}&offset=${offset}${q ? `&q=${q}` : ""}`); },

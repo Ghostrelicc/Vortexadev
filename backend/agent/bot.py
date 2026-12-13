@@ -24,7 +24,7 @@ import uuid as _uuid
 from datetime import datetime
 
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 import httpx
 from telegram import (
@@ -801,12 +801,10 @@ def _acc_action_kb(aid: str, *, is_ssh: bool, proto: str,
     rows: List[List[InlineKeyboardButton]] = []
     info_row: List[InlineKeyboardButton] = []
     if sub_url:
-        target = sub_url + ("&" if "?" in sub_url else "?") + "type=html"
-        if private_chat and webview_url.startswith("https://"):
-            handoff = webview_url + ("&" if "?" in webview_url else "?") + "open=subscription"
-            info_row.append(InlineKeyboardButton("🌐 Open in browser", web_app=WebAppInfo(url=handoff)))
-        else:
-            info_row.append(InlineKeyboardButton("🌐 Subscription link", url=target))
+        parts = urlparse(sub_url)
+        query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "type"]
+        target = parts._replace(query=urlencode([*query, ("type", "html")])).geturl()
+        info_row.append(InlineKeyboardButton("🌐 Open subscription", url=target))
     if webview_url and private_chat and webview_url.startswith("https://"):
         info_row.append(InlineKeyboardButton("📊 View usage", web_app=WebAppInfo(url=webview_url)))
     if info_row:

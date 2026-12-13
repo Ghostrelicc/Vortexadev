@@ -391,6 +391,15 @@ def _open_port(port: int) -> None:
 
 
 _opened_ports: set[int] = set()
+
+
+def open_direct_ports(ports: dict) -> None:
+    from .wg import _fw_open
+    public = [*ports["tls"], ports["vmessTls"], ports.get("directTls"), ports.get("directRealityTcp")]
+    for port in public:
+        if port in (2443, 2444, 2445, 2446, 2447, 2448, 2449, 2450) and port not in _opened_ports:
+            _fw_open(port, 0, proto="tcp", label="xray")
+            _opened_ports.add(port)
 last_config_warnings: list[str] = []
 CONFIG_STATUS_PATH = pathlib.Path("/var/lib/autoscript-node/xray-config-status.json")
 
@@ -572,12 +581,7 @@ def apply_users(users: list[dict], policy: dict | None = None, *, keep_previous:
             _reality.ensure_env(_name)
     except Exception as _e:
         print(f"[warn] reality key setup skipped: {_e}", flush=True)
-    ports = xray_config.front_ports()
-    for port in [*ports["tls"], ports["vmessTls"], ports.get("directTls")]:
-        if port in (2443, 2444, 2445, 2446, 2447, 2448) and port not in _opened_ports:
-            from .wg import _fw_open
-            _fw_open(port, 0, proto="tcp", label="xray")
-            _opened_ports.add(port)
+    open_direct_ports(xray_config.front_ports())
     changed = xray_config.write(users or [], policy or {})
     if changed:
         checked = subprocess.run(

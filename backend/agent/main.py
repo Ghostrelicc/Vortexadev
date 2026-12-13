@@ -19667,6 +19667,8 @@ def _apply_welcome_bonus(tg_id: str) -> None:
 
 
 def _apply_referral_signup_reward(referrer_tg: str, referee_tg: str) -> None:
+    if kv_get("referral.enabled", "1") != "1":
+        return
     cfg = _load_rewards_cfg("bot.referralRewards", {})
     if cfg.get("enabled") is False:  # explicit off; default is on for back-compat
         return
@@ -19682,6 +19684,8 @@ def _apply_referral_signup_reward(referrer_tg: str, referee_tg: str) -> None:
 
 
 def _apply_referral_milestones(referrer_tg: str) -> None:
+    if kv_get("referral.enabled", "1") != "1":
+        return
     cfg = _load_rewards_cfg("bot.referralRewards", {})
     if cfg.get("enabled") is False:
         return
@@ -20066,6 +20070,8 @@ def _grant_referral_on_signup(new_user_tg_id: str) -> None:
     prevents the referrer from being paid twice for the same signup
     (once via reward:referral-signup:%, once via referral:signup:%).
     """
+    if kv_get("referral.enabled", "1") != "1":
+        return
     rr = _load_rewards_cfg("bot.referralRewards", {}) or {}
     if rr.get("enabled") is not False:
         per = (rr.get("perReferrer") or {}) if isinstance(rr, dict) else {}
@@ -25421,6 +25427,22 @@ def users_bulk(inp: UsersBulkIn, user: str = Depends(require_auth)):
 
 
 # ---- Admin: referrals overview ---------------------------------------------
+class ReferralProgramIn(BaseModel):
+    enabled: bool
+
+
+@app.get("/referrals/program")
+def referral_program_get(_: str = Depends(require_auth)):
+    return {"enabled": kv_get("referral.enabled", "1") == "1"}
+
+
+@app.patch("/referrals/program")
+def referral_program_save(inp: ReferralProgramIn, user: str = Depends(require_auth)):
+    kv_set("referral.enabled", "1" if inp.enabled else "0")
+    log("audit", "referral.program", "Referral program enabled" if inp.enabled else "Referral program disabled", actor=user)
+    return referral_program_get(user)
+
+
 @app.get("/referrals")
 def referrals_overview(limit: int = 500, _: str = Depends(require_auth)):
     """Full referral overview for the admin panel: settings snapshot, aggregate

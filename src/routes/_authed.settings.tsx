@@ -138,6 +138,7 @@ function SettingsPage() {
       // The attribution line is re-applied here so a banner saved through the
       // UI can never ship without it, whatever the textarea contained.
       const payload: any = { ...f };
+      delete payload.referralEnabled;
       if (typeof f.sshBanner === "string") payload.sshBanner = withAttribution(f.sshBanner);
       if (typeof f.sshServerMessage === "string" && f.sshServerMessage.trim()) {
         payload.sshServerMessage = withAttribution(f.sshServerMessage);

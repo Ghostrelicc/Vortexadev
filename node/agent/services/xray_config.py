@@ -129,6 +129,7 @@ NGINX_FALLBACK_H2C = 8082
 # REALITY owns public 443 then falls through two loopback-only hops.
 REALITY_XHTTP_LOOPBACK_PORT = 18445
 FRONT_TLS_LOOPBACK_PORT = 18443
+DIRECT_TROJAN_LOOPBACK_PORT = 18446
 TRUSTED_PROXY_HEADER = "X-GRVPN-Proxy"
 NGINX_VHOST = pathlib.Path("/etc/nginx/conf.d/grvpn-node.conf")
 HTTP_KINDS = ("ws", "hu", "gr", "xh", "xh1", "xhp", "xha")
@@ -224,6 +225,8 @@ def _configured_front_ports(env: dict) -> dict:
     direct = num("XRAY_DIRECT_TCP_TLS_PORT", 0)
     if direct:
         ports["directTls"] = direct
+    if "XRAY_DIRECT_REALITY_TCP_PORT" in env:
+        ports["directRealityTcp"] = num("XRAY_DIRECT_REALITY_TCP_PORT", 0)
     return ports
 
 
@@ -435,12 +438,16 @@ def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
     ports, cert, reality = front_ports(), cert_paths(), reality_settings()
     sniffing = {"enabled": sniff, "destOverride": ["http", "tls", "quic"]}
     trojan_dest, out = local_port("trojan", "tcp"), []
+    split = "directRealityTcp" in ports
+    direct_tls = ports.get("directTls") or 0
+    direct_reality = ports.get("directRealityTcp") or 0
 
     nginx_xver = 1 if nginx_fallback_proxy() else 0
 
-    def vless_front(tag: str, port: int, tls: bool, listen: str = "0.0.0.0") -> dict:
-        fallbacks = ([{"alpn": "h2", "dest": f"127.0.0.1:{NGINX_FALLBACK_H2C}", "xver": nginx_xver}] if tls else []) + [{"dest": f"127.0.0.1:{trojan_dest}", "xver": 1}]
-        clients = copy.deepcopy(buckets[("vless", "tcp")])
+    def vless_front(tag: str, port: int, tls: bool, listen: str = "0.0.0.0", *, dedicated: bool = False) -> dict:
+        fallback = DIRECT_TROJAN_LOOPBACK_PORT if dedicated else trojan_dest
+        fallbacks = ([{"alpn": "h2", "dest": f"127.0.0.1:{NGINX_FALLBACK_H2C}", "xver": nginx_xver}] if tls and not dedicated else []) + [{"dest": f"127.0.0.1:{fallback}", "xver": 1}]
+        clients = copy.deepcopy(buckets[("vless", "tcp")]) if not split or dedicated else []
         # XTLS Vision needs TLS (or REALITY); on a plaintext front it is invalid.
         if not tls:
             for client in clients: client["flow"] = ""
@@ -476,6 +483,8 @@ def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
                     # Dispatch decrypted HTTP to XHTTP rather than asking a second
                     # REALITY hop to authenticate the identical ClientHello.
                     tcp = reality_front("reality-tcp", port, "rtcp", reality["tcp"], FRONT_TLS_LOOPBACK_PORT)
+                    if split:
+                        tcp["settings"]["clients"] = []
                     tcp["settings"]["fallbacks"] = [{"dest": f"127.0.0.1:{REALITY_XHTTP_LOOPBACK_PORT}", "xver": 1}]
                     tls_settings = tcp["streamSettings"]["realitySettings"]
                     for key in ("serverNames", "shortIds"):
@@ -488,11 +497,25 @@ def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
                         tcp["streamSettings"]["realitySettings"]["xver"] = 0
                     out += [tcp, xh, vless_front("front-tls-443", FRONT_TLS_LOOPBACK_PORT, True, "127.0.0.1")]
                 else:
-                    out += [reality_front("reality-tcp", port, "rtcp", reality["tcp"], REALITY_XHTTP_LOOPBACK_PORT), reality_front("reality-xhttp", REALITY_XHTTP_LOOPBACK_PORT, "rxh", reality["xhttp"], FRONT_TLS_LOOPBACK_PORT), vless_front("front-tls-443", FRONT_TLS_LOOPBACK_PORT, True, "127.0.0.1")]
+                    tcp = reality_front("reality-tcp", port, "rtcp", reality["tcp"], REALITY_XHTTP_LOOPBACK_PORT)
+                    if split:
+                        tcp["settings"]["clients"] = []
+                    out += [tcp, reality_front("reality-xhttp", REALITY_XHTTP_LOOPBACK_PORT, "rxh", reality["xhttp"], FRONT_TLS_LOOPBACK_PORT), vless_front("front-tls-443", FRONT_TLS_LOOPBACK_PORT, True, "127.0.0.1")]
             else: out.append(vless_front(f"front-tls-{port}", port, True))
-        direct = ports.get("directTls") or 0
-        if direct and direct not in ports["tls"]:
-            out.append(vless_front(f"front-tls-{direct}", direct, True))
+        if direct_tls and direct_tls not in ports["tls"]:
+            out.append(vless_front(f"front-tls-{direct_tls}", direct_tls, True, dedicated=split))
+            if split:
+                trojan = _inbound("trojan", "tcp", buckets[("trojan", "tcp")], sniff)
+                trojan.update(tag="trojan-tcp-dedicated", port=DIRECT_TROJAN_LOOPBACK_PORT)
+                trojan["settings"].pop("fallbacks", None)
+                out.append(trojan)
+        if direct_reality and direct_tls and reality:
+            inbound = reality_front("reality-tcp-dedicated", direct_reality, "rtcp", reality["tcp"], direct_tls)
+            settings = inbound["streamSettings"]["realitySettings"]
+            settings["xver"] = 0
+            if reality["xhttp"].get("forwardDest"):
+                settings["dest"] = reality["xhttp"]["forwardDest"]
+            out.append(inbound)
     for port in ports["plain"]: out.append(vless_front(f"front-plain-{port}", port, False))
     if ports["vmessTls"] and cert[0]: out.append({"tag":"vmess-tcp-tls","listen":"0.0.0.0","port":ports["vmessTls"],"protocol":"vmess","settings":{"clients":buckets[("vmess","tcp")],"disableInsecureEncryption":False},"streamSettings":_tcp_stream(cert,["http/1.1"]),"sniffing":sniffing})
     if ports["vmessPlain"]: out.append({"tag":"vmess-tcp-plain","listen":"0.0.0.0","port":ports["vmessPlain"],"protocol":"vmess","settings":{"clients":buckets[("vmess","tcp")],"disableInsecureEncryption":False},"streamSettings":_tcp_stream(None),"sniffing":sniffing})
@@ -1031,12 +1054,16 @@ def build(users: list[dict] | None, policy: dict | None = None) -> dict:
             "settings": {"address": "127.0.0.1", "port": 10085, "network": "tcp"},
         }
     ]
+    split_fronts = "directRealityTcp" in front_ports()
     for proto in PROTOS:
         for kind in KINDS:
             # REALITY is VLESS-only and is exposed by the chained public fronts.
             if kind in ("rtcp", "rxh"):
                 continue
-            inbounds.append(_inbound(proto, kind, buckets[(proto, kind)], sniff, xhttp_mode))
+            clients = buckets[(proto, kind)]
+            if kind == "tcp" and split_fronts:
+                clients = []
+            inbounds.append(_inbound(proto, kind, clients, sniff, xhttp_mode))
     # Public raw-TCP fronts (443 / 80 / dedicated VMess ports). Appended last so
     # the loopback map above stays byte-stable for the path audit.
     inbounds.extend(_front_inbounds(buckets, sniff))

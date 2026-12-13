@@ -1,224 +1,96 @@
-<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="src/assets/reignovax-wordmark.webp">
+  <img src="docs/assets/reignovax-logo-light.png" alt="ReignovaX VPN" width="290">
+</picture>
 
-<img src="docs/assets/vortexa-hero.png" alt="GRVPN Vortexa - multi-node VPN control panel" width="100%">
+# ReignovaX VPN
 
-<br>
+ReignovaX VPN is a self-hosted control panel for managing VPN servers, customer accounts, subscriptions, and billing. The **panel** is where you sign in and manage the fleet. A **node** runs the VPN services that customers connect to. You can run both on one VPS or add separate nodes.
 
-<img src="public/vortexa-logo.png" alt="Vortexa logo" width="88">
+## Panel preview
 
-# ⚡ GRVPN Vortexa
+![ReignovaX VPN panel overview showing accounts, live connections, nodes, and traffic](docs/assets/reignovax-dashboard.png)
 
-### One panel. Every server. All your VPN users. 🌍
+*The current panel with demo data.*
 
-**The control panel for people who sell and run VPN access — accounts, servers, traffic, and billing in one fast dark console.**
+## Before you install
 
-[![Documentation](https://img.shields.io/badge/📚%20Docs-docs.ghostrelic.com-6c47ff?style=for-the-badge)](https://docs.ghostrelic.com/)
-[![Telegram](https://img.shields.io/badge/💬%20Community-@vortexagrvpn-229ED9?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/vortexagrvpn)
+- Start with a clean Linux VPS with a working systemd installation, root access, and a public IP or forwarded ports. A full KVM VPS running Ubuntu or Debian is the recommended starting point.
+- For a small panel, start with 2 vCPUs, 2 GB of RAM, and disk space for the build, database, and backups. Allow extra memory or swap for the initial build. Size VPN nodes for the traffic they will carry.
+- Have a domain you can edit and a GitHub token with read access to the private installer repository. The installer uses that token to fetch the project and apply future updates.
+- In the VPS provider firewall, allow SSH on your management port and TCP 80 and 443 for the panel. Port 80 is used by the default certificate challenge.
 
-</div>
+## Which VPS and operating systems can I use?
 
----
+| Setup | Support |
+| --- | --- |
+| **Ubuntu and Debian** | Recommended for the panel and nodes. Install on a current systemd image. |
+| **Rocky Linux, AlmaLinux, CentOS Stream, Oracle Linux, Fedora, Amazon Linux** | The installers detect `dnf` or `yum`. Availability of packages and optional VPN protocols depends on the image. |
+| **openSUSE and Arch-based distributions** | The installers recognize `zypper` and `pacman`. Use an image running systemd. |
+| **KVM, QEMU, Proxmox VM, VMware, Hyper-V, and bare metal** | Suitable when the guest controls its networking and firewall. Choose an `amd64` or `arm64` image for the broadest protocol availability. |
+| **LXC, LXD, OpenVZ, and containers** | Host restrictions can prevent VPN services from opening devices, ports, or firewall rules. A full VM is the safer choice for a traffic node. |
 
-## 🖥️ See it
+AWS and Lightsail, Google Cloud, Azure, Oracle Cloud, Hetzner, DigitalOcean, Vultr, and Contabo are examples of providers where you can choose a suitable Linux VPS. Check the instance firewall or security group separately from the Linux firewall. Standard Alpine images use OpenRC, while the installers require systemd.
 
-<div align="center">
+## Plan your domains
 
-<img src="docs/assets/screenshot-dashboard.png" alt="Vortexa dashboard: live fleet, online users and traffic" width="100%">
+Use the example names as a pattern and replace `example.com` with your own domain.
 
-<sub>**Dashboard** — your whole fleet, live users and traffic at a glance</sub>
+| Installer or panel label | Example | What it does | DNS target |
+| --- | --- | --- | --- |
+| **Panel domain / direct domain** | `panel.example.com` | Admin dashboard and panel API. Sign in at `https://panel.example.com/dash/`. | Panel VPS |
+| **Node panel domain / RPC domain** | `sg01-rpc.example.com` | A single hostname the panel uses to manage a node, push accounts, and read its status. In the node installer this field may be called `PANEL_DOMAIN`. | That node’s VPS |
+| **VPN domain / single Root VPN domain** | `sg01-vpn.example.com` | The hostname used for the node’s VPN traffic and TLS identity. Use a different name from the node RPC domain, even when both records point to the same IP. | That node’s VPS |
+| **Wildcard Root VPN domain** | `edge.example.com` | The base name entered when you choose **Wildcard root**. The resulting certificate covers names such as `sg01.edge.example.com` under `*.edge.example.com`. The concrete hostname still needs to resolve to the appropriate node. | VPN host records point to their serving nodes |
+| **Subscription domain** | `sub.example.com` | The public website where customers open or import subscriptions. The installer can reuse the panel domain. | Panel VPS |
 
-<br><br>
+Start with single hostnames and DNS-only `A` records. For a wildcard certificate, use the installer’s DNS-01 option and the credentials for your DNS provider. Keep node RPC DNS-only. Direct transports such as raw TCP TLS, TCP REALITY, and UDP need a reachable node address and the ports shown in the generated profile.
 
-<table>
-<tr>
-<td width="50%"><img src="docs/assets/screenshot-accounts.png" alt="Vortexa accounts list" width="100%"><br><sub><b>Accounts</b> — every user, protocol, expiry and quota in one list</sub></td>
-<td width="50%"><img src="docs/assets/screenshot-account-detail.png" alt="Vortexa account detail with usage and speed" width="100%"><br><sub><b>Account detail</b> — usage history, live speed, devices and configs</sub></td>
-</tr>
-</table>
+## Install the panel
 
-<br>
-
-<table>
-<tr>
-<td width="33%"><img src="docs/assets/screenshot-nodes.png" alt="Vortexa fleet of servers" width="100%"><br><sub><b>Servers</b> — health, load, protocol mix and update badges</sub></td>
-<td width="33%"><img src="docs/assets/screenshot-node-detail.png" alt="Vortexa single server detail" width="100%"><br><sub><b>Server detail</b> — NIC speed, sessions, services and live logs</sub></td>
-<td width="33%"><img src="docs/assets/screenshot-billing.png" alt="Vortexa billing and wallet" width="100%"><br><sub><b>Billing</b> — plans, invoices, wallets, coupons and referrals</sub></td>
-</tr>
-</table>
-
-</div>
-
-
----
-
-## 🚀 Why Vortexa
-
-| | | |
-|---|---|---|
-| 🌐 **Unlimited servers** | 👥 **Unlimited accounts** | 📊 **Real usage, measured on the server** |
-| One command adds a VPS to your fleet | Any protocol combo, one form | Not estimated — counted where the traffic runs |
-| 💳 **Built-in billing** | 🤖 **Telegram storefront** | 🛡️ **Blocking & routing** |
-| Plans, invoices, wallets, coupons, referrals | Users buy and renew in chat | Ads, adult, torrents, WARP, custom outbounds |
-
----
-
-## 🔌 Protocols
-
-| Protocol | Status | Best for |
-|---|---|---|
-| **SSH** | ✅ Ready | Classic tunnel clients, injectors |
-| **SSH-WS** | ✅ Ready | Restricted networks, CDN-friendly |
-| **VMess** | ✅ Ready | Broad app support |
-| **VLESS** | ✅ Ready | Lightweight, high throughput |
-| **Trojan** | ✅ Ready | Traffic that must look like plain HTTPS |
-| **ZiVPN** | ✅ Ready | UDP-based mobile clients |
-| **stunnel** | ✅ Ready | TLS wrapping for anything above |
-
-Every account can carry one protocol or all of them — you just tick boxes. Each
-server can serve a different mix, and the panel tracks who lives where. 🧠
-
----
-
-## ✨ Core features
-
-| Area | What you get |
-|---|---|
-| 👥 **Accounts** | Create in seconds, bulk create, any protocol combo, per-account server scope |
-| 📱 **Configs** | QR codes, share links, app-ready configs, auto-updating subscriptions |
-| ⏳ **Limits** | Expiry dates, data caps, speed caps, device limits, auto-suspend and renew |
-| 📈 **Monitoring** | Live online users, IPs, per-node sessions, hour/day/week/month/all-time history |
-| 🌍 **Fleet** | Node health, NIC usage, benchmarks, maintenance, per-node protocol mix |
-| 💳 **Billing** | Plans, invoices, wallets, coupons, redeem codes, gifts, referrals |
-| 🤖 **Bot** | Telegram purchase, renewal and admin alerts |
-| 🔐 **Security** | Secret panel path, per-server TLS, blocklists, full audit log |
-| 🎨 **Branding** | Custom SSH banner and post-login server message with rich layout |
-
-### 🛡️ Multi-device (IP limit) policy
-
-Settings → **IP Limit Enforcement Policy** now controls exactly what happens when an
-account is used from more devices than it is allowed:
-
-| Setting | Meaning |
-|---|---|
-| **Enforcement Action** | Warn / instant suspend / warn-then-suspend |
-| **Violation Grace Time** | Cooldown between strikes |
-| **Device Ban Duration** | How long a surplus device stays firewalled on the node before it may reconnect — default **10 minutes**, never permanent |
-| **Never-Ban IP Allowlist** | Extra addresses that are recorded but never blocked |
-
-Admin safety is enforced automatically: the IPs you use for the panel, any live SSH
-session to the panel or a node, and your own node hosts are **never** banned. A
-violation from one of those addresses is still recorded and its account sessions are
-killed, but no `iptables` DROP is installed — an IP-limit strike can never lock you
-out of your own server. When a node loses contact with the panel it falls back to
-per-node enforcement with the same rules: record, kill that account's sessions from
-the offending IP, and ban that IP for the configured window only.
-
-> The panel screenshots above are captured from a live deployment. After applying
-> this update, re-capture `docs/assets/screenshot-dashboard.png` and add
-> `docs/assets/screenshot-ip-policy.png` from your own panel's Settings tab.
-
----
-
-
-## 💻 Compatibility
-
-### Operating systems
-
-| Family | Versions | Package manager | Firewall |
-|---|---|---|---|
-| Debian | 11 / 12 / 13, Raspberry Pi OS | `apt` | UFW |
-| Ubuntu | 20.04 / 22.04 / 24.04 LTS, Mint, Pop!_OS, Kali | `apt` | UFW |
-| RHEL family | 8 / 9, Rocky, AlmaLinux, CentOS Stream, Oracle | `dnf` / `yum` | firewalld |
-| Fedora | 38+ | `dnf` | firewalld |
-| Amazon Linux | 2023 | `dnf` | firewalld |
-| SUSE | Leap / Tumbleweed, SLES 15 | `zypper` | firewalld |
-| Arch | Arch, Manjaro, EndeavourOS | `pacman` | UFW / nftables |
-| Alpine | 3.19+ (systemd images) | `apk` | nftables / iptables |
-
-Architectures: **x86_64 / amd64** and **aarch64 / arm64**; `armv7` works for nodes.
-
-### Virtualization
-
-| Platform | Panel | Node | Notes |
-|---|---|---|---|
-| KVM / QEMU, Proxmox VE | ✅ Full | ✅ Full | Recommended |
-| VMware, Xen, Hyper-V, VirtualBox | ✅ Full | ✅ Full | |
-| Bare metal | ✅ Full | ✅ Full | |
-| AWS, GCP, Azure, Oracle, Hetzner, DigitalOcean, Vultr, Contabo | ✅ Full | ✅ Full | |
-| LXC / LXD / Proxmox CT | ✅ Full | ✅ Full | Privileged container with `NET_ADMIN` |
-| OpenVZ 7 / Virtuozzo | ⚠️ Limited | ⚠️ Limited | Host kernel blocks tc / BBR |
-| Docker | ⚠️ Limited | ⚠️ Limited | Not recommended for the data plane |
-
-**Minimum box:** 1 CPU · 1 GB RAM · root access · ports 22 / 80 / 443 open.
-
----
-
-## 🚀 Install
-
-Point an `A` record for your panel address at the VPS, then run as root:
+1. Point the panel domain at the panel VPS. If you want a separate subscription domain, create its record before running the installer.
+2. SSH into the VPS and open an interactive root shell. Run the following commands. Enter your read-access GitHub token when prompted.
 
 ```bash
-export GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxx
-bash <(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
-  https://raw.githubusercontent.com/Ghostrelicc/Vortexadev/main/backend/install.sh)
+read -r -s -p "GitHub read token: " GITHUB_TOKEN
+printf '\n'
+export GITHUB_TOKEN
+curl -fSL -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+  https://raw.githubusercontent.com/Ghostrelicc/Vortexadev/main/backend/install.sh \
+  -o reignovax-install.sh && bash ./reignovax-install.sh
+unset GITHUB_TOKEN
 ```
 
-It asks four things — hostname, admin username and password, whether this box
-also carries VPN traffic, and (optional) Telegram bot details. ☕
+3. Enter the panel domain and admin credentials, then choose where subscription links are hosted. Choose the optional **local node** if this same VPS should carry VPN traffic. Have its separate RPC and VPN hostnames ready.
+4. Open `https://panel.example.com/dash/` using your real panel domain. Sign in and confirm the panel is reachable with `reignovax doctor --check`.
 
-Reinstalling on a box that already ran it?
+## Add another VPN server
 
-```bash
-./uninstall.sh --yes
-./install.sh --fresh
-```
+1. Create DNS-only `A` records for the node’s RPC and VPN hostnames. Both should point to the new VPS.
+2. In the panel, open **Nodes → Add node** and enter the node’s address and hostnames. Record the agent port and use the node’s **Install** action to get its enrollment command.
+3. Run the generated command as root on that node. Allow the agent port from the panel in the provider firewall, along with the client ports for the services you enabled.
+4. Wait for the node to show online. Create a test account, assign it to the node, and connect using that node’s subscription profile.
 
----
+Node listener ports can vary with the installed protocols and port availability. Use the generated client profiles and the node’s displayed agent port when setting firewall rules. Common UDP defaults are **5667** for ZiVPN, **51820** for WireGuard, and **51821** for AmneziaWG.
 
-## 🔄 Updates
+## Features
 
-| | |
-|---|---|
-| 🔔 **Panel** | Tells you when a newer version exists — `reignovax update` |
-| 🖱️ **Servers** | Show an **Update available** badge — `reignovax update-nodes` |
-| 🧩 **Your data** | Accounts, usage history and settings are never touched |
+- **Accounts and subscriptions** with node assignments, QR codes, share links, expiry dates, and data, device, and speed limits where the protocol supports them.
+- **VPN services** including VLESS, VMess, Trojan, SSH, SSH over WebSocket, and ZiVPN. Optional node services include WireGuard, AmneziaWG, and Telegram MTProto. Xray transports include TCP TLS, REALITY, WebSocket, xHTTP, and gRPC depending on the protocol.
+- **Fleet monitoring and routing** with node health, sessions, usage, benchmarks, custom outbounds, and per-node routing.
+- **Billing and Telegram** with plans, invoices, wallets, payment review, referrals, and a support inbox. Billing and referral features are available in Advanced mode.
 
-**Current server (node) version: `2.3.0`.** Every server reports its own version
-to the panel; anything older than this shows an **Update available** badge.
+## Update and troubleshoot
 
-| Version | What changed on your servers |
-|---|---|
-| **2.3.0** | Service logs open instantly instead of failing with a timeout |
-| 2.2.0 | Idle servers stopped counting panel traffic as VPN traffic |
-| 2.1.0 | Servers keep their identity when renamed — usage history stays attached |
-| 2.0.0 | Clean identity rebuild (reinstall required) |
+| Command | Purpose |
+| --- | --- |
+| `reignovax doctor --check` | Check panel health. |
+| `reignovax logs` | Inspect service logs. |
+| `reignovax backup` | Create a backup before maintenance. |
+| `reignovax update` | Update the panel. |
+| `reignovax node status` | List managed nodes and their status. |
+| `reignovax update-nodes` | Update the managed nodes. |
 
----
+Use updates for an existing installation. For a reinstall that must retain accounts and settings, make a backup and use the installer’s `--keep-data` option.
 
-## 🧰 Commands
-
-| Command | What it does |
-|---|---|
-| `reignovax` | 📋 Menu |
-| `reignovax status` | 💚 Health check |
-| `reignovax update` | ⬆️ Update the panel |
-| `reignovax update-nodes` | 🌐 Update every server |
-| `reignovax doctor` | 🩺 Fix panel reachability |
-| `reignovax backup` | 💾 Snapshot config + database |
-| `reignovax set-domain` | 🌍 Change the panel address |
-| `reignovax reset-pass` | 🔑 New admin password |
-| `reignovax uninstall` | 🧹 Remove everything |
-
----
-
-<div align="center">
-
-### 📚 Everything else lives in the docs
-
-## [**docs.ghostrelic.com**](https://docs.ghostrelic.com/)
-
-[![Read the docs](https://img.shields.io/badge/Read%20the%20full%20documentation-docs.ghostrelic.com-6c47ff?style=for-the-badge&logo=readthedocs&logoColor=white)](https://docs.ghostrelic.com/)
-
-<sub>💬 Questions? Join <a href="https://t.me/vortexagrvpn">@vortexagrvpn</a> on Telegram.</sub>
-
-</div>
+[Deployment and rollback](DEPLOY.md) · [Installation details](docs/installation.md) · [Compatibility notes](docs/compatibility.md) · [Troubleshooting](docs/troubleshooting.md)

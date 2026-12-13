@@ -230,3 +230,77 @@ def test_end_to_end_traffic(tmp_path, monkeypatch, shared, forward):
             p.terminate()
         out = srv.communicate(timeout=5)[0].decode(errors="replace")
         print(out[-3000:])
+
+
+
+@pytest.mark.skipif(not HAVE_XRAY, reason="xray binary not available")
+def test_split_raw_tcp_transfers_more_than_a_handshake(tmp_path, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    def free_port():
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            return probe.getsockname()[1]
+
+    body = b"split-transport-payload" * 8192
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    web_port, tls_port, reality_port = (free_port() for _ in range(3))
+    _setup_env(tmp_path, monkeypatch, shared=True)
+    front = tmp_path / "front.env"
+    front.write_text(front.read_text().replace("XRAY_FRONT_TLS_PORTS=443", f"XRAY_FRONT_TLS_PORTS={web_port}")
+                     + f"XRAY_DIRECT_TCP_TLS_PORT={tls_port}\nXRAY_DIRECT_REALITY_TCP_PORT={reality_port}\n")
+    facts = reality.public_params()
+    config = _build()
+    for inbound in config["inbounds"]:
+        inbound["listen"] = "127.0.0.1"
+
+    def start(name, config):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(config))
+        out = (tmp_path / f"{name}.log").open("w")
+        output.append(out)
+        proc = subprocess.Popen([XRAY, "run", "-c", str(path)], stdout=out, stderr=out)
+        processes.append(proc)
+
+    processes, output = [], []
+    try:
+        start("server", config)
+        _wait(tls_port)
+        _wait(reality_port)
+        tcp = facts["tcp"]
+        variants = {
+            "tls": _vless({"network": "tcp", "security": "tls",
+                           "tlsSettings": {"serverName": SNI, "pinnedPeerCertSha256": PIN[0], "fingerprint": "chrome"}},
+                          "xtls-rprx-vision", tls_port),
+            "reality": _vless({"network": "tcp", "security": "reality",
+                               "realitySettings": {"serverName": tcp["serverName"], "publicKey": tcp["publicKey"],
+                                                   "shortId": tcp["shortId"], "fingerprint": "chrome"}},
+                              "xtls-rprx-vision", tcp["port"]),
+        }
+        for name, outbound in variants.items():
+            socks = free_port()
+            start(name, _client(outbound, socks))
+            _wait(socks)
+            result = subprocess.run(["curl", "-sS", "--fail", "--noproxy", "", "--max-time", "8",
+                                     "--socks5-hostname", f"127.0.0.1:{socks}",
+                                     f"http://127.0.0.1:{server.server_port}/"], capture_output=True)
+            assert result.returncode == 0 and result.stdout == body, (name, result.stderr)
+    finally:
+        for proc in processes:
+            proc.terminate()
+            proc.wait(timeout=5)
+        for out in output:
+            out.close()
+        server.shutdown()
+        server.server_close()
