@@ -375,9 +375,13 @@ def _port_owner(port: int) -> str:
 
 def _open_port(port: int) -> None:
     cmds: list[list[str]] = []
-    if shutil.which("ufw"):
+    if shutil.which("ufw") and "Status: active" in subprocess.run(
+        ["ufw", "status"], capture_output=True, text=True, timeout=5
+    ).stdout:
         cmds.append(["ufw", "allow", f"{port}/tcp", "comment", "grvpn-config"])
-    elif shutil.which("firewall-cmd"):
+    elif shutil.which("firewall-cmd") and subprocess.run(
+        ["firewall-cmd", "--state"], capture_output=True, timeout=5
+    ).returncode == 0:
         cmds += [["firewall-cmd", "--permanent", f"--add-port={port}/tcp"], ["firewall-cmd", "--reload"]]
     elif shutil.which("iptables"):
         if subprocess.run(["iptables", "-C", "INPUT", "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"],
@@ -573,8 +577,8 @@ def apply_users(users: list[dict], policy: dict | None = None, *, keep_previous:
     except Exception as _e:
         print(f"[warn] reality key setup skipped: {_e}", flush=True)
     ports = xray_config.front_ports()
-    for port in [*ports["tls"], ports["vmessTls"]]:
-        if port in (2443, 2444, 2445, 2446) and port not in _opened_ports:
+    for port in [*ports["tls"], ports["vmessTls"], ports.get("directTls")]:
+        if port in (2443, 2444, 2445, 2446, 2447, 2448) and port not in _opened_ports:
             _open_port(port)
             _opened_ports.add(port)
     changed = xray_config.write(users or [], policy or {})

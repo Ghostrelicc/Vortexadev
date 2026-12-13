@@ -113,6 +113,9 @@ XRAY_VMESS_TCP_PLAIN_PORT="$(_claim_front "${XRAY_VMESS_TCP_PLAIN_PORT:-2086}")"
 _claim_direct_tls() {
   local port owner
   for port in "$@"; do
+    case " $XRAY_FRONT_TLS_PORTS $XRAY_FRONT_PLAIN_PORTS $XRAY_VMESS_TCP_TLS_PORT $XRAY_VMESS_TCP_PLAIN_PORT " in
+      *" $port "*) continue ;;
+    esac
     [ "$(_claim_front "$port")" != "0" ] || continue
     owner="$(ss -ltnpH "sport = :$port" 2>/dev/null || true)"
     if [ -z "$owner" ] || [[ "$owner" == *'("xray",'* ]]; then
@@ -129,6 +132,7 @@ fi
 if [ "$XRAY_VMESS_TCP_TLS_PORT" = "0" ]; then
   XRAY_VMESS_TCP_TLS_PORT="$(_claim_direct_tls 2444 2446)"
 fi
+XRAY_DIRECT_TCP_TLS_PORT="$(_claim_direct_tls 2447 2448)"
 
 _drop_ports() {   # $1 = list, $2… = ports to remove
   local list="$1"; shift
@@ -140,7 +144,7 @@ _drop_ports() {   # $1 = list, $2… = ports to remove
   done
   printf '%s' "$(printf '%s' "$out" | xargs || true)"
 }
-CF_TLS_PORTS="$(_drop_ports "$CF_TLS_PORTS" $XRAY_FRONT_TLS_PORTS "$XRAY_VMESS_TCP_TLS_PORT")"
+CF_TLS_PORTS="$(_drop_ports "$CF_TLS_PORTS" $XRAY_FRONT_TLS_PORTS "$XRAY_VMESS_TCP_TLS_PORT" "$XRAY_DIRECT_TCP_TLS_PORT")"
 CF_PLAIN_PORTS="$(_drop_ports "$CF_PLAIN_PORTS" $XRAY_FRONT_PLAIN_PORTS "$XRAY_VMESS_TCP_PLAIN_PORT")"
 
 # The agent reads /etc/default/autoscript-node-front when it renders the Xray
@@ -153,6 +157,7 @@ write_front_env() {
 XRAY_FRONT_TLS_PORTS="${XRAY_FRONT_TLS_PORTS}"
 XRAY_FRONT_PLAIN_PORTS="${XRAY_FRONT_PLAIN_PORTS}"
 XRAY_VMESS_TCP_TLS_PORT=${XRAY_VMESS_TCP_TLS_PORT}
+XRAY_DIRECT_TCP_TLS_PORT=${XRAY_DIRECT_TCP_TLS_PORT}
 XRAY_VMESS_TCP_PLAIN_PORT=${XRAY_VMESS_TCP_PLAIN_PORT}
 FULLCHAIN=${FULLCHAIN:-}
 CERTKEY=${CERTKEY:-}

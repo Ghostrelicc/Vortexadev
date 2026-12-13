@@ -220,6 +220,7 @@ def _configured_front_ports(env: dict) -> dict:
         "plain": nums("XRAY_FRONT_PLAIN_PORTS", "XRAY_FRONT_PLAIN_PORT", DEFAULT_FRONT_PLAIN_PORTS),
         "vmessTls": num("XRAY_VMESS_TCP_TLS_PORT", DEFAULT_VMESS_TCP_TLS_PORT),
         "vmessPlain": num("XRAY_VMESS_TCP_PLAIN_PORT", DEFAULT_VMESS_TCP_PLAIN_PORT),
+        "directTls": num("XRAY_DIRECT_TCP_TLS_PORT", 0),
     }
 
 
@@ -486,6 +487,9 @@ def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
                 else:
                     out += [reality_front("reality-tcp", port, "rtcp", reality["tcp"], REALITY_XHTTP_LOOPBACK_PORT), reality_front("reality-xhttp", REALITY_XHTTP_LOOPBACK_PORT, "rxh", reality["xhttp"], FRONT_TLS_LOOPBACK_PORT), vless_front("front-tls-443", FRONT_TLS_LOOPBACK_PORT, True, "127.0.0.1")]
             else: out.append(vless_front(f"front-tls-{port}", port, True))
+        direct = ports.get("directTls") or 0
+        if direct and direct not in ports["tls"]:
+            out.append(vless_front(f"front-tls-{direct}", direct, True))
     for port in ports["plain"]: out.append(vless_front(f"front-plain-{port}", port, False))
     if ports["vmessTls"] and cert[0]: out.append({"tag":"vmess-tcp-tls","listen":"0.0.0.0","port":ports["vmessTls"],"protocol":"vmess","settings":{"clients":buckets[("vmess","tcp")],"disableInsecureEncryption":False},"streamSettings":_tcp_stream(cert,["http/1.1"]),"sniffing":sniffing})
     if ports["vmessPlain"]: out.append({"tag":"vmess-tcp-plain","listen":"0.0.0.0","port":ports["vmessPlain"],"protocol":"vmess","settings":{"clients":buckets[("vmess","tcp")],"disableInsecureEncryption":False},"streamSettings":_tcp_stream(None),"sniffing":sniffing})

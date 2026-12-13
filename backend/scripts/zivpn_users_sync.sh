@@ -45,4 +45,8 @@ if [[ "$rc" -ne 0 ]]; then
   exit "$rc"
 fi
 
-systemctl restart grvpn-zivpn.service 2>/dev/null || true
+if systemctl is-active --quiet zivpn.service; then
+  systemctl restart zivpn.service
+else
+  systemctl restart grvpn-zivpn.service 2>/dev/null || true
+fi

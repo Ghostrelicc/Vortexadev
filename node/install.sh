@@ -912,9 +912,7 @@ fi
 
 # --- ZIVPN: upstream releases a static binary. Install it once + register a
 #     systemd unit that reads /etc/zivpn/config.json (agent-managed).
-if command -v zivpn >/dev/null 2>&1 || [ -x /usr/local/bin/zivpn ]; then
-  info "zivpn        ${C_GREEN}already installed${C_RESET}"
-else
+if [ ! -x /usr/local/bin/zivpn ]; then
   info "zivpn        downloading binary"
   ARCH="$(uname -m)"; case "$ARCH" in x86_64|amd64) ZARCH=amd64 ;; aarch64|arm64) ZARCH=arm64 ;; *) ZARCH="" ;; esac
   # Upstream has renamed the release asset several times; try every known name
@@ -935,12 +933,19 @@ else
     done
     return 1
   }
-  if [ -n "$ZARCH" ] && zivpn_fetch; then
-    chmod +x /usr/local/bin/zivpn
+  if [ -z "$ZARCH" ] || ! zivpn_fetch; then
+    warn "zivpn download failed for arch ${ARCH:-unknown} — skipping"
+  fi
+fi
+if [ -x /usr/local/bin/zivpn ]; then
     install -d -m 0755 /etc/zivpn
-    [ -f /etc/zivpn/config.json ] || cat >/etc/zivpn/config.json <<'ZCFG'
-{ "listen": ":5667", "cert": "/etc/zivpn/zivpn.crt", "key": "/etc/zivpn/zivpn.key", "obfs": "zivpn", "auth": { "mode": "passwords", "config": ["zi"] } }
+  if [ ! -f /etc/zivpn/config.json ]; then
+    zivpn_unused="__grvpn_disabled_$(openssl rand -hex 24)"
+    (umask 077; cat >/etc/zivpn/config.json <<ZCFG
+{ "listen": ":5667", "cert": "/etc/zivpn/zivpn.crt", "key": "/etc/zivpn/zivpn.key", "obfs": "zivpn", "auth": { "mode": "passwords", "config": ["$zivpn_unused", "$zivpn_unused"] } }
 ZCFG
+    )
+  fi
     if [ ! -f /etc/zivpn/zivpn.crt ]; then
       openssl req -x509 -nodes -sha384 -newkey ec:<(openssl ecparam -name secp384r1) \
         -keyout /etc/zivpn/zivpn.key -out /etc/zivpn/zivpn.crt -days 3650 \
@@ -964,9 +969,6 @@ UNIT
     systemctl daemon-reload
     systemctl enable zivpn >/dev/null 2>&1 || true
     info "zivpn        ${C_GREEN}installed${C_RESET}"
-  else
-    warn "zivpn download failed for arch ${ARCH:-unknown} — skipping"
-  fi
 fi
 
 # --- WireGuard / AmneziaWG --------------------------------------------------

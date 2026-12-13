@@ -2386,6 +2386,14 @@ def _clean_reality(raw: Any) -> dict:
     out: dict = {}
     if not isinstance(raw, dict):
         return out
+    address = _direct_dial_ip(raw.get("directAddress"), "")
+    if address and ":" not in address:
+        out["directAddress"] = address
+    zivpn = raw.get("zivpn")
+    if isinstance(zivpn, dict):
+        port = zivpn.get("port")
+        if type(port) is int and 0 < port <= 65535:
+            out["zivpn"] = {"port": port, "obfs": str(zivpn.get("obfs") or "zivpn")[:128]}
     front_ports = raw.get("tcpTlsPorts")
     if isinstance(front_ports, list):
         out["tcpTlsPorts"] = [p for p in front_ports[:16] if type(p) is int and 0 < p <= 65535]
@@ -3246,16 +3254,17 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
         def emit(net: str, sec: str, port: int, mode: str = "", *, label: str = "",
                  remark: str = "", link: str = "", reality_sni: str = "") -> None:
             tls = sec == "tls"
+            dial = (reality.get("directAddress") or host) if net == "tcp" or net in _REALITY_TRANSPORTS else host
             if not link:
                 tag = remark or _profile_remark(proto, username, net, tls=tls, port=port,
                                                 mode=mode, host=host, node=node_label)
                 if proto == "vmess":
                     link = _vmess_link_tcp(username, host, port, uid, tls=tls, network=net,
-                                           mode=mode, address=host, sni=host if tls else "",
+                                           mode=mode, address=dial, sni=host if tls else "",
                                            remark=tag, flow=(a.get("flow") or ""))
                 else:
                     link = _xray_uri(proto, username, host, port, uid, tls=tls, network=net,
-                                     mode=mode, address=host, sni=host if tls else "",
+                                     mode=mode, address=dial, sni=host if tls else "",
                                      remark=tag, flow=(a.get("flow") or ""))
             transport_label = {"ws": "WS", "xhttp": "xHTTP", "httpupgrade": "HTTPUpgrade",
                                "tcp": "TCP", "grpc": "gRPC",
@@ -3273,7 +3282,7 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                 "security": "reality" if net.startswith("reality") else ("tls" if tls else "none"),
                 "mode": mode,
                 "host": host,
-                "address": host,
+                "address": dial,
                 "sni": reality_sni or (host if tls else ""),
                 "port": port,
                 "path": _xray_path(proto, "xhttp", "stream-one") if net == "reality-xhttp" else _xray_path(proto, net, mode),
@@ -3296,7 +3305,7 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                 kind = "TCP" if net == "reality-tcp" else "XHTTP - stream-one"
                 label = f"{node_label} - VLESS - {kind} - REALITY - {username}".strip()
                 try:
-                    link = _reality_uri(username, host, uid, net, hop,
+                    link = _reality_uri(username, reality.get("directAddress") or host, uid, net, hop,
                                         flow=str(a.get("flow") or ""), remark=label)
                 except Exception:
                     continue
@@ -3403,17 +3412,21 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
             zi = json.loads(Path("/etc/grvpn/tunnels.zivpn.json").read_text())
         except Exception:
             zi = {}
-        z_port = int(zi.get("port") or 5667)
-        z_obfs = zi.get("obfs") or "zivpn"
         z_user = a["username"]
         # Every account has its OWN UDP password. Revoking / expiring the
         # account removes just that password from the daemon; other users
         # keep working. Username is a panel reference only — not on the wire.
         z_pass = (a.get("password") or "").strip()
 
-        def _zi_profile(nhost: str, nlabel: str, nid: str) -> dict[str, Any]:
-            z_sni = zi.get("sni") or zi.get("domain") or nhost
-            text = ("Server: " + nhost + "\r\n"
+        def _zi_profile(nhost: str, nlabel: str, nid: str, aliases: tuple[str, ...] = ()) -> dict[str, Any]:
+            local = nid == LOCAL_NODE_ID
+            facts = _reality_for_node(nid, aliases)
+            reported = facts.get("zivpn") or {}
+            dial = facts.get("directAddress") or nhost
+            z_port = int(reported.get("port") or (zi.get("port") if local else None) or 5667)
+            z_obfs = reported.get("obfs") or zi.get("obfs") or "zivpn"
+            z_sni = (zi.get("sni") or zi.get("domain") or nhost) if local else nhost
+            text = ("Server: " + dial + "\r\n"
                     "Port: " + str(z_port) + " (UDP)\r\n"
                     "UDP password: " + z_pass + "\r\n"
                     "SNI: " + z_sni + "\r\n"
@@ -3422,9 +3435,9 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
             row: dict[str, Any] = {
                 "label": f"ZIVPN · UDP :{z_port}",
                 "network": "zivpn", "security": "tls",
-                "host": nhost, "port": z_port, "path": "",
+                "host": dial, "address": dial, "sni": z_sni, "port": z_port, "path": "",
                 "username": z_user, "password": z_pass,
-                "link": f"zivpn://:{quote(z_pass)}@{nhost}:{z_port}?sni={quote(z_sni)}&obfs={quote(z_obfs)}",
+                "link": f"zivpn://:{quote(z_pass, safe='')}@{dial}:{z_port}?sni={quote(z_sni, safe='')}&obfs={quote(z_obfs, safe='')}",
                 "text": text,
             }
             if nlabel:
@@ -3433,12 +3446,11 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
                 row["nodeId"] = nid
             return row
 
-        rows = [_zi_profile(host, "", "")] if _fleet_local_allowed(a) else []
-        _skip = {(host or "").lower(), (_local_node_host() or "").lower()}
-        for fnode in _fleet_nodes_for_account(a, _skip):
+        rows = [_zi_profile(host, "", LOCAL_NODE_ID)] if _fleet_local_allowed(a) else []
+        for fnode in _fleet_nodes_for_account(a, set(), by_host=False):
             rows.append(_zi_profile(fnode["host"],
                                     fnode["label"] or node_display_label(fnode["host"]),
-                                    fnode["id"]))
+                                    fnode["id"], tuple(fnode.get("aliases") or ())))
         return rows
 
 
@@ -3453,6 +3465,10 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         remark = _profile_remark(proto, a["username"], network, tls=tls, port=port,
                                  mode=mode, host=origin_host)
         link_dial_host = _xray_link_dial(dial_host, origin_host, network, tls)
+        if network == "tcp" and not a.get("cdnOnly"):
+            direct = _reality_for_node(LOCAL_NODE_ID).get("directAddress")
+            if direct:
+                link_dial_host = dial_host = direct
         if proto == "vmess":
             link = _vmess_link_tcp(a["username"], origin_host, port, uid, tls=tls, network=network,
                                    mode=mode, address=link_dial_host, sni=origin_host, remark=remark,
@@ -3634,16 +3650,20 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
 
     def _mk_node(fnode: dict, port: int, tls: bool, network: str, mode: str = ""):
         nhost = fnode["host"]
+        dial = nhost
+        if network == "tcp" and not a.get("cdnOnly"):
+            facts = _reality_for_node(fnode["id"], tuple(fnode.get("aliases") or ()))
+            dial = facts.get("directAddress") or nhost
         nlabel = fnode["label"] or node_display_label(nhost)
         remark = _profile_remark(proto, a["username"], network, tls=tls, port=port,
                                  mode=mode, host=nhost, node=nlabel)
         if proto == "vmess":
             link = _vmess_link_tcp(a["username"], nhost, port, uid, tls=tls, network=network,
-                                   mode=mode, address=nhost, sni=nhost, remark=remark,
+                                   mode=mode, address=dial, sni=nhost, remark=remark,
                              flow=(a.get("flow") or ""))
         else:
             link = _xray_uri(proto, a["username"], nhost, port, uid, tls=tls, network=network,
-                             mode=mode, address=nhost, sni=nhost, remark=remark,
+                             mode=mode, address=dial, sni=nhost, remark=remark,
                              flow=(a.get("flow") or ""))
         label = f"{proto.upper()} · {_TP_LABEL.get(network, network.upper())}"
         if mode:
@@ -3652,7 +3672,7 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         return {
             "label": label, "node": nlabel, "nodeId": fnode["id"],
             "network": network, "security": "tls" if tls else "none", "mode": mode,
-            "host": nhost, "address": nhost, "sni": nhost if tls else "",
+            "host": nhost, "address": dial, "sni": nhost if tls else "",
             "port": port, "path": _xray_path(proto, network, mode),
             "link": link, "text": link,
         }
@@ -3736,20 +3756,21 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
             _r_targets.append((fnode["id"], fnode["host"], fnode["label"] or node_display_label(fnode["host"]), tuple(fnode.get("aliases") or ())))
         for _nid, _nhost, _nlabel, _aliases in _r_targets:
             _rp = _reality_for_node(_nid, _aliases)
+            dial = (_rp.get("directAddress") if not a.get("cdnOnly") else None) or _nhost
             for network in _REALITY_TRANSPORTS:
                 hop = _rp.get("tcp" if network == "reality-tcp" else "xhttp")
                 if network not in allowed or not hop:
                     continue
                 kind = "TCP" if network == "reality-tcp" else "xHTTP · stream-one"
                 remark = f"{_nlabel} - VLESS - {kind} - REALITY - {a['username']}"
-                link = _reality_uri(a["username"], _nhost, uid, network, hop,
+                link = _reality_uri(a["username"], dial, uid, network, hop,
                                     flow=(a.get("flow") or ""), remark=remark)
                 port = hop.get("port") or 443
                 out.append({
                     "label": f"VLESS · {kind} · REALITY :{port}", "node": _nlabel, "nodeId": _nid,
                     "network": network, "security": "reality",
                     "mode": "stream-one" if network == "reality-xhttp" else "",
-                    "host": _nhost, "address": _nhost, "sni": hop["serverName"], "port": port,
+                    "host": _nhost, "address": dial, "sni": hop["serverName"], "port": port,
                     "path": _xray_path("vless", "xhttp", "stream-one") if network == "reality-xhttp" else "",
                     "link": link, "text": link,
                 })

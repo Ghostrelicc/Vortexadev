@@ -69,7 +69,14 @@ def _install_complete() -> bool:
 def _reality_public() -> dict:
     try:
         from .services import reality
-        return reality.public_params()
+        facts = reality.public_params()
+        address = _own_public_ip()
+        if address:
+            facts["directAddress"] = address
+        info = zivpn_svc.public_info()
+        if info:
+            facts["zivpn"] = info
+        return facts
     except Exception:
         return {}
 
@@ -729,6 +736,7 @@ def _apply_user_set_unlocked(users: dict, rev: str) -> None:
         _known_zivpn_ids.clear()
         _known_zivpn_ids.update(ids_now)
     except Exception as e:
+        apply_errors.append("zivpn: %s" % e)
         print(f"[warn] zivpn user apply failed: {e}", flush=True)
     try:
         # Blocked accounts (expired / over quota / suspended) are absent from

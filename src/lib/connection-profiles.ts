@@ -686,7 +686,7 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
         const label = `${flagFor(cc)} ${countryName(cc) || cc} - VLESS - ${kind} - REALITY - ${a.username}`.trim();
         const link = realityLink({
           uuid: a.uuid ?? "",
-          host,
+          host: (!a.cdnOnly && r?.directAddress) || host,
           net,
           hop,
           flow: String((a as { flow?: string }).flow ?? ""),
@@ -769,7 +769,8 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
         // addresses advertised on top of it — never a replacement, otherwise a
         // global (all-nodes) host made every node emit the master's domain.
         const seeds: Array<{ addr: string; name: string; sni?: string; allowInsecure?: boolean }> = [
-          { addr: slotHost, name: "" },
+          { addr: net === "tcp" && !a.cdnOnly && !resolved.host
+              ? realityForNode([n.id, n.uuid])?.directAddress || slotHost : slotHost, name: "" },
           // Per-node hosts (panel → Hosts). Scoped to THIS node only.
           ...nodeHostSeeds(n.id, a.protocol, net, sec).filter((h) => h.addr !== slotHost),
           ...hostSlotAddresses(

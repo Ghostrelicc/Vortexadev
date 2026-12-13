@@ -241,9 +241,13 @@ zivpn_install() {
   fi
   clear_off
   install -d -m 0755 /etc/zivpn
-  [ -f /etc/zivpn/config.json ] || cat >/etc/zivpn/config.json <<'ZCFG'
-{ "listen": ":5667", "cert": "/etc/zivpn/zivpn.crt", "key": "/etc/zivpn/zivpn.key", "obfs": "zivpn", "auth": { "mode": "passwords", "config": ["zi"] } }
+  if [ ! -f /etc/zivpn/config.json ]; then
+    zivpn_unused="__grvpn_disabled_$(openssl rand -hex 24)"
+    (umask 077; cat >/etc/zivpn/config.json <<ZCFG
+{ "listen": ":5667", "cert": "/etc/zivpn/zivpn.crt", "key": "/etc/zivpn/zivpn.key", "obfs": "zivpn", "auth": { "mode": "passwords", "config": ["$zivpn_unused", "$zivpn_unused"] } }
 ZCFG
+    )
+  fi
   if [ -e /usr/local/etc/xray/fullchain.pem ] && [ -e /usr/local/etc/xray/privkey.pem ] && command -v jq >/dev/null 2>&1; then
     local t; t="$(mktemp)"
     jq --arg c "$(readlink -f /usr/local/etc/xray/fullchain.pem)" --arg k "$(readlink -f /usr/local/etc/xray/privkey.pem)" \

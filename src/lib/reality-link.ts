@@ -7,6 +7,7 @@
 
 import { realityTcpSpiderPath } from "@/lib/node-configs";
 import { XHTTP_MODE_PATHS } from "@/lib/client-paths";
+import { isPrivateAddress } from "@/lib/transport-ports";
 import { isRealityKey, isFullRealityShortId } from "@/lib/reality-validation";
 
 export type RealityHop = {
@@ -22,6 +23,7 @@ export type NodeReality = {
   xhttp?: RealityHop;
   tcpTlsPorts?: number[];
   vmessTcpTlsPort?: number;
+  directAddress?: string;
 };
 
 function validPort(port: unknown): port is number {
@@ -51,10 +53,14 @@ export function setRealityParams(map: unknown): void {
       const tcp = cleanHop(r?.tcp);
       const xhttp = cleanHop(r?.xhttp);
       const tcpTlsPorts = Array.isArray(r?.tcpTlsPorts) ? r.tcpTlsPorts.filter(validPort).slice(0, 16) : undefined;
-      if (tcp || xhttp || tcpTlsPorts) next[id] = {
+      const address = String(r?.directAddress ?? "");
+      const directAddress = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(address) &&
+        address.split(".").every((part) => Number(part) <= 255) && !isPrivateAddress(address) ? address : undefined;
+      if (tcp || xhttp || tcpTlsPorts || directAddress) next[id] = {
         tcp,
         xhttp,
         tcpTlsPorts,
+        directAddress,
         vmessTcpTlsPort: validPort(r?.vmessTcpTlsPort) ? r.vmessTcpTlsPort : undefined,
       };
     }
@@ -73,7 +79,7 @@ export function realityForNode(ids: Array<string | undefined>, _nodeHost?: strin
     if (!id) continue;
     tcp ??= cache[id]?.tcp;
     xhttp ??= cache[id]?.xhttp;
-    if (!front && cache[id]?.tcpTlsPorts) front = cache[id];
+    if (!front && (cache[id]?.tcpTlsPorts || cache[id]?.directAddress)) front = cache[id];
     if (tcp && xhttp && front) break;
   }
   return tcp || xhttp || front ? { ...front, tcp, xhttp } : undefined;

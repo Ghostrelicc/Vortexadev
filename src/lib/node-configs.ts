@@ -71,6 +71,8 @@ export const PORT_OWNERS: ReadonlyMap<number, string> = new Map<number, string>(
   [2444, "direct VMess TLS"],
   [2445, "direct Xray TLS fallback"],
   [2446, "direct VMess TLS fallback"],
+  [2447, "dedicated TCP TLS"],
+  [2448, "dedicated TCP TLS fallback"],
   ...[2053, 2083, 2096, 8443].map((p) => [p, "the built-in TLS front"] as [number, string]),
   ...[8080, 8880, 2052, 2082, 2095].map((p) => [p, "the built-in plain front"] as [number, string]),
   ...[10000, 10010, 10020, 10030, 10040, 10050, 10060, 10070, 10080, 10090].flatMap((b) =>

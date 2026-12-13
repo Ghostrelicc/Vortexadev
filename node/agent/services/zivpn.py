@@ -1,35 +1,78 @@
 import json
 import pathlib
+import secrets
 import subprocess
+import tempfile
 import time
+from threading import RLock
 
 CONFIG = pathlib.Path("/etc/zivpn/config.json")
+_CONFIG_LOCK = RLock()
+_FW_PORTS: set[int] = set()
+
+
+def _listen_port(cfg: dict) -> int:
+    value = str(cfg.get("listen") or "").rsplit(":", 1)[-1]
+    port = int(value) if value.isdecimal() and len(value) <= 5 else 0
+    return port if 0 < port <= 65535 else 0
+
+
+def public_info() -> dict:
+    from . import svcoff
+    try:
+        cfg = json.loads(CONFIG.read_text())
+        port = _listen_port(cfg)
+        if port and not svcoff.is_off("zivpn"):
+            return {"port": port, "obfs": str(cfg.get("obfs") or "zivpn")[:128]}
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {}
+
+
+def _write_config(cfg: dict) -> None:
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=CONFIG.parent, delete=False, encoding="utf-8") as fh:
+            tmp = pathlib.Path(fh.name)
+            json.dump(cfg, fh, indent=2)
+            fh.write("\n")
+        tmp.replace(CONFIG)
+    finally:
+        if tmp:
+            tmp.unlink(missing_ok=True)
+
+
+def _passwords(users: list[dict], current: dict) -> list[str]:
+    values = sorted({str(u["password"]) for u in users if u.get("password")})
+    if not values:
+        old = current.get("config")
+        sentinel = old[0] if isinstance(old, list) and old and isinstance(old[0], str) else ""
+        values = [sentinel if sentinel.startswith("__grvpn_disabled_") else "__grvpn_disabled_" + secrets.token_hex(24)]
+    return values if len(values) > 1 else values * 2
+
+
+def _service_unit() -> str:
+    for unit in ("zivpn.service", "grvpn-zivpn.service"):
+        try:
+            result = subprocess.run(["systemctl", "show", "-p", "LoadState", "--value", unit],
+                                    capture_output=True, text=True, timeout=5)
+            if result.stdout.strip() == "loaded":
+                return unit
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    return ""
 
 
 def is_up() -> bool:
-    r = subprocess.run(["systemctl", "is-active", "zivpn"], capture_output=True, text=True)
+    unit = _service_unit()
+    if not unit:
+        return False
+    r = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True, timeout=5)
     return r.stdout.strip() == "active"
 
 
 def is_installed() -> bool:
-    """True only when a zivpn unit actually exists on this node.
-
-    Nodes provisioned without the ZIVPN plane have no unit, so `is-active`
-    returns `inactive`/`unknown` forever. Treating that as a health failure
-    made every safe-update abort with "health failed: zivpn".
-    """
-    try:
-        r = subprocess.run(
-            ["systemctl", "list-unit-files", "zivpn.service", "--no-legend"],
-            capture_output=True, text=True, timeout=10,
-        )
-        return bool(r.stdout.strip())
-    except Exception:
-        pass
-    # Only a leftover config file is NOT an installed plane: a node that once
-    # had ZIVPN (or got a stray config) would otherwise fail every health
-    # check forever because the unit it reports on does not exist.
-    return False
+    return bool(_service_unit())
 
 
 def wait_until_up(timeout: float = 15.0, interval: float = 0.5) -> bool:
@@ -47,11 +90,15 @@ def restart() -> None:
     from . import svcoff
     if svcoff.is_off("zivpn"):
         return  # the admin turned ZIVPN off on this node
-    subprocess.run(["systemctl", "restart", "zivpn"], check=False)
+    unit = _service_unit()
+    if not unit:
+        raise RuntimeError("ZiVPN service is missing")
+    subprocess.run(["systemctl", "restart", unit], check=True, timeout=20)
 
 
 def stop() -> None:
-    subprocess.run(["systemctl", "stop", "zivpn"], check=False)
+    if unit := _service_unit():
+        subprocess.run(["systemctl", "stop", unit], check=False, timeout=20)
 
 
 def set_obfs(value: str) -> bool:
@@ -60,16 +107,17 @@ def set_obfs(value: str) -> bool:
     value = (value or "").strip()
     if not value or not CONFIG.exists():
         return False
-    try:
-        cfg = json.loads(CONFIG.read_text())
-    except json.JSONDecodeError:
-        return False
-    if cfg.get("obfs") == value:
-        return False
-    cfg["obfs"] = value
-    CONFIG.write_text(json.dumps(cfg, indent=2))
-    restart()
-    return True
+    with _CONFIG_LOCK:
+        try:
+            cfg = json.loads(CONFIG.read_text())
+        except (OSError, ValueError):
+            return False
+        if cfg.get("obfs") == value:
+            return False
+        cfg["obfs"] = value
+        _write_config(cfg)
+        restart()
+        return True
 
 
 def apply_users(users: list[dict], policy: dict | None = None) -> None:
@@ -81,14 +129,23 @@ def apply_users(users: list[dict], policy: dict | None = None) -> None:
     the policy (blocked ports / domains / torrent) is enforced by
     ``services.system_policy`` at the kernel level.
     """
-    if not CONFIG.exists():
+    from . import svcoff, wg
+    if svcoff.is_off("zivpn") or not CONFIG.exists() or not is_installed():
+        if users:
+            raise RuntimeError("ZiVPN is unavailable on this node")
         return
-    try:
-        cfg = json.loads(CONFIG.read_text())
-    except json.JSONDecodeError:
-        return
-    passwords = sorted({u["password"] for u in users if u.get("password")})
-    cfg.setdefault("auth", {})["config"] = passwords or ["disabled"]
+    with _CONFIG_LOCK:
+        _apply_config(users, policy or {}, wg._fw_open)
+
+
+def _apply_config(users: list[dict], policy: dict, open_port) -> None:
+    original = json.loads(CONFIG.read_text())
+    cfg = dict(original)
+    port = _listen_port(cfg)
+    if not port:
+        raise ValueError("Invalid ZiVPN UDP listen port")
+    auth = cfg.get("auth") if isinstance(cfg.get("auth"), dict) else {}
+    cfg["auth"] = {**auth, "mode": "passwords", "config": _passwords(users, auth)}
 
     pol = policy or {}
     dns = (pol.get("dns") or {})
@@ -119,5 +176,19 @@ def apply_users(users: list[dict], policy: dict | None = None) -> None:
     else:
         cfg.pop("outbound", None)
 
-    CONFIG.write_text(json.dumps(cfg, indent=2))
-    restart()
+    if port not in _FW_PORTS:
+        open_port(port, 0, proto="udp", label="zivpn")
+        _FW_PORTS.add(port)
+    changed = cfg != original
+    if changed:
+        _write_config(cfg)
+    if changed or (users and not is_up()):
+        try:
+            restart()
+            if users and not wait_until_up():
+                raise RuntimeError("ZiVPN did not start after applying accounts")
+        except Exception:
+            if changed:
+                _write_config(original)
+                restart()
+            raise
