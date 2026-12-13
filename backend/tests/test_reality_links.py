@@ -67,6 +67,7 @@ def test_no_reality_without_reported_keys():
 def test_flow_only_on_vless_tcp_tls():
     tcp = m._xray_uri("vless", "alice", "vpn.test", 443, UUID, tls=True, network="tcp", flow="xtls-rprx-vision")
     assert q(tcp).get("flow") == "xtls-rprx-vision"
+    assert q(tcp).get("alpn") == "http/1.1"
     for net in ("ws", "grpc", "xhttp", "httpupgrade"):
         link = m._xray_uri("vless", "alice", "vpn.test", 443, UUID, tls=True, network=net, flow="xtls-rprx-vision")
         assert "flow=" not in link, net

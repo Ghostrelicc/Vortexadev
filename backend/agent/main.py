@@ -2824,7 +2824,7 @@ def _xray_uri(proto: str, username: str, host: str, port: int, uid: str, *, tls:
         # WS / HTTPUpgrade tunnels must negotiate HTTP/1.1 at the TLS layer.
         # If the client advertises h2 first and nginx accepts it, upgraded WS
         # traffic can fail back or crawl even though the VPS speedtest is fast.
-        if network in {"ws", "httpupgrade"}:
+        if network in {"tcp", "ws", "httpupgrade"}:
             query += f"&alpn={quote('http/1.1', safe='')}"
         # Cloudflare frequently blocks default Go/Xray TLS fingerprints on raw
         # edge-IP dials with "WebSocket Connection Blocked". Xray-based clients
@@ -2867,7 +2867,7 @@ def _vmess_link_tcp(username: str, host: str, port: int, uid: str, *, tls: bool,
         cfg["path"] = path
     if tls:
         cfg["fp"] = "chrome"
-        if network in {"ws", "httpupgrade"}:
+        if network in {"tcp", "ws", "httpupgrade"}:
             cfg["alpn"] = "http/1.1"
     if network == "grpc":
         cfg["path"] = path            # vmess grpc uses "path" as serviceName
@@ -11166,9 +11166,14 @@ def _ua_is_browser(ua: str) -> bool:
     return any(h in s for h in ("mozilla", "chrome", "safari", "firefox", "edg/", "opr/", "gecko"))
 
 
-def _sub_notice_html(title: str, message: str) -> str:
+def _subscription_profile_title() -> str:
+    title = kv_get("subscription.title", "").strip()
+    return BRAND_NAME if title.casefold() in {"", "grvpn", "grvpn vortexa", "vortexa"} else title
+
+
+def _sub_notice_html(message: str) -> str:
     import html as _html
-    t = _html.escape(title or "GRVPN")
+    t = _html.escape(BRAND_NAME)
     m = _html.escape(message or "")
     contact = _html.escape(kv_get("contact.telegram", "") or "")
     return f"""<!doctype html>
@@ -11280,7 +11285,7 @@ def _sub_support_button_html(a: dict) -> str:
     return '<div id="sup-stack">' + "".join(buttons) + "</div>"
 
 
-def _sub_landing_html(a: dict, profiles: list[dict], title: str, show_raw: bool, update_hours: int, *, webview: bool = False, token: str = "") -> str:
+def _sub_landing_html(a: dict, profiles: list[dict], show_raw: bool, update_hours: int, *, webview: bool = False, token: str = "") -> str:
     import html as _html
 
     def esc(v) -> str:
@@ -12161,7 +12166,7 @@ def _sub_landing_html(a: dict, profiles: list[dict], title: str, show_raw: bool,
         </div>"""
 
     # ============ Card grid header ============
-    brand = esc(title or "VPN")
+    brand = esc(BRAND_NAME)
     status_badge = (f'<div class="statuswrap">{online_pill}'
                     f'<span class="badge badge-{esc(status)}">{esc(status)}</span></div>')
 
@@ -13724,7 +13729,7 @@ def _subscription_browser_handoff(target: str) -> Response:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex,nofollow">
-<title>Open subscription · ReignovaX</title>
+<title>Open subscription · {BRAND_NAME}</title>
 <style>
 body{{display:grid;place-items:center;min-height:100svh;margin:0;background:#101019;color:#f6f1ff;font:16px system-ui,sans-serif}}
 main{{box-sizing:border-box;width:min(460px,calc(100% - 32px));padding:28px;border:1px solid #423657;border-radius:20px;background:#181524}}
@@ -13734,7 +13739,7 @@ a:focus-visible{{outline:2px solid white;outline-offset:4px}}
 </style>
 <script src="https://telegram.org/js/telegram-web-app.js" referrerpolicy="no-referrer"></script>
 </head><body><main>
-<img src="/favicon.png" alt=""><h1>Open your subscription</h1>
+<img src="/favicon.png" alt=""><h1>Open your {BRAND_NAME} subscription</h1>
 <p>Continue in your browser to see the setup instructions and import your VPN profile.</p>
 <a id="continue" href="{url}" target="_blank" rel="noopener noreferrer">Open in browser</a>
 </main><script>
@@ -13763,21 +13768,17 @@ async def public_subscription_webview(token: str, request: Request):
     inside the Telegram in-app browser."""
     tok = (token or "").strip()
     subs_enabled = kv_get("subscription.enabled", "1") == "1"
-    # Public branding is configured in Settings.  The subscription-specific
-    # title remains the backwards-compatible fallback, but never overrides an
-    # explicit panel brand.
-    title = kv_get("brand.name", "") or kv_get("subscription.title", "") or _BRAND_LOCK_NAME
     logo_url = kv_get("brand.logoUrl", "") or "/favicon.png"
     if not subs_enabled:
-        html_body = _sub_notice_html(title, "Usage view is temporarily disabled by the administrator.")
+        html_body = _sub_notice_html("Usage view is temporarily disabled by the administrator.")
         return Response(content=html_body, media_type="text/html; charset=utf-8", status_code=503, headers={"Cache-Control": "no-store"})
     if not tok or len(tok) < 8:
-        html_body = _sub_notice_html(title, "This link is invalid or has expired.")
+        html_body = _sub_notice_html("This link is invalid or has expired.")
         return Response(content=html_body, media_type="text/html; charset=utf-8", status_code=404, headers={"Cache-Control": "no-store"})
     with db() as c:
         r = c.execute("SELECT * FROM accounts WHERE sub_token = ?", (tok,)).fetchone()
     if not r:
-        html_body = _sub_notice_html(title, "This account is no longer available. Please request a new link from your dashboard or the Telegram bot.")
+        html_body = _sub_notice_html("This account is no longer available. Please request a new link from your dashboard or the Telegram bot.")
         return Response(content=html_body, media_type="text/html; charset=utf-8", status_code=404, headers={"Cache-Control": "no-store"})
     if request.query_params.get("open") == "subscription":
         return _subscription_browser_handoff(_subscription_public_url(tok) + "?type=html")
@@ -13803,7 +13804,7 @@ async def public_subscription_webview(token: str, request: Request):
         return await _proxy_frontend(request, f"/sub/{tok}?view=webview")
     profiles = await _offload(_safe_connection_profiles, a)
     update_hours = _safe_int(kv_get("subscription.updateHours", "12"), 12)
-    body = await _offload(_sub_landing_html, a, profiles, title, show_raw=False,
+    body = await _offload(_sub_landing_html, a, profiles, show_raw=False,
                           update_hours=update_hours, webview=True, token=tok)
 
     # Log hit so admins can see webview opens too.
@@ -13834,8 +13835,7 @@ async def public_subscription(token: str, request: Request):
 
     def _friendly(msg: str, status: int) -> Response:
         if is_browser_ua:
-            title = kv_get("subscription.title", "GRVPN") or "GRVPN"
-            html = _sub_notice_html(title, msg)
+            html = _sub_notice_html(msg)
             return Response(content=html, media_type="text/html; charset=utf-8", status_code=status, headers={"Cache-Control": "no-store"})
         raise HTTPException(status, msg)
 
@@ -13875,7 +13875,7 @@ async def public_subscription(token: str, request: Request):
     elif q in ("v2ray", "v2rayn", "v2rayng", "xray", "base64", "links", "mixed"):
         fmt, client = "v2ray", (client if client != "generic" else "v2ray")
 
-    title = kv_get("subscription.title", "GRVPN") or "GRVPN"
+    title = _subscription_profile_title()
     update_hours = _safe_int(kv_get("subscription.updateHours", "12"), 12)
     include_expiry = kv_get("subscription.includeExpiry", "1") == "1"
     include_usage = kv_get("subscription.includeUsage", "1") == "1"
@@ -13917,7 +13917,7 @@ async def public_subscription(token: str, request: Request):
         # acquire and deadlock the 8 slots. What was still missing is failure
         # containment: a render error used to bubble out as a raw 500.
         try:
-            body = await _offload(_sub_landing_html, a, profiles, title, show_raw=_sr, update_hours=update_hours, token=tok)
+            body = await _offload(_sub_landing_html, a, profiles, show_raw=_sr, update_hours=update_hours, token=tok)
         except HTTPException:
             raise
         except Exception as exc:
@@ -14338,7 +14338,6 @@ def _sub_page_data(token: str):
     row, reconciled traffic buckets, connection profiles and the admin's
     contact channels. Never exposes panel-only fields."""
     tok = (token or "").strip()
-    title = kv_get("brand.name", "") or kv_get("subscription.title", "") or _BRAND_LOCK_NAME
     logo_url = kv_get("brand.logoUrl", "") or "/favicon.png"
     if kv_get("subscription.enabled", "1") != "1":
         raise HTTPException(503, "Subscriptions are temporarily disabled.")
@@ -14495,7 +14494,7 @@ def _sub_page_data(token: str):
     # JSONResponse (with Cache-Control: no-store) on every hit.
     return (
         {
-            "title": title,
+            "title": BRAND_NAME,
             "brandLogoUrl": logo_url,
             "token": tok,
             "subUrl": _subscription_public_url(tok),
@@ -25663,7 +25662,7 @@ def settings_get(_: str = Depends(require_auth)):
         "maxPointsPerUser":  _safe_int(kv_get("referral.maxPoints",     "10000"),10000),
         "maxReferralsPerUser": _safe_int(kv_get("referral.maxPerUser",  "0"),    0),
         # Subscription links
-        "subscriptionTitle":         kv_get("subscription.title", "GRVPN"),
+        "subscriptionTitle":         _subscription_profile_title(),
         "subscriptionUpdateHours":   _safe_int(kv_get("subscription.updateHours", "12"), 12),
         "subscriptionSupportUrl":    kv_get("subscription.supportUrl", ""),
         "subscriptionIncludeExpiry": kv_get("subscription.includeExpiry", "1") == "1",

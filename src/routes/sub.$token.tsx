@@ -1,4 +1,4 @@
-import { BRAND_ICONS } from "@/lib/brand";
+import { BRAND_ICONS, BRAND_NAME } from "@/lib/brand";
 import symbol from "@/assets/reignovax-symbol.svg";
 import pageStyles from "@/subscription.css?url";
 import { createFileRoute } from "@tanstack/react-router";
@@ -15,8 +15,8 @@ export const Route = createFileRoute("/sub/$token")({
   }),
   head: () => ({
     meta: [
-      { title: "Your subscription" },
-      { name: "description", content: "Manage your VPN connection and view your usage." },
+      { title: `Subscription · ${BRAND_NAME}` },
+      { name: "description", content: `Manage your ${BRAND_NAME} connection and view your usage.` },
       { name: "robots", content: "noindex,nofollow" },
       { name: "referrer", content: "no-referrer" },
       { name: "theme-color", content: "#101019" },
@@ -68,7 +68,6 @@ type Stats = {
   periods?: Record<string, Totals>;
 };
 type Subscription = Stats & {
-  title: string;
   brandLogoUrl?: string;
   username: string;
   subscriptionName?: string;
@@ -195,7 +194,7 @@ function PageFrame({ children, data, usageOnly, busy }: {
       <div className="signal-wrap signal-top-inner">
         <a className="signal-brand" href="#overview">
           <span className="signal-brand-symbol"><img src={data?.brandLogoUrl || symbol} alt="" width="25" height="25" /></span>
-          <span>{data?.title || "ReignovaX"}</span>
+          <span>{BRAND_NAME}</span>
         </a>
         {data ? <nav className="signal-nav" aria-label="Subscription">
           <a href="#overview">Overview</a><a href="#connect">Connections</a>
@@ -219,7 +218,7 @@ function Overview({ data, stats, name, servers }: { data: Subscription; stats: S
   return <section className="signal-hero" aria-labelledby="subscription-title">
     <div className="signal-hero-content">
       <div className="signal-hero-meta"><span className="signal-status" data-active={active}><span />{status}</span><span>{data.planName || name}</span></div>
-      <h1 id="subscription-title">Your VPN<br />subscription<span>.</span></h1>
+      <h1 id="subscription-title">{BRAND_NAME}<br />subscription<span>.</span></h1>
       <p><span>{data.subscriptionName || data.username}</span><span className="signal-divider" aria-hidden="true" /><span>{name} subscription</span></p>
     </div>
     <div className="signal-orbit" aria-label={metered ? (capped ? share + "% of plan used" : "Unlimited data") : servers + " assigned servers"}>
@@ -525,7 +524,6 @@ function SubscriptionPage() {
   const d = usageOnly ? undefined : subscription.data;
   const s = stats.data ?? d;
   const groups = useMemo(() => groupServers(d?.profiles ?? []), [d?.profiles]);
-  useEffect(() => { if (d?.title) document.title = d.title; }, [d?.title]);
 
   if (!current.data) return <PageFrame usageOnly={usageOnly} busy={current.isPending}>
     <div className="signal-card signal-state">

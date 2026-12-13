@@ -90,11 +90,16 @@ describe.each(PROTOCOLS)("every xray protocol: %s", (protocol) => {
     }
   });
 
-  it("keeps TCP pathless and gRPC on its own serviceName", async () => {
+  it("keeps TCP pathless over HTTP/1.1 ALPN and gRPC on its own serviceName", async () => {
     const rows = await build(protocol);
     for (const p of rows.filter((x) => x.network === "tcp")) {
       expect(p.path ?? "").toBe("");
       expect(p.link).not.toMatch(/[?&]path=/);
+      if (p.link.startsWith("vmess://")) {
+        expect(JSON.parse(atob(p.link.slice(8))).alpn).toBe("http/1.1");
+      } else {
+        expect(new URL(p.link).searchParams.get("alpn")).toBe("http/1.1");
+      }
     }
     const grpc = rows.filter((x) => x.network === "grpc");
     expect(grpc.length).toBeGreaterThan(0);

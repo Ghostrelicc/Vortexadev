@@ -19,7 +19,7 @@ import { setPanelEdition } from "@/lib/edition-guard";
 import { listNodes, installNodeXrayVersion } from "@/lib/nodes-store";
 import { clearNodeAlert } from "@/lib/node-alerts-store";
 import { SettingsSkeleton } from "@/components/skeletons";
-import { CLI_NAME, OFFICIAL_REPO_URL, stripAttribution, withAttribution } from "@/lib/brand";
+import { BRAND_NAME, CLI_NAME, OFFICIAL_REPO_URL, stripAttribution, withAttribution } from "@/lib/brand";
 import { PageBody, PageHeader } from "@/components/patterns/page";
 import { SectionCard } from "@/components/patterns/section-card";
 import { DEFAULT_REALITY_DESTS } from "@/lib/reality-destinations";
@@ -701,7 +701,7 @@ function SettingsPage() {
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">
             <Label>Profile title</Label>
-            <Input value={f.subscriptionTitle ?? "GRVPN"}
+            <Input value={f.subscriptionTitle ?? BRAND_NAME}
               onChange={(e) => setF({ ...f, subscriptionTitle: e.target.value })} />
           </div>
           <div className="space-y-1.5">

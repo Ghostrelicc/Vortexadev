@@ -1,4 +1,5 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
+import { BRAND_NAME } from "@/lib/brand";
 
 /**
  * Compatibility route for public Telegram links.  Keeping this in the web
@@ -7,10 +8,10 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
  */
 export const Route = createFileRoute("/sub/webview/$token")({
   head: () => ({ meta: [
-    { title: "Subscription webview — ReignovaX VPN" },
-    { name: "description", content: "View your ReignovaX VPN subscription and connection profiles." },
-    { property: "og:title", content: "Subscription webview — ReignovaX VPN" },
-    { property: "og:description", content: "View your ReignovaX VPN subscription and connection profiles." },
+    { title: `Subscription usage · ${BRAND_NAME}` },
+    { name: "description", content: `View your ${BRAND_NAME} usage.` },
+    { property: "og:title", content: `Subscription usage · ${BRAND_NAME}` },
+    { property: "og:description", content: `View your ${BRAND_NAME} usage.` },
     { property: "og:type", content: "website" },
     { name: "twitter:card", content: "summary" },
   ] }),

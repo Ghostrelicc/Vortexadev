@@ -223,6 +223,7 @@ function xrayLink(
       tls: sec === "tls" ? "tls" : "",
       sni: sec === "tls" ? serverName : "",
       ...(sec === "tls" && net === "grpc" ? { alpn: "h2" } : {}),
+      ...(sec === "tls" && net === "tcp" ? { alpn: "http/1.1" } : {}),
       ...(insecure ? { allowInsecure: true, verify_cert: false } : {}),
       ...(net === "xhttp" && opts.xhttpMode ? { mode: opts.xhttpMode } : {}),
     };
@@ -259,6 +260,7 @@ function xrayLink(
     // gRPC is HTTP/2 only: without an h2 ALPN offer the TLS front negotiates
     // http/1.1 and the gRPC stream is rejected before any frame is sent.
     if (net === "grpc") params.set("alpn", "h2");
+    if (net === "tcp") params.set("alpn", "http/1.1");
     if (insecure) params.set("allowInsecure", "1");
   }
   // URLSearchParams already percent-encodes; passing a pre-encoded path made

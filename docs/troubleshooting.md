@@ -21,6 +21,12 @@ temporarily disable **Always Use HTTPS**, then run `reignovax repair`.
 On the node VPS: `systemctl status grvpn-agent` and confirm it can reach the panel
 hostname on :443. Re-run the node installer from **Nodes → Add node** to re-register.
 
+## VLESS TCP resets while WebSocket works
+
+Check the client log for the Xray core version. If it shows **26.2.6**, update the core before retesting TCP REALITY. The same profiles that reset on 26.2.6 were verified on **26.11.9**. In v2rayN, look under **Help → Check Update** for the core updater. [v2rayN update menu](https://github.com/2dust/v2rayN/discussions/8530) · [Xray 26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9)
+
+Refresh the subscription after updating the panel so TCP TLS profiles include the HTTP/1.1 ALPN setting. Keep the profile's assigned port and TLS server name.
+
 ## Update didn't change the version
 
 ```bash
