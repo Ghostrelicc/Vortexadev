@@ -62,7 +62,7 @@ fetch_release() {
         -H 'Cache-Control: no-cache, no-store, max-age=0' \
         -H 'Pragma: no-cache' \
         -H 'Accept: application/gzip, application/octet-stream' \
-        -H 'User-Agent: vortexa-node-updater' \
+        -H 'User-Agent: reignovax-node-updater' \
         "${base}${path}?nocache=$(date +%s)-$$-${attempt}" -o "$dest"
       rc=$?
 

@@ -175,7 +175,7 @@ if [[ "$PANEL_FRESH" != "0" ]] && previous_install_present; then
       warn "purge.sh not found — continuing without a clean slate"
     fi
     # A reinstall is destructive by design, but an operator may explicitly
-    # bring back a backup made by `vortexa backup`. Restore only the panel data
+    # bring back a backup made by `reignovax backup`. Restore only the panel data
     # paths; services/configuration are always generated fresh below.
     if [[ -n "${RESTORE_ARCHIVE:-}" && -f "${RESTORE_ARCHIVE}" ]]; then
       echo
@@ -446,7 +446,7 @@ fw_detect
 REPO_DEFAULT="https://github.com/Ghostrelicc/Vortexadev.git"
 # owner/repo — used for GitHub API lookups.
 REPO_SLUG="Ghostrelicc/Vortexadev"
-# The repository is PRIVATE: cloning and every later "vortexa update" needs a
+# The repository is PRIVATE: cloning and every later "reignovax update" needs a
 # GitHub personal access token with read access to it. It is asked for during
 # install and stored in the agent env (root-only) so updates keep working.
 REPO_BRANCH="${REPO_BRANCH:-main}"
@@ -676,7 +676,7 @@ splash() {
   printf "${GLD}${BLD}     ╚██████╔╝██║  ██║       ╚████╔╝ ██║     ██║ ╚████║${RST}\n"
   printf "${GLD}${BLD}      ╚═════╝ ╚═╝  ╚═╝        ╚═══╝  ╚═╝     ╚═╝  ╚═══╝${RST}\n"
   printf '\n'
-  printf "${CYA}${BLD}          GRVPN Vortex node installer${RST}\n"
+  printf "${CYA}${BLD}          ReignovaX VPN node installer${RST}\n"
   printf "${DIM}          multi-node · xray · ssh · zivpn · telegram${RST}\n"
 
   printf '\n'
@@ -768,43 +768,35 @@ ask "Telegram bot token (optional, Enter to skip): " BOT_TOKEN
 ask "Telegram admin chat ID (optional, Enter to skip): " BOT_ADMIN_CHAT
 
 # --------------------------------------------------------------------------
-# The source repository is PRIVATE. Ask for a GitHub personal access token
-# (classic "repo" scope, or a fine-grained token with Contents: read) so the
-# installer can clone it and so `vortexa update` can pull new commits later.
 echo
 say "Private repository access — ${REPO_SLUG}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
-while [[ -z "$GITHUB_TOKEN" ]]; do
-  ask "GitHub personal access token (read access to ${REPO_SLUG}): " GITHUB_TOKEN
-  GITHUB_TOKEN="$(printf '%s' "$GITHUB_TOKEN" | tr -d '[:space:]')"
-  [[ -n "$GITHUB_TOKEN" ]] || warn "A token is required — the repository is private."
-done
+if [[ -z "$GITHUB_TOKEN" ]]; then
+  IFS= read -rs -u 3 -p "GitHub personal access token (read access to ${REPO_SLUG}): " GITHUB_TOKEN || GITHUB_TOKEN=""
+  printf '\n'
+fi
+[[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] || die "Enter a valid GitHub read token."
+export -n GITHUB_TOKEN
 
 DB_PATH="$DB_DEFAULT"
 REPO="$REPO_DEFAULT"
-# Authenticated clone/fetch URL. Kept out of logs and only written to
-# /etc/autoscript/agent.env (chmod 600) and the git remote.
-REPO_AUTH="https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO_SLUG}.git"
+official_git() {
+  local auth
+  auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
+  REIGNOVAX_GIT_AUTH="Authorization: Basic $auth" GIT_TERMINAL_PROMPT=0 \
+    git -c credential.helper= -c http.followRedirects=false \
+    --config-env="http.$REPO.extraHeader=REIGNOVAX_GIT_AUTH" "$@"
+}
 
 # Auto-picked, not asked
 PANEL_PORT=$(pick_port)
 PANEL_PATH=${PANEL_PATH:-dash}
 
 # --------------------------------------------------------------------------
-# Commits only. There are no releases or pre-releases: the installer tracks the
-# latest commit on ${REPO_BRANCH} of the private repository and every later
-# `vortexa update` moves to whatever commit is on that branch.
 say "Verifying access to ${REPO_SLUG} (${REPO_BRANCH})"
-command -v curl >/dev/null 2>&1 || pkg_install curl ca-certificates >/dev/null 2>&1 || true
-command -v git  >/dev/null 2>&1 || pkg_install git >/dev/null 2>&1 || true
-if command -v curl >/dev/null 2>&1; then
-  curl -fsSL --max-time 12 \
-      -H "Accept: application/vnd.github+json" \
-      -H "User-Agent: vortexa-installer" \
-      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-      "https://api.github.com/repos/${REPO_SLUG}/commits/${REPO_BRANCH}" >/dev/null 2>&1 \
-    || die "The token cannot read ${REPO_SLUG} (branch ${REPO_BRANCH}). Nothing was changed on this system."
-fi
+command -v git >/dev/null 2>&1 || pkg_install git ca-certificates
+official_git ls-remote --exit-code "$REPO" "refs/heads/$REPO_BRANCH" >/dev/null 2>&1 \
+  || die "Could not read ${REPO_SLUG} (${REPO_BRANCH}). Check the token, branch, and GitHub connectivity."
 ok "Token accepted — installing the latest commit on ${BLD}${REPO_BRANCH}${RST}"
 
 # --------------------------------------------------------------------------
@@ -885,7 +877,7 @@ iptables_persist_unit() {
   local rs6; rs6="$(command -v ip6tables-restore || echo /usr/sbin/ip6tables-restore)"
   cat > /etc/systemd/system/grvpn-iptables-restore.service <<UNIT
 [Unit]
-Description=Restore GRVPN iptables rules
+Description=Restore ReignovaX VPN iptables rules
 Before=network-pre.target
 Wants=network-pre.target
 After=firewalld.service
@@ -929,16 +921,16 @@ ok "Cloudflare components removed."
 systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd 2>/dev/null || true
 
 # --------------------------------------------------------------------------
-# Clone/fetch with the token supplied above; the authenticated URL stays in the
-# git remote so `vortexa update` can pull from the private repo unattended.
-say "Fetching GRVPN repo (private)"
+say "Fetching the private ${BRAND_NAME_DEFAULT} repository"
 if [[ -d "$INSTALL_ROOT/.git" ]]; then
-  git -C "$INSTALL_ROOT" remote set-url origin "$REPO_AUTH" 2>/dev/null || true
-  git -C "$INSTALL_ROOT" fetch origin "$REPO_BRANCH" --prune --force
+  git -C "$INSTALL_ROOT" remote set-url origin "$REPO"
+  official_git -C "$INSTALL_ROOT" fetch --prune --force "$REPO" "+refs/heads/$REPO_BRANCH:refs/remotes/origin/$REPO_BRANCH" \
+    || die "Fetch of ${REPO_SLUG} failed — check the token and try again."
 else
-  git clone --branch "$REPO_BRANCH" "$REPO_AUTH" "$INSTALL_ROOT" \
+  (umask 077; official_git clone --branch "$REPO_BRANCH" "$REPO" "$INSTALL_ROOT") \
     || die "Clone of ${REPO_SLUG} failed — check the token and try again."
 fi
+chmod 700 "$INSTALL_ROOT" "$INSTALL_ROOT/.git"
 # Discard any local edits (e.g. leftover from a previous interrupted install)
 # so the branch switch cannot abort with "local changes would be overwritten".
 git -C "$INSTALL_ROOT" reset --hard HEAD 2>/dev/null || true
@@ -1104,7 +1096,7 @@ say "Writing agent config"
 #
 #   * Running the installer from the link = a FRESH install -> brand-new
 #     JWT/bot/gate/node secrets are minted.
-#   * Updating in place (vortexa update / migrate.sh) never touches agent.env,
+#   * Updating in place (reignovax update / migrate.sh) never touches agent.env,
 #     so an update always keeps the existing tokens.
 #   * KEEP_SECRETS=1 ./install.sh re-runs the installer but preserves whatever
 #     is already in agent.env (useful when re-running against a live fleet).
@@ -1148,7 +1140,7 @@ umask 077
 #     as "syntax error near unexpected token `('".
 # The previous version built this file from an UNQUOTED heredoc, so the doc
 # comments in it were themselves expanded at install time (the backticks around
-# `vortexa update` ran as command substitution) and the parentheses in
+# `reignovax update` ran as command substitution) and the parentheses in
 # "(git fetch)" / "(umask 077)" landed in the file as bare shell tokens.
 # It is now written key-by-key with single-quote escaping and no comments, so
 # no value can ever break out of its quoting.
@@ -1208,7 +1200,7 @@ env_put WEB_CLUSTER          "${WEB_CLUSTER:-1}"
 env_put WORKER_INTERNAL_PORT "${WORKER_INTERNAL_PORT:-3010}"
 # Comma-separated IPs/CIDRs that must never be banned by the
 # [autoscript-panel] fail2ban jail (see below). Preserved across re-installs
-# via env_val so an admin's allowlist survives `vortexa update`.
+# via env_val so an admin's allowlist survives `reignovax update`.
 env_put PANEL_TRUSTED_IPS    "$PANEL_TRUSTED_IPS_VALUE"
 # Server-side TTL (seconds) for the public /sub/{token}/data payloads. Keeps a
 # room full of open subscription tabs from re-running the sqlite read + traffic

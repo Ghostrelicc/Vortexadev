@@ -1348,7 +1348,7 @@ def build_app(cfg: Config) -> FastAPI:
                 f"url={shlex.quote(master + '/api/public/node-agent.tar.gz')}?nocache=$(date +%s)-$$; "
                 "curl -fsSL --max-time 300 -H 'Cache-Control: no-cache, no-store, max-age=0' "
                 "-H 'Pragma: no-cache' -H 'Accept: application/gzip' "
-                "-H 'User-Agent: vortexa-node-updater' \"$url\" -o \"$tmp/agent.tgz\"; "
+                "-H 'User-Agent: reignovax-node-updater' \"$url\" -o \"$tmp/agent.tgz\"; "
                 "tar -tzf \"$tmp/agent.tgz\" >/dev/null 2>&1 || "
                 "{ echo 'panel returned a page, not a release — a CDN or login screen is in front of the panel; "
                 "set MASTER_DIRECT or PANEL_ORIGIN_IP in /etc/default/autoscript-node'; exit 1; }; "

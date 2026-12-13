@@ -753,10 +753,10 @@ export interface BuildInfo {
   /** Commit tracking — updates always come from the private repo's branch. */
   commitMessage?: string; latestDate?: string; latestAuthor?: string;
   updateCommand?: string;
-  /** Official-build verdict from the project protection check. */
+  /** Configured Git origin check. */
   integrity?: {
-    official: boolean; officialRepo: string; remote: string;
-    remoteOfficial: boolean; brandOk: boolean; bannerAttributionOk: boolean;
+    official: boolean; officialRepo: string;
+    remoteOfficial: boolean; bannerAttributionOk: boolean;
     issues: string[]; notice: string;
   };
 }

@@ -1,3 +1,4 @@
+import type { NodeReality } from "./reality-link";
 import type { NodeRow } from "./nodes-store";
 import type { ConfigSecurity, ConfigTransport } from "./node-configs";
 import { publicPortsFor } from "./transport-ports";
@@ -23,20 +24,28 @@ export function builtinSpiderPaths(proto: string, net: ConfigTransport): { mode?
 
 const REALITY_BUILTINS = ["vless-reality-tcp", "vless-reality-xhttp"] as const;
 
-export function nodeBuiltins(node: Pick<NodeRow, "protocols" | "xrayTransports">): BuiltinConfig[] {
+export function nodeBuiltins(node: Pick<NodeRow, "protocols" | "xrayTransports">, facts?: NodeReality): BuiltinConfig[] {
   const protocols: string[] = node.protocols ?? [];
   if (!protocols.includes("xray") && !protocols.some((p) => ["vless", "vmess", "trojan"].includes(p))) return [];
   const saved = node.xrayTransports?.length ? node.xrayTransports : ["vless-ws", "vmess-ws", "trojan-ws"];
-  // Every Xray node runs the VLESS REALITY listeners on 443 (TCP + xHTTP),
-  // whether or not its saved list names them — older server editors never
-  // offered REALITY, so such nodes would otherwise hide a real listener.
   const transports = [...saved, ...REALITY_BUILTINS.filter((t) => !saved.includes(t))];
   return transports.flatMap((value): BuiltinConfig[] => {
     const [proto, ...parts] = value.split("-");
     const net = parts.join("-");
-    if (net.startsWith("reality-")) return [{ proto, net: net.slice(8) as ConfigTransport, sec: "reality", port: 443 }];
+    if (net === "reality-tcp" || net === "reality-xhttp") {
+      const transport = net === "reality-tcp" ? "tcp" : "xhttp";
+      const port = facts?.[transport]?.port ?? 443;
+      if (facts?.tcpTlsPorts && !facts[transport]) return [];
+      return [{ proto, net: transport, sec: "reality", port }];
+    }
     const transport = net as ConfigTransport;
-    const rows: BuiltinConfig[] = publicPortsFor(proto, transport, "tls").map((port) => ({ proto, net: transport, sec: "tls", port }));
+    let ports = publicPortsFor(proto, transport, "tls");
+    if (transport === "tcp" && facts?.tcpTlsPorts) {
+      ports = proto === "vmess"
+        ? (facts.vmessTcpTlsPort ? [facts.vmessTcpTlsPort] : [])
+        : facts.tcpTlsPorts;
+    }
+    const rows: BuiltinConfig[] = ports.map((port) => ({ proto, net: transport, sec: "tls", port }));
     if (proto !== "trojan" && transport !== "tcp" && transport !== "grpc") {
       rows.push(...publicPortsFor(proto, transport, "ntls").map((port): BuiltinConfig => ({ proto, net: transport, sec: "ntls", port })));
     }

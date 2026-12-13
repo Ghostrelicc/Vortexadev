@@ -32,7 +32,7 @@ export const OFFICIAL_REPO_SLUG = "Ghostrelicc/Vortexadev";
 /** Attribution that must appear in every SSH banner, no matter what the
  *  operator configures. Enforced on the panel, in the node agent and in the
  *  banner store so removing it from one surface is not enough. */
-export const BANNER_ATTRIBUTION = "Powered by GRVPN Vortexa";
+export const BANNER_ATTRIBUTION = `Powered by ${BRAND_NAME}`;
 
 /** Framed watermark seal used whenever the attribution has to be restored.
  *  Mirrors backend/agent/main.py and node/agent/banner.py so the mandatory
@@ -40,7 +40,7 @@ export const BANNER_ATTRIBUTION = "Powered by GRVPN Vortexa";
 export const BANNER_WATERMARK_HTML = [
   '<span style="color:#1E293B;font-size:13px;">◆ ─────────────────────────── ◆</span><br>',
   '<span style="color:#0EA5E9;font-size:11px;letter-spacing:5px;">P O W E R E D&nbsp;&nbsp;B Y</span><br>',
-  '<span style="color:#7C3AED;font-size:16px;letter-spacing:2px;"><b>◈ G R V P N&nbsp;&nbsp;V O R T E X A ◈</b></span><br>',
+  `<span style="color:#7C3AED;font-size:16px;letter-spacing:2px;"><b>◈ ${BRAND_NAME} ◈</b></span><br>`,
   `<span style="color:#475569;font-size:10px;letter-spacing:1px;">${BANNER_ATTRIBUTION} · Premium Multi-Node Network</span><br>`,
   '<span style="color:#1E293B;font-size:13px;">◆ ─────────────────────────── ◆</span>',
 ].join("\n");
@@ -54,8 +54,14 @@ export const BANNER_WATERMARK_TEXT = [
 ].join("\n");
 
 /** Append the immutable attribution to a banner body if it is missing. */
+function brandBanner(text: string): string {
+  return String(text ?? "")
+    .replace(/GRVPN Vortexa/g, BRAND_NAME)
+    .replace(/G R V P N&nbsp;&nbsp;V O R T E X A/g, BRAND_NAME);
+}
+
 export function withAttribution(text: string): string {
-  const body = String(text ?? "");
+  const body = brandBanner(text);
   if (body.includes(BANNER_ATTRIBUTION)) return body;
   const seal = body.includes("<") && body.includes(">")
     ? BANNER_WATERMARK_HTML
@@ -73,7 +79,7 @@ export function withAttribution(text: string): string {
  * their own layout and the credit is inserted afterwards.
  */
 export function stripAttribution(text: string): string {
-  let body = String(text ?? "");
+  let body = brandBanner(text);
   if (!body) return body;
   body = body.split(BANNER_WATERMARK_HTML).join("");
   body = body.split(BANNER_WATERMARK_TEXT).join("");

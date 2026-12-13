@@ -8,13 +8,14 @@
 - Fail2ban and a secret panel path are configured by default
 - The CLI is the only update path
 
-## Official-build check
+## Source access and GitHub credentials
 
-Vortexa has one source, and it is private: <https://github.com/Ghostrelicc/Vortexadev>
-Cloning and updating require a GitHub access token with read access, entered during
-install and stored root-only in `/etc/autoscript/agent.env`.
+Keep `Ghostrelicc/Vortexadev` private. Use a fine-grained GitHub token scoped to that repository with **Contents: Read-only**. Install and update the panel only on servers you control.
 
-The repository URL, brand identity and SSH banner attribution are hardcoded and cannot
-be changed from Settings, the CLI or the installer. On every start and update the panel
-verifies the install still tracks that repository. Installs that fail the check are
-marked **Unofficial installation**, warned about in the CLI, and refused updates.
+The installer and updater require Git 2.31 or later. They use the credential for GitHub requests without embedding it in the checkout URL. The token lives in the root-only `/etc/autoscript/agent.env` file. The installed panel checkout is root-only. If you installed an older version that put the token in the Git remote, update first, then revoke the old token in GitHub and configure a new one with `reignovax set-token`.
+
+A VPS administrator with root access can copy the files installed on that VPS. Keep the panel on infrastructure you control if customers should have dashboard access without repository or server access.
+
+## Official update source
+
+Build Info reports whether the checkout tracks the official GitHub repository. The CLI fetches updates from that repository over HTTPS. The origin check identifies the configured repository. It does not verify that files on disk were unmodified.

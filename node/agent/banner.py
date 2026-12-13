@@ -181,12 +181,13 @@ def pad_block(lines: list[str], cols: int) -> list[str]:
 # node that receives a tampered bundle still shows it. The restored copy uses
 # the same framed seal as the shipped templates, so a stripped watermark never
 # comes back as a bare one-liner.
-BANNER_ATTRIBUTION = "Powered by GRVPN Vortexa"
+BRAND_NAME = "ReignovaX VPN"
+BANNER_ATTRIBUTION = f"Powered by {BRAND_NAME}"
 
 WATERMARK_HTML = (
     '<span style="color:#1E293B;font-size:13px;">◆ ─────────────────────────── ◆</span><br>'
     '<span style="color:#0EA5E9;font-size:11px;letter-spacing:5px;">P O W E R E D&nbsp;&nbsp;B Y</span><br>'
-    '<span style="color:#7C3AED;font-size:16px;letter-spacing:2px;"><b>◈ G R V P N&nbsp;&nbsp;V O R T E X A ◈</b></span><br>'
+    f'<span style="color:#7C3AED;font-size:16px;letter-spacing:2px;"><b>◈ {BRAND_NAME} ◈</b></span><br>'
     f'<span style="color:#475569;font-size:10px;letter-spacing:1px;">{BANNER_ATTRIBUTION}'
     ' · Premium Multi-Node Network</span><br>'
     '<span style="color:#1E293B;font-size:13px;">◆ ─────────────────────────── ◆</span>'
@@ -202,7 +203,8 @@ WATERMARK_TEXT = (
 
 
 def _render(text: str, vars_: dict[str, str]) -> str:
-    out = text or ""
+    out = ((text or "").replace("GRVPN Vortexa", BRAND_NAME)
+           .replace("G R V P N&nbsp;&nbsp;V O R T E X A", BRAND_NAME))
     if BANNER_ATTRIBUTION not in out:
         seal = WATERMARK_HTML if ("<" in out and ">" in out) else WATERMARK_TEXT
         out = out.rstrip() + "\n" + seal

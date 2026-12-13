@@ -58,21 +58,21 @@ REPO_URL="$OFFICIAL_REPO_URL"
 # GITHUB_TOKEN comes from agent.env, written by the installer.
 REPO_BRANCH="${REPO_BRANCH:-main}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
-repo_auth_url() {
-  if [[ -n "$GITHUB_TOKEN" ]]; then
-    printf 'https://x-access-token:%s@github.com/%s.git' "$GITHUB_TOKEN" "$OFFICIAL_REPO_SLUG"
-  else
-    printf '%s.git' "$OFFICIAL_REPO_URL"
-  fi
+export -n GITHUB_TOKEN
+official_git() {
+  local auth
+  auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
+  REIGNOVAX_GIT_AUTH="Authorization: Basic $auth" GIT_TERMINAL_PROMPT=0 \
+    git -c credential.helper= -c http.followRedirects=false \
+    --config-env="http.$OFFICIAL_REPO_URL.git.extraHeader=REIGNOVAX_GIT_AUTH" "$@"
 }
-# Ask for (and persist) a token when the install has none — a private repo can
-# never be fetched anonymously.
 ensure_token() {
   [[ -n "$GITHUB_TOKEN" ]] && return 0
   warn "${OFFICIAL_REPO_SLUG} is private and no access token is stored."
-  ask "GitHub personal access token (read access): " GITHUB_TOKEN
-  GITHUB_TOKEN="$(printf '%s' "$GITHUB_TOKEN" | tr -d '[:space:]')"
-  [[ -n "$GITHUB_TOKEN" ]] || die "A token is required to update from ${OFFICIAL_REPO_SLUG}."
+  IFS= read -rs -u 3 -p "GitHub personal access token (read access): " GITHUB_TOKEN || GITHUB_TOKEN=""
+  printf '\n'
+  [[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] || die "Enter a valid GitHub read token."
+  chmod 600 "$ENV_FILE"
   set_env GITHUB_TOKEN "$GITHUB_TOKEN"
   ok "Token saved to ${ENV_FILE} (root-only)."
 }
@@ -83,7 +83,7 @@ VENV_PY="$INSTALL_ROOT/backend/.venv/bin/python"
 set_env() {  # set_env KEY value
   local key=$1 val=$2
   if grep -q "^${key}=" "$ENV_FILE"; then
-    sed -i "s|^${key}=.*|${key}=${val//|/\\|}|" "$ENV_FILE"
+    printf 's|^%s=.*|%s=%s|\n' "$key" "$key" "${val//|/\\|}" | sed -i -f - "$ENV_FILE"
   else
     echo "${key}=${val}" >> "$ENV_FILE"
   fi
@@ -145,7 +145,7 @@ maintenance_off() {
   rm -f /etc/autoscript/maintenance 2>/dev/null || true
 }
 # Always clear the flag, even if the script dies mid-update, so the panel can
-# never get stuck behind the maintenance page. `vortexa maintenance on` sets
+# never get stuck behind the maintenance page. `reignovax maintenance on` sets
 # MAINTENANCE_STICKY=1 so the operator's manual flag survives exit.
 trap '[ "$MAINTENANCE_STICKY" = "1" ] || maintenance_off' EXIT INT TERM
 
@@ -585,10 +585,11 @@ SQL
 # repo, so the token is required).
 latest_commit() {
   [[ -n "$GITHUB_TOKEN" ]] || { echo "unknown"; return; }
-  curl -fsSL --max-time 8 \
+  printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" |
+  curl -fsS --max-time 8 \
     -H "Accept: application/vnd.github+json" \
     -H "User-Agent: $CLI_NAME-panel" \
-    -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+    --header @- \
     "https://api.github.com/repos/${OFFICIAL_REPO_SLUG}/commits/${REPO_BRANCH}" 2>/dev/null |
     python3 -c 'import json,sys
 try: print((json.load(sys.stdin).get("sha") or "unknown")[:7])
@@ -596,6 +597,7 @@ except Exception: print("unknown")' 2>/dev/null || echo "unknown"
 }
 
 show_version() {
+  say "$BRAND_NAME"
   say "Repository   : ${OFFICIAL_REPO_URL} (private)"
   say "Branch       : ${REPO_BRANCH}"
   say "Installed    : $(current_commit)"
@@ -613,14 +615,13 @@ show_version() {
 # never updated from an unofficial source.
 check_authenticity() {
   local origin
-  origin=$( cd "$INSTALL_ROOT" 2>/dev/null && git config --get remote.origin.url 2>/dev/null || true )
-  origin="${origin%.git}"
-  # Private clones embed the token in the remote URL — strip credentials before
-  # comparing, otherwise a legitimate install looks unofficial.
-  origin="$(printf '%s' "$origin" | sed -E 's#^(https?://)[^/@]+@#\1#')"
-  if [[ -n "$origin" && "${origin,,}" != "${OFFICIAL_REPO_URL,,}" ]]; then
-    warn "Unofficial installation detected (origin: ${origin})."
-    warn "${BRAND_NAME} only supports installs from ${OFFICIAL_REPO_URL}."
+  origin=$(git -C "$INSTALL_ROOT" config --local --get remote.origin.url 2>/dev/null || true)
+  origin="$(printf '%s' "$origin" | sed -E 's#^(https?://)[^/@]+@#\1#; s#/$##; s#\.git$##')"
+  if [[ "${origin,,}" == git@github.com:* ]]; then
+    origin="https://github.com/${origin#*:}"
+  fi
+  if [[ "${origin,,}" != "${OFFICIAL_REPO_URL,,}" ]]; then
+    warn "The configured Git origin does not match the official ${BRAND_NAME} repository."
     return 1
   fi
   return 0
@@ -688,15 +689,13 @@ checkout_update() {
 update_now() {
   cd "$INSTALL_ROOT" || die "Install dir missing."
   protect_update_operator_ip
+  check_authenticity || die "Configure the official update source at $OFFICIAL_REPO_URL before updating."
+  git remote set-url origin "$OFFICIAL_REPO_URL.git" || die "Could not configure the official update source."
   ensure_token
-  if ! check_authenticity; then
-    die "Refusing to update a modified/rebranded copy. Reinstall from ${OFFICIAL_REPO_URL}."
-  fi
-  git remote set-url origin "$(repo_auth_url)" 2>/dev/null || die "Could not configure the official update source."
   local cur target
   cur=$(git rev-parse --verify HEAD) || die "Could not resolve the installed commit."
   say "Branch: ${REPO_BRANCH}  ·  installed: ${cur:0:7}"
-  git fetch origin "$REPO_BRANCH" --prune --force \
+  official_git fetch --prune --force "$OFFICIAL_REPO_URL.git" "+refs/heads/$REPO_BRANCH:refs/remotes/origin/$REPO_BRANCH" \
     || die "Fetch from ${OFFICIAL_REPO_SLUG} failed — check the access token ($CLI_NAME set-token)."
   target=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || die "Could not resolve the fetched commit for ${REPO_BRANCH}."
   if [[ "$cur" == "$target" ]]; then
@@ -986,7 +985,7 @@ reinstall_panel() {
   local backup archive restore local_node=""
   cat <<EOF
 ${RED}${BLD}REINSTALL PANEL + LOCAL NODE${RST}
-This removes all Vortexa/GRVPN panel and local-node services, routing, nginx
+This removes all ReignovaX VPN panel and local-node services, routing, nginx
 configuration, certificates, accounts, usage data, and script-created files.
 Remote nodes are not changed. A backup can be restored into the new panel.
 EOF
@@ -1043,12 +1042,16 @@ PY
 }
 
 set_token() {
-  ask "GitHub personal access token (read access to ${OFFICIAL_REPO_SLUG}): " t
-  t="$(printf '%s' "$t" | tr -d '[:space:]')"
-  [[ -n "$t" ]] || die "Empty token."
+  local t
+  IFS= read -rs -u 3 -p "GitHub personal access token (read access to \${OFFICIAL_REPO_SLUG}): " t || t=""
+  printf '\n'
+  [[ "$t" =~ ^[A-Za-z0-9_]+$ ]] || die "Enter a valid GitHub read token."
   GITHUB_TOKEN="$t"
+  chmod 600 "$ENV_FILE"
   set_env GITHUB_TOKEN "$t"
-  ( cd "$INSTALL_ROOT" 2>/dev/null && git remote set-url origin "$(repo_auth_url)" ) 2>/dev/null || true
+  if check_authenticity; then
+    git -C "$INSTALL_ROOT" remote set-url origin "$OFFICIAL_REPO_URL.git" || die "Could not clean the Git origin."
+  fi
   systemctl restart autoscript-agent 2>/dev/null || true
   ok "Token stored — updates will use it from now on."
 }

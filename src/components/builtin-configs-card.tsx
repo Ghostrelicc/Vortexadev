@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Layers, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { SectionCard } from "@/components/patterns/section-card";
@@ -12,6 +13,8 @@ import { realityTcpSpiderPath, FINGERPRINTS, SECURITY_LABEL, TRANSPORT_LABEL } f
 import { getOwnSlotOpts, getSlotDomain, setSlotDomain, setSlotOpts, type Proto, type Transport } from "@/lib/node-proto-roots-store";
 import { syncPolicyToNodes, type NodeRow } from "@/lib/nodes-store";
 import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
+import { req } from "@/lib/api";
+import { cleanNodeReality } from "@/lib/reality-link";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 type Slot = { proto: string; net: BuiltinConfig["net"]; sec: BuiltinConfig["sec"]; ports: number[] };
@@ -45,7 +48,13 @@ export function BuiltinConfigsCard({ row }: { row: NodeRow }) {
   useSyncExternalStore(subscribe, () => tick, () => 0);
   const [editing, setEditing] = useState<Slot | null>(null);
   const [realityEdit, setRealityEdit] = useState<Slot | null>(null);
-  const slots = groupSlots(nodeBuiltins(row));
+  const { data } = useQuery({
+    queryKey: ["reality-nodes"],
+    queryFn: () => req<Record<string, unknown>>("/reality/nodes"),
+    staleTime: 15_000,
+  });
+  const facts = cleanNodeReality(data?.[row.uuid] ?? data?.[row.id]);
+  const slots = groupSlots(nodeBuiltins(row, facts));
   if (!slots.length) return null;
   const protos = [...new Set(slots.map((s) => s.proto))];
 
@@ -59,12 +68,13 @@ export function BuiltinConfigsCard({ row }: { row: NodeRow }) {
               {slots.filter((s) => s.proto === p).map((s) => {
                 const address = getSlotDomain(row.id, s.proto as Proto, slotNet(s), slotSec(s));
                 const own = getOwnSlotOpts(row.id, s.proto as Proto, slotNet(s), slotSec(s));
+                const directAddress = s.net === "tcp" && !own.host ? facts?.directAddress : undefined;
                 return (
                   <div key={`${s.proto}-${s.net}-${s.sec}`} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm font-semibold">{`${s.proto.toUpperCase()} - ${TRANSPORT_LABEL[s.net]} - ${SECURITY_LABEL[s.sec]}`}</div>
                       <div className="truncate font-mono text-xs text-muted-foreground">
-                        {address || row.vpnDomain || row.ip} · :{s.ports.join(", ")}
+                        {address || directAddress || row.vpnDomain || row.ip} · :{s.ports.join(", ")}
                         {own.host ? ` · host ${own.host}` : ""}
                         {own.sni ? ` · SNI ${own.sni}` : ""}
                       </div>

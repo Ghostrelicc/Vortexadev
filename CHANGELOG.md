@@ -1,6 +1,6 @@
 # 📜 Changelog
 
-All notable changes to GRVPN Vortexa. This project follows
+All notable changes to ReignovaX VPN. This project follows
 [semantic versioning](https://semver.org): `patch` = fixes, `minor` = new or changed
 behaviour, `major` = breaking panel↔node contract.
 

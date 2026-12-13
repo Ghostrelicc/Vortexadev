@@ -735,7 +735,7 @@ _dl_release() {
       curl --proto '=https' --proto-redir '=https' -fsSL --max-time 300 --max-filesize 50000000 --connect-timeout 20 "$@" \
         -H 'Cache-Control: no-cache, no-store, max-age=0' -H 'Pragma: no-cache' \
         -H 'Accept: application/gzip, application/octet-stream' \
-        -H 'User-Agent: vortexa-node-installer' \
+        -H 'User-Agent: reignovax-node-installer' \
         "${_base}/api/public/node-agent.tar.gz?nocache=$(date +%s)-$$-${_n}" -o "$INSTALL_WORK_DIR/agent.tgz" || true
       _is_release "$INSTALL_WORK_DIR/agent.tgz" && return 0
       warn "release payload from ${_base} was not a valid archive (CDN page, login screen or stale cache) — attempt ${_n}/3"

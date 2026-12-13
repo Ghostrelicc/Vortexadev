@@ -29,6 +29,18 @@ source "$ENV_FILE" 2>/dev/null || true
 
 cd "$INSTALL_ROOT" || exit 0
 
+if [ -d .git ]; then
+  chmod 700 "$INSTALL_ROOT" .git
+  origin="$(git config --local --get remote.origin.url 2>/dev/null || true)"
+  clean_origin="$(printf '%s' "$origin" | sed -E 's#^https?://[^/@]+@#https://#')"
+  clean_origin="${clean_origin%/}"
+  case "${clean_origin,,}" in
+    https://github.com/ghostrelicc/vortexadev|https://github.com/ghostrelicc/vortexadev.git|git@github.com:ghostrelicc/vortexadev|git@github.com:ghostrelicc/vortexadev.git)
+      git remote set-url origin https://github.com/Ghostrelicc/Vortexadev.git
+      ;;
+  esac
+fi
+
 PYTHON="$INSTALL_ROOT/backend/.venv/bin/python"
 [ -x "$PYTHON" ] || PYTHON="python3"
 

@@ -80,7 +80,8 @@ OFFICIAL_REPO_SLUG  = "Ghostrelicc/Vortexadev"
 # GITHUB_TOKEN). Updates track the latest commit on the default branch —
 # releases / pre-releases are not used anymore.
 GITHUB_TOKEN        = (os.environ.get("GITHUB_TOKEN", "") or "").strip().strip("'\"")
-BANNER_ATTRIBUTION  = "Powered by GRVPN Vortexa"
+BRAND_NAME          = "ReignovaX VPN"
+BANNER_ATTRIBUTION  = f"Powered by {BRAND_NAME}"
 ADMIN_CLI_NAME      = "reignovax"
 REPO_URL       = OFFICIAL_REPO_URL
 INSTALL_ROOT   = os.environ.get("INSTALL_ROOT", "/opt/autoscript")
@@ -1147,7 +1148,7 @@ def kv_set(key: str, value: str) -> None:
     _KV_CACHE[key] = value
 
 
-_BRAND_LOCK_NAME = "ReignovaX VPN"
+_BRAND_LOCK_NAME = BRAND_NAME
 _BRAND_LOCK_SLUG = "reignovax"
 
 
@@ -1157,12 +1158,18 @@ def _brand_info() -> dict:
     return {"name": _BRAND_LOCK_NAME, "slug": _BRAND_LOCK_SLUG}
 
 
+def _brand_banner(text: str) -> str:
+    return (str(text or "")
+            .replace("GRVPN Vortexa", BRAND_NAME)
+            .replace("G R V P N&nbsp;&nbsp;V O R T E X A", BRAND_NAME))
+
+
 def _with_attribution(text: str) -> str:
     """Guarantee the immutable project attribution in any banner body.
 
     Applied on every write AND on every render, so stripping it from the DB by
     hand still produces a banner carrying the line at delivery time."""
-    body = str(text or "")
+    body = _brand_banner(text)
     if BANNER_ATTRIBUTION in body:
         return body
     # Append the styled seal, not a bare grey line — a stripped watermark is
@@ -1187,7 +1194,7 @@ _INTEGRITY_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
 
 
 def _normalise_repo(url: str) -> str:
-    u = (url or "").strip().lower()
+    u = (url or "").strip().lower().rstrip("/")
     # Private-repo clones embed the access token in the remote
     # (https://x-access-token:<tok>@github.com/owner/repo). Strip credentials
     # before comparing, otherwise a valid install looks "unofficial".
@@ -1207,39 +1214,28 @@ def project_integrity(force: bool = False) -> dict:
     issues: list[str] = []
     try:
         origin = subprocess.check_output(
-            ["git", "-C", INSTALL_ROOT, "config", "--get", "remote.origin.url"],
+            ["git", "-C", INSTALL_ROOT, "config", "--local", "--get", "remote.origin.url"],
             text=True, stderr=subprocess.DEVNULL).strip()
     except Exception:
         origin = ""
 
     official_remote = _normalise_repo(origin) == _normalise_repo(OFFICIAL_REPO_URL)
     if origin and not official_remote:
-        issues.append(f"Update remote points at {origin} instead of the official repository.")
+        issues.append(f"The configured Git remote differs from the official {BRAND_NAME} repository.")
     if not origin:
-        issues.append("No git remote found — this install was not deployed from the official repository.")
+        issues.append("This checkout has no Git origin.")
 
-    banner_ok = BANNER_ATTRIBUTION in kv_get("ssh.banner", "")
+    banner_ok = BANNER_ATTRIBUTION in _brand_banner(kv_get("ssh.banner", ""))
     if not banner_ok:
-        issues.append("SSH banner attribution missing — it will be re-applied automatically.")
-
-    brand_ok = _BRAND_LOCK_NAME == "GRVPN Vortexa"
-    if not brand_ok:
-        issues.append("Brand identity has been modified.")
+        issues.append("SSH banner attribution will be re-applied automatically.")
 
     data = {
-        "official": official_remote and brand_ok,
+        "official": official_remote,
         "officialRepo": OFFICIAL_REPO_URL,
-        "remote": origin,
         "remoteOfficial": official_remote,
-        "brandOk": brand_ok,
         "bannerAttributionOk": banner_ok,
         "issues": issues,
-        "notice": (
-            "" if (official_remote and brand_ok) else
-            "This installation is not the official GRVPN Vortexa build. Unofficial, "
-            "rebranded or resold copies are unsupported and receive no updates. "
-            f"Reinstall from {OFFICIAL_REPO_URL}."
-        ),
+        "notice": "" if official_remote else f"{BRAND_NAME} updates use {OFFICIAL_REPO_URL}.",
     }
     _INTEGRITY_CACHE["data"] = data
     _INTEGRITY_CACHE["at"] = now
@@ -4521,27 +4517,27 @@ def revoke_account(a: dict) -> None:
 #
 # The attribution is mandatory (see banner_with_attribution), so it is styled
 # like a real seal instead of the bare grey line it used to be: a framed
-# "POWERED BY / GRVPN VORTEXA" block. Both variants MUST keep the literal
+# "POWERED BY / REIGNOVAX VPN" block. Both variants MUST keep the literal
 # BANNER_ATTRIBUTION string so the enforcement check sees it and does not
 # append a second plain copy underneath.
 BANNER_WATERMARK_HTML = """\
 <span style="color:#1E293B;font-size:13px;">◆ ─────────────────────────── ◆</span><br>
 <span style="color:#0EA5E9;font-size:11px;letter-spacing:5px;">P O W E R E D&nbsp;&nbsp;B Y</span><br>
-<span style="color:#7C3AED;font-size:16px;letter-spacing:2px;"><b>◈ G R V P N&nbsp;&nbsp;V O R T E X A ◈</b></span><br>
-<span style="color:#475569;font-size:10px;letter-spacing:1px;">Powered by GRVPN Vortexa · Premium Multi-Node Network</span><br>
+<span style="color:#7C3AED;font-size:16px;letter-spacing:2px;"><b>◈ ReignovaX VPN ◈</b></span><br>
+<span style="color:#475569;font-size:10px;letter-spacing:1px;">Powered by ReignovaX VPN · Premium Multi-Node Network</span><br>
 <span style="color:#1E293B;font-size:13px;">◆ ─────────────────────────── ◆</span>"""
 
 BANNER_WATERMARK_TEXT = """\
 ╔════════════════════════════╗
    ⚡ P O W E R E D   B Y ⚡
-   ◈ Powered by GRVPN Vortexa ◈
+   ◈ Powered by ReignovaX VPN ◈
      Premium Multi-Node Network
 ╚════════════════════════════╝"""
 
 
 DEFAULT_SSH_BANNER = """<center>
 <span style="color:#64748B;font-size:14px;">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span><br>
-<span style="color:#0284C7;font-size:20px;"><b>GRVPN Vortexa</b></span><br>
+<span style="color:#0284C7;font-size:20px;"><b>ReignovaX VPN</b></span><br>
 <span style="color:#64748B;font-size:13px;"><i>Premium Network • Reliable Connectivity</i></span><br>
 <span style="color:#64748B;font-size:14px;">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span><br><br>
 <span style="color:#16A34A;font-size:15px;"><b>🟢 ACTIVE</b></span><span style="color:#64748B;"> • </span><span style="color:#0284C7;font-size:15px;"><b>⚡ HIGH SPEED</b></span><span style="color:#64748B;"> • </span><span style="color:#7C3AED;font-size:15px;"><b>🔒 SECURE</b></span><br><br>
@@ -4576,7 +4572,7 @@ DEFAULT_SSH_BANNER = """<center>
 <span style="color:#DC2626;font-size:15px;"><i>🚫</i></span> <span style="color:#475569;font-size:15px;"><i>No torrenting</i></span><br>
 <span style="color:#D97706;font-size:15px;"><i>⚠️</i></span> <span style="color:#475569;font-size:15px;"><i>Multiple logins may cause suspension</i></span><br><br>
 <span style="color:#64748B;font-size:14px;">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span><br>
-<span style="color:#0284C7;font-size:17px;"><b>🌐 GRVPN Vortexa</b></span><br>
+<span style="color:#0284C7;font-size:17px;"><b>🌐 ReignovaX VPN</b></span><br>
 <span style="color:#64748B;font-size:13px;"><i>Reliable connectivity • Every day</i></span><br>
 <span style="color:#64748B;font-size:14px;">━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━</span><br><br>
 """ + BANNER_WATERMARK_HTML + """
@@ -9493,7 +9489,7 @@ def system_admin_notify(inp: AdminNotifyIn, user: str = Depends(require_auth)):
 
 def _github_json(path: str, timeout: int = 6):
     import urllib.request, json as _json
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "vortexa-panel"}
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": f"{ADMIN_CLI_NAME}-panel"}
     if GITHUB_TOKEN:
         headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
     req = urllib.request.Request(
@@ -9503,11 +9499,19 @@ def _github_json(path: str, timeout: int = 6):
 
 
 def _git_fetch_origin() -> None:
-    """Refresh origin so HEAD can be compared against the newest commit."""
+    if not project_integrity()["official"] or not GITHUB_TOKEN:
+        return
+    url = f"{OFFICIAL_REPO_URL}.git"
+    auth = base64.b64encode(f"x-access-token:{GITHUB_TOKEN}".encode()).decode("ascii")
+    env = {**os.environ, "REIGNOVAX_GIT_AUTH": f"Authorization: Basic {auth}", "GIT_TERMINAL_PROMPT": "0"}
     try:
-        subprocess.run(["git", "-C", INSTALL_ROOT, "fetch", "origin", "--prune", "--quiet"],
-                       check=False, timeout=25)
-    except Exception:
+        subprocess.run(
+            ["git", "-C", INSTALL_ROOT, "-c", "credential.helper=", "-c", "http.followRedirects=false",
+             f"--config-env=http.{url}.extraHeader=REIGNOVAX_GIT_AUTH", "fetch", "--prune", "--quiet",
+             url, "+refs/heads/*:refs/remotes/origin/*"],
+            env=env, check=False, timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired):
         pass
 
 
@@ -9527,7 +9531,7 @@ def _repo_stats(refresh: bool = False) -> dict[str, int]:
         if slug:
             try:
                 import urllib.request, json as _json
-                _h = {"Accept": "application/vnd.github+json", "User-Agent": "vortexa-panel"}
+                _h = {"Accept": "application/vnd.github+json", "User-Agent": f"{ADMIN_CLI_NAME}-panel"}
                 if GITHUB_TOKEN:
                     _h["Authorization"] = f"Bearer {GITHUB_TOKEN}"
                 req = urllib.request.Request(f"https://api.github.com/repos/{slug}", headers=_h)
@@ -25629,8 +25633,8 @@ def settings_get(_: str = Depends(require_auth)):
         "tlsPorts": tls_ports,
         "plainPorts": plain_ports,
         "endpoints": endpoints,
-        "sshBanner": kv_get("ssh.banner", DEFAULT_SSH_BANNER),
-        "sshServerMessage": kv_get("ssh.serverMessage", DEFAULT_SSH_SERVER_MESSAGE),
+        "sshBanner": _brand_banner(kv_get("ssh.banner", DEFAULT_SSH_BANNER)),
+        "sshServerMessage": _brand_banner(kv_get("ssh.serverMessage", DEFAULT_SSH_SERVER_MESSAGE)),
         "sshBannerEnabled": _ssh_banner_enabled(),
         "sshServerMessageEnabled": _ssh_message_enabled(),
         "sshBannerVariables": BANNER_VARIABLES,
@@ -25768,8 +25772,8 @@ def settings_save_ssh_messages(inp: SshMessagesIn, user: str = Depends(require_a
     log("audit", "settings.ssh_messages", f"SSH messages updated: {list(changed)}", actor=user)
     return {
         "ok": True,
-        "sshBanner": kv_get("ssh.banner", DEFAULT_SSH_BANNER),
-        "sshServerMessage": kv_get("ssh.serverMessage", DEFAULT_SSH_SERVER_MESSAGE),
+        "sshBanner": _brand_banner(kv_get("ssh.banner", DEFAULT_SSH_BANNER)),
+        "sshServerMessage": _brand_banner(kv_get("ssh.serverMessage", DEFAULT_SSH_SERVER_MESSAGE)),
         "sshBannerEnabled": _ssh_banner_enabled(),
         "sshServerMessageEnabled": _ssh_message_enabled(),
     }

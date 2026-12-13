@@ -87,7 +87,7 @@ export async function connectToNodeAgent(nodeId: string, agentUrl: string) {
         checkServerIdentity: (_host, certificate) => certificate.raw && certFingerprints(certificate.raw).includes(pin) ? undefined : new Error("Node certificate pin mismatch"),
       }),
       headers: {
-        "User-Agent": "GRVPN-Vortexa-Master/1.0",
+        "User-Agent": "ReignovaX-Master/1.0",
         ...(getNodeBearer(nodeId) ? { Authorization: `Bearer ${getNodeBearer(nodeId)}` } : {}),
       },
     });

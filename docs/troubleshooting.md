@@ -32,7 +32,7 @@ only installs tagged GitHub releases.
 
 ## `/etc/autoscript/agent.env: line NN: <word>: command not found`
 
-An env value containing a space was written unquoted (e.g. `BRAND_NAME=GRVPN Vortexa`).
+An env value containing a space was written unquoted (e.g. `BRAND_NAME=ReignovaX VPN`).
 Fixed in the installer — all values are single-quoted. On an existing install, quote the
 offending line in `/etc/autoscript/agent.env` and run `reignovax restart`.
 

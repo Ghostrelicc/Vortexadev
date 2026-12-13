@@ -14,6 +14,23 @@ describe("existing node default configs", () => {
       { proto: "vless", net: "xhttp", sec: "reality", port: 443 },
     ]);
   });
+  it("shows the dedicated TCP ports reported by the node", () => {
+    const configs = nodeBuiltins(
+      { protocols: ["xray"], xrayTransports: ["vless-tcp", "vmess-tcp", "trojan-tcp"] },
+      {
+        tcpTlsPorts: [2447],
+        vmessTcpTlsPort: 2444,
+        tcp: { publicKey: "public-key", shortId: "1234567890abcdef", serverName: "example.com", port: 2449 },
+      },
+    );
+    expect(configs.filter((c) => c.net === "tcp")).toEqual([
+      { proto: "vless", net: "tcp", sec: "tls", port: 2447 },
+      { proto: "vmess", net: "tcp", sec: "tls", port: 2444 },
+      { proto: "trojan", net: "tcp", sec: "tls", port: 2447 },
+      { proto: "vless", net: "tcp", sec: "reality", port: 2449 },
+    ]);
+    expect(configs.some((c) => c.sec === "reality" && c.net === "xhttp")).toBe(false);
+  });
   it("lists REALITY on an Xray node whose saved list never named it", () => {
     const reality = nodeBuiltins({ protocols: ["xray"], xrayTransports: ["vless-ws", "vmess-ws"] }).filter((c) => c.sec === "reality");
     expect(reality).toEqual([

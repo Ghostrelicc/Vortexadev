@@ -43,26 +43,31 @@ export function cleanHop(h: unknown): RealityHop | undefined {
   return { publicKey, shortId, serverName, ...(validPort(o.port) ? { port: o.port } : {}), fingerprint: String(o.fingerprint ?? "chrome") || "chrome", ...(spx.startsWith("/") ? { spiderX: spx } : {}) };
 }
 
+export function cleanNodeReality(value: unknown): NodeReality | undefined {
+  const r = value as Record<string, unknown> | undefined;
+  const tcp = cleanHop(r?.tcp);
+  const xhttp = cleanHop(r?.xhttp);
+  const tcpTlsPorts = Array.isArray(r?.tcpTlsPorts) ? r.tcpTlsPorts.filter(validPort).slice(0, 16) : undefined;
+  const address = String(r?.directAddress ?? "");
+  const directAddress = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(address) &&
+    address.split(".").every((part) => Number(part) <= 255) && !isPrivateAddress(address) ? address : undefined;
+  if (tcp || xhttp || tcpTlsPorts || directAddress) return {
+    tcp,
+    xhttp,
+    tcpTlsPorts,
+    directAddress,
+    vmessTcpTlsPort: validPort(r?.vmessTcpTlsPort) ? r.vmessTcpTlsPort : undefined,
+  };
+}
+
 let cache: Record<string, NodeReality> = {};
 
 export function setRealityParams(map: unknown): void {
   const next: Record<string, NodeReality> = {};
   if (map && typeof map === "object") {
     for (const [id, v] of Object.entries(map as Record<string, unknown>)) {
-      const r = v as Record<string, unknown> | undefined;
-      const tcp = cleanHop(r?.tcp);
-      const xhttp = cleanHop(r?.xhttp);
-      const tcpTlsPorts = Array.isArray(r?.tcpTlsPorts) ? r.tcpTlsPorts.filter(validPort).slice(0, 16) : undefined;
-      const address = String(r?.directAddress ?? "");
-      const directAddress = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(address) &&
-        address.split(".").every((part) => Number(part) <= 255) && !isPrivateAddress(address) ? address : undefined;
-      if (tcp || xhttp || tcpTlsPorts || directAddress) next[id] = {
-        tcp,
-        xhttp,
-        tcpTlsPorts,
-        directAddress,
-        vmessTcpTlsPort: validPort(r?.vmessTcpTlsPort) ? r.vmessTcpTlsPort : undefined,
-      };
+      const facts = cleanNodeReality(v);
+      if (facts) next[id] = facts;
     }
   }
   cache = next;

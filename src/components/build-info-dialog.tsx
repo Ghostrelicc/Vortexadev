@@ -125,7 +125,7 @@ export function BuildInfoDialog() {
           {b?.integrity && b.integrity.official === false && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3">
               <div className="flex items-center gap-2 text-sm font-semibold text-destructive">
-                <ShieldAlert className="h-4 w-4" /> Unofficial installation
+                <ShieldAlert className="h-4 w-4" /> Update source needs attention
               </div>
               <p className="mt-1 text-xs text-destructive/80">
                 {b.integrity.notice}

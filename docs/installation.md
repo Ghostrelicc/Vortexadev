@@ -8,12 +8,7 @@ panel VPS IP. Cloudflare-proxied (orange cloud) is supported — set **SSL/TLS �
 
 ## 2. Run the installer as root
 
-```bash
-# The repository is private — export a GitHub token with read access first.
-export GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxx
-bash <(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
-  https://raw.githubusercontent.com/Ghostrelicc/Vortexadev/main/backend/install.sh)
-```
+Follow the [ReignovaX VPN install commands](../README.md#install-the-panel) from an interactive root shell. Use a read-only token for the private repository.
 
 It asks only four things:
 
@@ -58,11 +53,7 @@ The default install is a single process: in-memory maps mirrored to sqlite, hear
 processed inline. That comfortably serves a small fleet. For **1000+ dashboards and
 10000+ nodes with every API response under 300 ms**, install the scale stack in one run:
 
-```bash
-PANEL_PROFILE=scale bash <(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
-  https://raw.githubusercontent.com/Ghostrelicc/Vortexadev/main/backend/install.sh)
-# equivalently, when running a checkout: ./install.sh --profile scale
-```
+After downloading the installer with the README commands, use `PANEL_PROFILE=scale bash ./reignovax-install.sh` as the install command.
 
 `--profile scale` is pure sugar over the individual `PANEL_*` switches, so **omitting it
 leaves the single-VPS install byte-for-byte unchanged.** With it, one run:
