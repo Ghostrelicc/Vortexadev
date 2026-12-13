@@ -5,7 +5,7 @@
 // link. REALITY xHTTP is always `mode=stream-one`. A node that has not
 // reported its public keys gets NO REALITY link.
 
-import { REALITY_TCP_SPIDER_PATH } from "@/lib/node-configs";
+import { realityTcpSpiderPath } from "@/lib/node-configs";
 import { XHTTP_MODE_PATHS } from "@/lib/client-paths";
 import { isRealityKey, isFullRealityShortId } from "@/lib/reality-validation";
 
@@ -91,7 +91,7 @@ export function realityLink(args: {
   // Built by hand (not URLSearchParams) so the order and encoding are identical
   // to the Python generator.
   const e = encodeURIComponent;
-  const spiderPath = net === "reality-tcp" ? REALITY_TCP_SPIDER_PATH : hop.spiderX;
+  const spiderPath = net === "reality-tcp" ? realityTcpSpiderPath(hop.spiderX) : hop.spiderX;
   let q =
     `encryption=none&type=${net === "reality-xhttp" ? "xhttp" : "tcp"}` +
     `&security=reality&sni=${e(hop.serverName)}&fp=${e(hop.fingerprint || "chrome")}` +

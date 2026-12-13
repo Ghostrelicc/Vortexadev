@@ -1088,7 +1088,7 @@ def build(users: list[dict] | None, policy: dict | None = None) -> dict:
            for inbound in inbounds for client in inbound.get("settings", {}).get("clients", [])):
         cfg["policy"]["levels"][str(REALITY_TCP_USER_LEVEL)] = {
             "statsUserUplink": True, "statsUserDownlink": True, "bufferSize": 4096,
-            "uplinkOnly": 10, "downlinkOnly": 30,
+            "uplinkOnly": 60, "downlinkOnly": 120,
         }
     dns = _dns(policy)
     if any(o.get("protocol") == "wireguard" for o in cfg_outbounds):

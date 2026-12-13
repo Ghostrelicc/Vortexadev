@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 MAIN = Path(__file__).resolve().parents[1] / "agent" / "main.py"
-NAMES = {"_clean_fleet_configs", "_custom_config_profiles", "_custom_config_link"}
+NAMES = {"_clean_fleet_configs", "_custom_config_profiles", "_custom_config_link", "_tcp_spider_path"}
 
 
 def load(store):
@@ -100,3 +100,10 @@ def test_reality_config_link_uses_node_public_key_and_config_short_id():
     assert q["sni"] == ["www.cloudflare.com"] and q["fp"] == ["firefox"] and q["flow"] == ["xtls-rprx-vision"]
     assert urlsplit(rows[0]["link"]).port == 31500
     assert unquote(urlsplit(rows[0]["link"]).fragment) == "DE · Reality CF"
+
+    rc["realitySpiderX"] = "/0123456789abcdef"
+    generated_store = _store(["cfgR1"], CFGS + [rc])
+    generated = load(generated_store)
+    generated["_reality_for_node"] = ns["_reality_for_node"]
+    links = generated["_custom_config_profiles"](ACCT, NODES)
+    assert parse_qs(urlsplit(links[0]["link"]).query)["spx"] == [rc["realitySpiderX"]]

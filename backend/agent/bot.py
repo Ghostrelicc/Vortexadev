@@ -2162,7 +2162,7 @@ async def user_support(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await screen(update, body, kb(
             [InlineKeyboardButton("💬 Open Support Bot", url=deep)],
             nav_row(home_cb="u:home")))
-    active = context.user_data.get("awaiting") == "support_chat"
+    active = await _ticket_is_open(update.effective_user.id)
     header = hero("🎫 Support Tickets",
                   "Send a request now — admins can reply anytime")
     lines = [header]
@@ -2186,7 +2186,7 @@ async def user_support(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def user_support_new(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    context.user_data["awaiting"] = "support_chat"
+    await agent("POST", f"/bot/support/ticket/{update.effective_user.id}/open")
     await screen(update,
         hero("Support chat", "Send a message, screenshot, voice note, or file here.")
         + "\nWe’ll reply in this chat. You can return to the menu while you wait.",
@@ -2195,11 +2195,9 @@ async def user_support_new(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def user_support_end(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if context.user_data.get("awaiting") == "support_chat":
-        context.user_data.pop("awaiting", None)
     await screen(update,
         hero("Back from support", "You’ll still receive replies here.")
-        + "\nOpen support again to send another message.",
+        + "\nYour ticket stays open until an admin closes it.",
         kb([InlineKeyboardButton("Open support chat", callback_data="u:sup:new")],
            nav_row(home_cb="u:home")))
 
@@ -2230,7 +2228,7 @@ async def support_cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.callback_query.answer()
             await update.callback_query.message.reply_text(admin_body, parse_mode=ParseMode.HTML)
         return
-    context.user_data["awaiting"] = "support_chat"
+    await agent("POST", f"/bot/support/ticket/{u.id}/open")
     body = (
         f"👋 <b>Hi {h(name)} — you're connected to support.</b>\n\n"
         "✅ <b>Chat is now open.</b>\n"
@@ -2238,7 +2236,7 @@ async def support_cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         " in Telegram and on the web panel instantly.</i>\n\n"
         "You can send <b>text, screenshots, voice notes, video, or files</b> — "
         "an admin will reply right here.\n\n"
-        "Type /cancel any time to close this chat."
+        "Your ticket stays open until an admin closes it."
     )
     if update.message:
         await update.message.reply_text(body, parse_mode=ParseMode.HTML)
@@ -2274,7 +2272,7 @@ async def support_cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def support_cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("awaiting", None)
     await update.message.reply_text(
-        "✅ Chat closed. Send /start any time to reopen support.")
+        "Your ticket stays open until an admin closes it.")
 
 
 async def support_on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2321,12 +2319,8 @@ async def support_on_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
             " reply here. Or use the web support panel.",
             parse_mode=ParseMode.HTML)
         return
-    # Keep the chat open for continued back-and-forth.
-    context.user_data["awaiting"] = "support_chat"
-    text = (m.text or m.caption or "").strip()
-    has_media = bool(m.photo or m.document or m.video or m.voice
-                     or m.audio or m.animation or m.sticker)
-    await _relay_support(update, context, text=text, media=has_media)
+    if not await _maybe_user_support_chat(update, context):
+        await m.reply_text("🎫 Send /start to open a support ticket.")
 
 
 # --- Support mute helpers (spam control) -----------------------------------
@@ -2379,6 +2373,9 @@ async def support_on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not q:
         return
     data = q.data or ""
+    if data.startswith("a:sclose:") and await is_admin(update):
+        await q.answer()
+        return await _close_support_ticket(update, data.split(":", 2)[2])
     if data.startswith("a:rep:") and await is_admin(update):
         try:
             target = int(data.split(":", 2)[2])
@@ -2521,7 +2518,7 @@ async def _relay_admin_reply(update: Update, context: ContextTypes.DEFAULT_TYPE,
             admin_id, header, parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("↩️ Reply again", callback_data=f"a:dm:{u.id}"),
-                InlineKeyboardButton("👤 Open user", callback_data=f"a:usr:{u.id}"),
+                InlineKeyboardButton("✅ Close ticket", callback_data=f"a:sclose:{u.id}"),
             ]]),
         )
         await context.bot.copy_message(
@@ -2587,6 +2584,7 @@ async def _relay_support(update: Update, context: ContextTypes.DEFAULT_TYPE,
         except Exception:
             pass
     persisted = False
+    saved = {}
     persist_error = ""
 
 
@@ -2605,9 +2603,10 @@ async def _relay_support(update: Update, context: ContextTypes.DEFAULT_TYPE,
             elif m.voice:          media_type, file_id = "voice",     m.voice.file_id
             elif m.sticker:        media_type, file_id = "sticker",   m.sticker.file_id
         caption = ((m.caption or "") if m else "").strip()
-        await agent("POST", "/support/append", json={
+        saved = as_dict(await agent("POST", "/support/append", json={
             "telegramId": str(u.id),
             "sender": "user",
+            "requireOpen": True,
             "text": text or "",
             "source": "bot",
             "mediaType": media_type,
@@ -2615,8 +2614,10 @@ async def _relay_support(update: Update, context: ContextTypes.DEFAULT_TYPE,
             "caption": caption,
             "bot": context.application.bot_data.get("role", "main"),
             "userName": (u.full_name or u.username or "")[:120],
-        })
-        persisted = True
+        }))
+        if saved.get("reason") == "closed":
+            return await update.message.reply_text("🎫 This ticket is closed. Open a new ticket in Support to send a message.")
+        persisted = bool(saved.get("ok"))
     except Exception as e:
         persist_error = _clean_err(e)
         log.warning("support persist failed: %s", e)
@@ -2628,9 +2629,10 @@ async def _relay_support(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if not media and text:
         header += f"\n\n{h(text)}"
     delivered = 0
+    failed = []
     reply_kb = InlineKeyboardMarkup([[
         InlineKeyboardButton("↩️ Reply", callback_data=f"a:rep:{u.id}"),
-        InlineKeyboardButton("👤 Open user", callback_data=f"a:usr:{u.id}"),
+        InlineKeyboardButton("✅ Close ticket", callback_data=f"a:sclose:{u.id}"),
     ]])
     for aid_str in await _admin_chat_ids():
         try:
@@ -2649,7 +2651,13 @@ async def _relay_support(update: Update, context: ContextTypes.DEFAULT_TYPE,
                     reply_markup=reply_kb)
             delivered += 1
         except Exception as e:
+            failed.append(aid_str)
             log.warning("support relay to %s failed: %s", aid, e)
+    if persisted and failed and saved.get("id") and context.application.bot_data.get("role") == "support":
+        try:
+            await agent("POST", f"/bot/support/message/{saved['id']}/notify", json={"recipients": failed})
+        except Exception as e:
+            log.warning("support notification fallback failed: %s", e)
     if not persisted and not delivered:
         await update.message.reply_text(
             f"❌ Could not save your message. Please try again. {h(persist_error)}",
@@ -2683,20 +2691,33 @@ async def _relay_support(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 await update.message.reply_text(manual, parse_mode=ParseMode.HTML)
 
 
-async def _maybe_user_support_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """If the user is in persistent support-chat mode, relay message & keep the mode open."""
-    if context.user_data.get("awaiting") != "support_chat":
+async def _ticket_is_open(telegram_id: int) -> bool:
+    try:
+        state = as_dict(await agent("GET", f"/bot/support/ticket/{telegram_id}"))
+        return bool(state.get("open"))
+    except Exception as exc:
+        log.warning("Could not check support ticket: %s", _clean_err(exc))
         return False
-    msg = update.message
-    if not msg:
+
+
+async def _close_support_ticket(update: Update, telegram_id: str):
+    if not re.fullmatch(r"[0-9]{1,20}", telegram_id):
+        return await screen(update, "⚠️ Invalid support ticket.")
+    await agent("POST", f"/admin/support/thread/{telegram_id}/close")
+    await screen(update, "✅ Support ticket closed.")
+
+
+async def _maybe_user_support_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    msg, user = update.message, update.effective_user
+    chat = update.effective_chat
+    if not msg or not user or not chat or chat.type != "private":
+        return False
+    if not await _ticket_is_open(user.id):
         return False
     text = (msg.text or msg.caption or "").strip()
-    has_media = bool(msg.photo or msg.document or msg.video or msg.voice
-                     or msg.audio or msg.animation or msg.sticker)
-    await _relay_support(update, context, text=text, media=has_media)
+    media = bool(msg.photo or msg.document or msg.video or msg.voice or msg.audio or msg.animation or msg.sticker)
+    await _relay_support(update, context, text=text, media=media)
     return True
-
-
 
 
 # ============================================================================
@@ -3346,9 +3367,10 @@ async def admin_purchase_detail(update: Update, page: int, order_id: str, node_p
     lines = []
     for account in purchase["accounts"]:
         protocol = PROTO_LABEL.get(account["protocol"], account["protocol"].upper())
+        status = account.get("remarks") or account["status"]
         for node in account["nodes"] or [{"name": "No assigned node"}]:
             lines.append(f"• <b>{h(protocol)}</b> · {h(node['name'][:72])}\n"
-                         f"  <code>{h(account['username'][:48])}</code> · {h(account['status'])}")
+                         f"  <code>{h(account['username'][:48])}</code> · {h(status)}")
     size = 10
     pages = max(1, (len(lines) + size - 1) // size)
     node_page = max(0, min(node_page, pages - 1))
@@ -4685,6 +4707,14 @@ async def _route_user(update: Update, context: ContextTypes.DEFAULT_TYPE, rest: 
 
 
 async def _route_admin(update: Update, context: ContextTypes.DEFAULT_TYPE, rest: str):
+    if rest.startswith("srep:"):
+        target = rest.split(":", 1)[1]
+        if not re.fullmatch(r"[0-9]{1,20}", target):
+            return await screen(update, "⚠️ Invalid support ticket.")
+        context.user_data["adm_await"] = f"support:reply:{target}"
+        return await update.callback_query.message.reply_text("✏️ Type your reply to this support ticket.")
+    if rest.startswith("sclose:"):
+        return await _close_support_ticket(update, rest.split(":", 1)[1])
     if rest == "home":       return await admin_home(update, context)
     if rest == "dash":       return await admin_dash(update, context)
     if rest == "live":       return await admin_live(update, context)
@@ -4836,6 +4866,15 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     awa = context.user_data.get("adm_await") or ""
     if awa and await is_admin(update):
         txt = (update.message.text or "").strip()
+        if awa.startswith("support:reply:") and txt:
+            target = awa.rsplit(":", 1)[1]
+            sent = as_dict(await agent("POST", "/admin/support/reply", json={"telegramId": target, "text": txt}))
+            if sent.get("ok"):
+                context.user_data.pop("adm_await", None)
+            return await update.message.reply_text(
+                "✅ Reply delivered." if sent.get("delivered") else
+                "🕒 Reply saved for delivery." if sent.get("ok") else "⚠️ Could not save the reply. Try again."
+            )
         if awa == "find":
             context.user_data.pop("adm_await", None)
             return await admin_search(update, context, txt)
@@ -4913,6 +4952,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("adm_await", None)
             return await _admin_confirm_new(update, context)
 
+    if await _maybe_user_support_chat(update, context):
+        return
     # User-mode input handling
     awaiting = context.user_data.get("awaiting")
     # Quick redeem: any message starting with "grvpn-" is treated as a redeem code.
@@ -4958,13 +4999,6 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not aid:
             return await update.message.reply_text("No admin to reply to.")
         return await _relay_admin_reply(update, context, aid)
-    if awaiting == "support":
-        context.user_data.pop("awaiting", None)
-        return await _relay_support(update, context, text=txt)
-    if awaiting == "support_chat":
-        # Persistent chat mode — keep it open after each message.
-        return await _relay_support(update, context, text=txt)
-
     if awaiting == "gift":
         context.user_data.pop("awaiting", None)
         return await _handle_gift_redeem(update, context, txt, expected_kind="redeem")
@@ -5067,9 +5101,9 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if await _maybe_admin_dm(update, context):
         return
-    if await _maybe_user_reply_admin(update, context):
-        return
     if await _maybe_user_support_chat(update, context):
+        return
+    if await _maybe_user_reply_admin(update, context):
         return
     # Top-up payment proof
     topup_id = context.user_data.get("topup_pending_id")
@@ -5131,9 +5165,9 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if await _maybe_admin_dm(update, context):
         return
-    if await _maybe_user_reply_admin(update, context):
-        return
     if await _maybe_user_support_chat(update, context):
+        return
+    if await _maybe_user_reply_admin(update, context):
         return
     if context.user_data.get("payment_proof_order"):
         document = update.message.document
@@ -5168,9 +5202,9 @@ async def on_admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if await _maybe_admin_dm(update, context):
         return
-    if await _maybe_user_reply_admin(update, context):
+    if await _maybe_user_support_chat(update, context):
         return
-    await _maybe_user_support_chat(update, context)
+    await _maybe_user_reply_admin(update, context)
 
 
 

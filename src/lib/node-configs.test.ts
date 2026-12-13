@@ -44,6 +44,9 @@ describe("node configs", () => {
     expect(link.searchParams.get("sni")).toBe("www.cloudflare.com");
     expect(link.searchParams.get("spx")).toBe("/spider");
     expect(link.searchParams.has("path")).toBe(false);
+    const generated = { ...config, realitySpiderX: "/0123456789abcdef" };
+    const randomized = new URL(buildConfigLink(generated, { protocol: "vless", username: "alice", uuid: "u1" }, "vpn.example.com", "REALITY", "public-key"));
+    expect(randomized.searchParams.get("spx")).toBe(generated.realitySpiderX);
   });
   it("rejects a duplicate name on the same node, case-insensitively", () => {
     expect(validateConfig({ ...base, id: "b2", name: "vless ws tls cloudflare", port: 31002 }, [base]).name).toBeTruthy();

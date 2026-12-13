@@ -415,3 +415,16 @@ def test_reality_uses_only_the_available_public_tls_port(monkeypatch):
     assert [(inbound["tag"], inbound["port"]) for inbound in out if inbound["listen"] == "0.0.0.0"] == [
         ("reality-tcp", 2443), ("vmess-tcp-tls", 2444),
     ]
+
+
+
+def test_public_reality_reports_only_usable_plain_tls_ports(monkeypatch):
+    from agent.services import reality
+
+    monkeypatch.setattr(xray_config, "front_ports", lambda *_: {"tls": [443, 8443], "vmessTls": 2087})
+    monkeypatch.setattr(xray_config, "cert_paths", lambda: ("/cert", "/key"))
+    hop = {"publicKey": "test-key", "shortIds": ["0123456789abcdef"], "serverNames": ["vpn.test"]}
+    monkeypatch.setattr(xray_config, "reality_settings", lambda *_: {"tcp": hop, "xhttp": {**hop, "forwardDest": "target.test:443"}})
+    result = reality.public_params()
+    assert result["tcp"]["port"] == 443
+    assert result["tcpTlsPorts"] == [8443]

@@ -931,10 +931,11 @@ function AddHostDialog({
         : await issueNodeCerts(node, sanList);
       if (reuse) toast.info(`${addr} is already covered by the node's certificate — reusing it`);
       if (!issued.ok) {
-        deleteNodeHost(node.id, entry.id);
+        setNodeHostValidation(node.id, entry.id, { state: "invalid", checkedAt: Date.now(), detail: issued.detail });
         setBusy(false);
         onSaved();
-        setError(`Certificate could not be issued for ${addr}: ${issued.detail}${issued.log ? ` — ${issued.log.split("\n").filter(Boolean).slice(-2).join(" ")}` : ""}`);
+        onClose();
+        toast.error(`Certificate could not be issued for ${addr}: ${issued.detail}${issued.log ? ` — ${issued.log.split("\n").filter(Boolean).slice(-2).join(" ")}` : ""}`);
         return;
       }
 
@@ -1214,8 +1215,8 @@ function HostCard({
   const reissue = async () => {
     setChecking(true);
     const res = await issueNodeCerts(node, [...listTlsDomains(node.id, node.vpnDomain || ""), host.address]);
-    setChecking(false);
     if (!res.ok) {
+      setChecking(false);
       const detail = `Certificate could not be issued: ${res.detail || "unknown error"}`;
       setNodeHostValidation(node.id, host.id, { state: "invalid", checkedAt: Date.now(), detail });
       toast.error(detail);

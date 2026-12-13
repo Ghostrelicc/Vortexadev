@@ -119,6 +119,11 @@ function SupportPage() {
     onError: (e: any) => toast.error(e?.message ?? "Send failed"),
   });
 
+  const closeTicket = useMutation({
+    mutationFn: (id: string) => api.support.close(id),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["support", "threads"] }); toast.success("Ticket closed"); },
+    onError: (error: Error) => toast.error(error.message),
+  });
   const visibleThreads = threads.filter(t => (!unreadOnly || t.unread > 0) && `${t.name} ${t.telegramId} ${t.lastText}`.toLowerCase().includes(search.toLowerCase()));
 
   return (
@@ -174,16 +179,9 @@ function SupportPage() {
                     {activeThread.accountId ? <> · Account #{activeThread.accountId}</> : null}
                   </span>
                 }
-                meta={(() => {
-                  // The agent reports the thread total; older payloads omit it,
-                  // so fall back to what we actually rendered instead of "msgs".
-                  const n = activeThread.total ?? messages.length;
-                  return n > 0 ? (
-                    <Badge variant="secondary">
-                      {n} {n === 1 ? "msg" : "msgs"}
-                    </Badge>
-                  ) : null;
-                })()}
+                meta={activeThread.open === false ? <Badge variant="secondary">Closed</Badge>
+                  : <Button size="sm" variant="outline" disabled={closeTicket.isPending}
+                      onClick={() => closeTicket.mutate(activeThread.telegramId)}>Close ticket</Button>}
               />
 
               <div ref={scrollRef} role="log" aria-label="Conversation messages" aria-live="polite" onScroll={(event) => {

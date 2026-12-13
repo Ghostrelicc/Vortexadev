@@ -40,7 +40,7 @@ function purchaseActions(purchase: PurchasedAccount): PurchaseAction[] {
 function StatusBadge({ status }: { status: string }) {
   const variant = status === "active" ? "success" : status === "held" || status === "pending" ? "warning"
     : status === "suspended" || status === "deleted" ? "destructive" : "outline";
-  return <Badge variant={variant} className="capitalize">{status === "deleted" ? "Cancelled" : status}</Badge>;
+  return <Badge variant={variant} className="capitalize">{status === "deleted" ? "Deleted" : status}</Badge>;
 }
 
 function PurchasedAccountsPage() {
@@ -66,6 +66,11 @@ function PurchasedAccountsPage() {
     onSuccess: async (result) => {
       await Promise.all(["purchased-accounts", "purchase-detail", "accounts"].map((key) =>
         qc.invalidateQueries({ queryKey: [key] })));
+      if (result.accountIds?.length) {
+        void import("@/lib/nodes-store").then(({ syncAccountToNodes }) => {
+          for (const id of result.accountIds ?? []) syncAccountToNodes(id, { instant: true });
+        });
+      }
       setConfirmation(null);
       toast.success(result.changed ? `${result.changed} account${result.changed === 1 ? "" : "s"} updated` : "The purchase status is already up to date");
     },
@@ -88,7 +93,7 @@ function PurchasedAccountsPage() {
       </div>
       {list.isPending && <p role="status" className="p-6 text-sm text-muted-foreground">Loading purchases…</p>}
       {list.isError && <div className="flex flex-wrap items-center gap-3 p-6">
-        <p role="alert" className="text-sm">Purchases could not be loaded.</p>
+        <p role="alert" className="text-sm">{list.data ? "Could not refresh purchases. Showing the last saved view." : "Purchases could not be loaded."}</p>
         <Button size="sm" variant="outline" onClick={() => void list.refetch()}>Retry</Button>
       </div>}
       {list.data?.items.length === 0 && <EmptyState inset icon={ShoppingBag} title={appeals ? "No pending appeals" : "No purchased accounts on this page"} />}
@@ -104,10 +109,14 @@ function PurchasedAccountsPage() {
                 <div className="truncate font-medium">{item.buyer || item.telegramId || "Buyer"}</div>
                 <div className="truncate text-xs text-muted-foreground">{item.planName} · {item.id}</div>
               </div>
-              <div className="text-sm text-muted-foreground">{protocols.join(" / ")} · {nodeCount} {nodeCount === 1 ? "node" : "nodes"}</div>
+              <div className="text-sm text-muted-foreground">
+                <div>{protocols.join(" / ")} · {nodeCount} {nodeCount === 1 ? "node" : "nodes"}</div>
+                {statuses.includes("deleted") && <div className="text-xs">Deleted by admin</div>}
+              </div>
               <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
                 {item.appealedAt && <Badge variant="warning">Appeal pending</Badge>}
-                {statuses.map((status) => <StatusBadge key={status} status={status} />)}
+                {list.isError ? <Badge variant="outline">Status unavailable</Badge>
+                  : statuses.map((status) => <StatusBadge key={status} status={status} />)}
                 <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
               </div>
             </button>
@@ -138,6 +147,7 @@ function PurchasedAccountsPage() {
               <span className="break-all text-sm font-medium">{account.username} · {account.protocol.toUpperCase()}</span>
               <StatusBadge status={account.status} />
             </div>
+            {account.remarks && <p className="mt-1 text-xs text-muted-foreground">{account.remarks}</p>}
             <div className="mt-2 flex flex-wrap gap-1.5">
               {account.nodes.length ? account.nodes.map((node) => <Badge key={node.id} variant="outline">{node.name}</Badge>)
                 : <span className="text-xs text-muted-foreground">No assigned nodes</span>}

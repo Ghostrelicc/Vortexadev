@@ -414,10 +414,15 @@ function AccountDetail() {
       const r = await api.accounts.remove(id);
       return r;
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       qc.invalidateQueries({ queryKey: ["accounts"] });
+      qc.invalidateQueries({ queryKey: ["purchased-accounts"] });
       navigate({ to: "/accounts" });
       toast.success("Account deleted · node cleanup running");
+      if (result.retainedPurchase) {
+        void import("@/lib/nodes-store").then(({ syncAccountToNodes }) => syncAccountToNodes(id, { instant: true }));
+        return;
+      }
       void purgeAccountEverywhere(id, data?.username, {
         loginUsername: (data as { loginUsername?: string } | undefined)?.loginUsername,
         protocol: data?.protocol,

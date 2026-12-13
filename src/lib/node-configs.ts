@@ -24,6 +24,7 @@ export interface NodeConfig {
   realityDest?: string;
   realityServerNames?: string[];
   realityShortIds?: string[];
+  realitySpiderX?: string;
   realityDefaultDest?: string;
   realityDefaultServerNames?: string[];
   groupId?: string;
@@ -110,6 +111,10 @@ export function newShortId(bytes = 8): string {
 }
 
 export const REALITY_TCP_SPIDER_PATH = "/spider";
+
+export function realityTcpSpiderPath(value?: string): string {
+  return value && /^\/[0-9a-f]{16}$/.test(value) ? value : REALITY_TCP_SPIDER_PATH;
+}
 
 export function generatedConfigPath(transport: ConfigTransport): string {
   if (transport === "tcp") return "";
@@ -248,7 +253,7 @@ export function buildConfigLink(
     q.set("sid", (c.realityShortIds ?? [])[0] || "");
     if (net === "tcp") {
       q.set("headerType", "none");
-      q.set("spx", REALITY_TCP_SPIDER_PATH);
+      q.set("spx", realityTcpSpiderPath(c.realitySpiderX));
       if (c.flow) q.set("flow", c.flow);
     } else if (net === "grpc") {
       q.set("serviceName", c.path);
@@ -329,6 +334,9 @@ export function normalizeConfig(nodeId: string, r: Partial<NodeConfig>): NodeCon
     out.realityDest = String(r.realityDest ?? "").trim().toLowerCase();
     out.realityServerNames = strList(r.realityServerNames, /^[a-z0-9.-]{1,253}$/);
     out.realityShortIds = strList(r.realityShortIds, SID_RE);
+    if (r.realitySpiderX && realityTcpSpiderPath(r.realitySpiderX) === r.realitySpiderX) {
+      out.realitySpiderX = r.realitySpiderX;
+    }
     out.realityDefaultDest = String(r.realityDefaultDest ?? "").trim().toLowerCase();
     out.realityDefaultServerNames = strList(r.realityDefaultServerNames, /^[a-z0-9.-]{1,253}$/);
   }

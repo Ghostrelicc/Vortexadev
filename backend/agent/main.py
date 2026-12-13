@@ -369,6 +369,10 @@ CREATE TABLE IF NOT EXISTS support_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_support_acc ON support_messages(account_id, id);
 CREATE INDEX IF NOT EXISTS idx_support_tg  ON support_messages(telegram_id, id);
+CREATE TABLE IF NOT EXISTS support_ticket_state (
+    telegram_id TEXT PRIMARY KEY,
+    is_open INTEGER NOT NULL CHECK(is_open IN (0, 1))
+);
 CREATE TABLE IF NOT EXISTS support_revision (id INTEGER PRIMARY KEY CHECK(id = 1), version INTEGER NOT NULL);
 INSERT OR IGNORE INTO support_revision(id, version) VALUES (1, 0);
 CREATE TRIGGER IF NOT EXISTS support_revision_insert AFTER INSERT ON support_messages
@@ -2765,6 +2769,10 @@ def wireguard_settings_load() -> dict:
 REALITY_TCP_SPIDER_PATH = "/spider"
 
 
+def _tcp_spider_path(value) -> str:
+    return value if isinstance(value, str) and re.fullmatch(r"/[0-9a-f]{16}", value) else REALITY_TCP_SPIDER_PATH
+
+
 def _reality_uri(username: str, dial: str, uid: str, network: str, params: dict, *,
                  flow: str = "", remark: str = "") -> str:
     """VLESS REALITY share link. On the wire REALITY is type=tcp / type=xhttp
@@ -2773,7 +2781,7 @@ def _reality_uri(username: str, dial: str, uid: str, network: str, params: dict,
     q = (f"encryption=none&type={'xhttp' if network == 'reality-xhttp' else 'tcp'}"
          f"&security=reality&sni={quote(sni)}&fp={quote(params.get('fingerprint') or 'chrome')}"
          f"&pbk={quote(params['publicKey'], safe='')}&sid={quote(params.get('shortId') or '', safe='')}")
-    spider_path = REALITY_TCP_SPIDER_PATH if network == "reality-tcp" else params.get("spiderX")
+    spider_path = _tcp_spider_path(params.get("spiderX")) if network == "reality-tcp" else params.get("spiderX")
     if spider_path:
         q += f"&spx={quote(spider_path, safe='')}"
     if network == "reality-tcp":
@@ -2913,6 +2921,7 @@ def _clean_fleet_configs(rows: list) -> list[dict[str, Any]]:
             "fingerprint": str(r.get("fingerprint") or "chrome") if re.fullmatch(r"[a-z0-9]{1,16}", str(r.get("fingerprint") or "chrome")) else "chrome",
             "flow": str(r.get("flow") or "") if r.get("flow") in ("xtls-rprx-vision", "xtls-rprx-vision-udp443") else "",
             "realityServerNames": [str(x).lower() for x in (r.get("realityServerNames") or [])[:16] if _CFG_HOST_RE.fullmatch(str(x).lower())],
+            "realitySpiderX": _tcp_spider_path(r.get("realitySpiderX")),
             "realityShortIds": [str(x).lower() for x in (r.get("realityShortIds") or [])[:16] if re.fullmatch(r"(?:[0-9a-f]{2}){4,8}", str(x).lower())],
             **hosts,
         })
@@ -3005,7 +3014,7 @@ def _custom_config_link(proto: str, c: dict, uid: str, password: str, dial: str,
     if c.get("security") == "reality":
         q = [("encryption", "none"), ("type", net), ("security", "reality"), ("sni", sni), ("fp", fp), ("pbk", pbk), ("sid", sid)]
         if net == "tcp":
-            q += [("headerType", "none"), ("spx", REALITY_TCP_SPIDER_PATH)]
+            q += [("headerType", "none"), ("spx", _tcp_spider_path(c.get("realitySpiderX")))]
             if c.get("flow"):
                 q.append(("flow", c["flow"]))
         elif net == "grpc":
@@ -3282,7 +3291,7 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                 if proto != "vless":
                     continue
                 hop = reality.get("tcp" if net == "reality-tcp" else "xhttp")
-                if not hop or reality.get("tcpTlsPorts") == []:
+                if not hop:
                     continue
                 kind = "TCP" if net == "reality-tcp" else "XHTTP - stream-one"
                 label = f"{node_label} - VLESS - {kind} - REALITY - {username}".strip()
@@ -3729,7 +3738,7 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
             _rp = _reality_for_node(_nid, _aliases)
             for network in _REALITY_TRANSPORTS:
                 hop = _rp.get("tcp" if network == "reality-tcp" else "xhttp")
-                if network not in allowed or not hop or _rp.get("tcpTlsPorts") == []:
+                if network not in allowed or not hop:
                     continue
                 kind = "TCP" if network == "reality-tcp" else "xHTTP · stream-one"
                 remark = f"{_nlabel} - VLESS - {kind} - REALITY - {a['username']}"
@@ -5489,6 +5498,7 @@ def ip_strict_tick() -> None:
         pass
         
     policy = kv_get("ip.limitAction", "warn")
+    safe = _ban_safe_ips()
     now = datetime.now(timezone.utc)
     admin_chat = kv_get("bot.adminChatId", "")
     try:
@@ -5506,17 +5516,9 @@ def ip_strict_tick() -> None:
             limit = int(a.get("ipLimit") or 0)
             if limit <= 0:
                 continue
-            ips = active_ips_for_account(a) or []
-            # Only real client IPs count; drop synthetic loopback/CDN markers.
-            real_ips: list[str] = []
-            for ip_info in ips:
-                ip = (ip_info or {}).get("ip") or ""
-                if not ip:
-                    continue
-                if ip.startswith("127.") or ip == "::1" or ip.startswith("0."):
-                    continue
-                real_ips.append(ip)
-            unique = sorted(set(real_ips))
+            reports = _account_device_reports(r, int(now.timestamp() * 1000))
+            local = {_device_address(ip.get("ip")) for ip in active_ips_for_account(a)}
+            unique = sorted((set(reports) | local) - safe - {""})
             if len(unique) <= limit:
                 # Clean run — decay strikes after the reset window.
                 with db() as c:
@@ -8309,7 +8311,7 @@ def _panel_ip_trusted(ip: str) -> bool:
     # An address an admin signed in from recently is admin-owned too: a stale
     # tab polling with an outdated gate cookie must never ban its own owner.
     try:
-        at = _ADMIN_IPS.get(ip)
+        at = _ADMIN_IPS.get(_device_address(ip) or ip)
         if at is not None and time.time() - at <= ADMIN_IP_TTL:
             return True
     except Exception:
@@ -10031,7 +10033,11 @@ def accounts_bulk(inp: BulkIn, user: str = Depends(require_auth)):
         return {"ok": True, "changed": 0}
     changed = 0
     to_repair: list[dict] = []
+    retained: list[str] = []
+    purchase_notices: dict[str, list] = {}
     with db() as c:
+        if inp.action == "delete":
+            c.execute("BEGIN IMMEDIATE")
         rows = c.execute(
             f"SELECT * FROM accounts WHERE id IN ({','.join('?' for _ in inp.ids)})",
             tuple(inp.ids),
@@ -10039,6 +10045,14 @@ def accounts_bulk(inp: BulkIn, user: str = Depends(require_auth)):
         for r in rows:
             a = row_to_account(r)
             if inp.action == "delete":
+                purchase = _retain_deleted_purchase(c, r)
+                if purchase is not None:
+                    retained.append(a["id"])
+                    if purchase:
+                        purchase_notices.setdefault(purchase, []).append(r)
+                        changed += 1
+                    continue
+                _archive_deleted_account(c, r, actor=user, reason="admin delete")
                 c.execute("DELETE FROM accounts WHERE id = ?", (a["id"],))
                 # Revoking touches the OS (userdel, xray reload) and takes
                 # ~50-300 ms per account. Deleting 1000 users inline blocked
@@ -10049,6 +10063,8 @@ def accounts_bulk(inp: BulkIn, user: str = Depends(require_auth)):
             elif inp.action == "lock":
                 c.execute("UPDATE accounts SET status = 'locked' WHERE id = ?", (a["id"],))
             elif inp.action == "unlock":
+                if _purchase_account_state(r)[0] == "cancel":
+                    continue
                 c.execute("UPDATE accounts SET status = 'active', note = NULL WHERE id = ?", (a["id"],))
                 if a["protocol"] == "ssh":
                     to_repair.append(a)
@@ -10064,6 +10080,10 @@ def accounts_bulk(inp: BulkIn, user: str = Depends(require_auth)):
                 if a["protocol"] == "ssh":
                     to_repair.append(a)
             changed += 1
+    for oid, accounts in purchase_notices.items():
+        for row in accounts:
+            _withdraw_purchase_access(row)
+        _notify_purchase_deleted(oid, accounts)
     for a in to_repair:
         try:
             provision_account(a)
@@ -10074,7 +10094,7 @@ def accounts_bulk(inp: BulkIn, user: str = Depends(require_auth)):
             log("critical", "account.provision", f"Provisioning failed for {a['username']}: {msg}",
                 actor=user, target=a["username"])
     log("audit", "account.bulk", f"Bulk {inp.action} on {changed} accounts", actor=user)
-    return {"ok": True, "changed": changed}
+    return {"ok": True, "changed": changed, "retainedPurchaseIds": retained}
 
 
 @app.get("/accounts/export")
@@ -10412,6 +10432,8 @@ def accounts_update(aid: str, patch: AccountPatch, user: str = Depends(require_a
     with db() as c:
         r = c.execute("SELECT * FROM accounts WHERE id = ?", (aid,)).fetchone()
         if not r: raise HTTPException(404, "Not found")
+        if _purchase_account_state(r)[0] == "cancel":
+            raise HTTPException(409, "Restore this account from Purchased accounts before editing it")
         fields, args = [], []
         # ── Username change ──────────────────────────────────────────────
         # The Account UUID (and therefore every relationship: traffic, logs,
@@ -10799,14 +10821,23 @@ def _archive_deleted_account(c, r, actor: str = "", reason: str = "") -> None:
 @app.delete("/accounts/{aid}")
 def accounts_delete(aid: str, user: str = Depends(require_auth)):
     with db() as c:
+        c.execute("BEGIN IMMEDIATE")
         r = c.execute("SELECT * FROM accounts WHERE id = ?", (aid,)).fetchone()
-        if not r: raise HTTPException(404, "Not found")
-        _archive_deleted_account(c, r, actor=user, reason="admin delete")
-        c.execute("DELETE FROM accounts WHERE id = ?", (aid,))
-    _finish_account_removal(r)
-    log("audit", "account.delete", f"Deleted {r['protocol']} account {r['username']}",
-        actor=user, target=r["username"], level="warn")
-    return {"ok": True}
+        if not r:
+            raise HTTPException(404, "Not found")
+        purchase = _retain_deleted_purchase(c, r)
+        if purchase is None:
+            _archive_deleted_account(c, r, actor=user, reason="admin delete")
+            c.execute("DELETE FROM accounts WHERE id = ?", (aid,))
+    if purchase is None:
+        _finish_account_removal(r)
+    elif purchase:
+        _withdraw_purchase_access(r)
+        _notify_purchase_deleted(purchase, [r])
+    if purchase != "":
+        log("audit", "account.delete", f"Deleted {r['protocol']} account {r['username']}",
+            actor=user, target=r["username"], level="warn")
+    return {"ok": True, "retainedPurchase": purchase is not None}
 
 
 def _finish_account_removal(r):
@@ -10913,18 +10944,24 @@ def accounts_cancel_prepaid(aid: str, inp: CancelPrepaidIn, user: str = Depends(
         r = c.execute("SELECT * FROM accounts WHERE id = ?", (aid,)).fetchone()
         if not r:
             raise HTTPException(404, "Account not found")
-        refund_ref = _cancelled_prepaid_order(c, r) if inp.refund else ""
+        refund_ref = _cancelled_prepaid_order(c, r) if inp.refund and _purchase_account_state(r)[0] != "cancel" else ""
         if refund_ref:
             result = _wallet_insert(c, telegram_id=r["telegram_id"], track="prepaid",
                                     delta=1, kind="refund", ref=refund_ref,
                                     note=f"Cancelled account {r['username']}: {reason}", admin_actor=user)
             balance = result["balance_after"]
-        _archive_deleted_account(c, r, actor=user, reason=f"Cancelled subscription: {reason}")
-        c.execute("DELETE FROM accounts WHERE id = ?", (aid,))
+        purchase = _retain_deleted_purchase(c, r) if not refund_ref else None
+        if purchase is None:
+            _archive_deleted_account(c, r, actor=user, reason=f"Cancelled subscription: {reason}")
+            c.execute("DELETE FROM accounts WHERE id = ?", (aid,))
     node_ids = sorted(_fleet_scope_for_account(row_to_account(r)) or ())
-    _finish_account_removal(r)
+    if purchase is None:
+        _finish_account_removal(r)
+    elif purchase:
+        _withdraw_purchase_access(r)
+        _notify_purchase_deleted(purchase, [r])
     log("audit", "account.cancel.prepaid", f"Cancelled {r['username']}: {reason}", actor=user, level="warn")
-    if r["telegram_id"]:
+    if purchase is None and r["telegram_id"]:
         refund_message = f"\nOne prepaid credit returned. Balance: <b>{balance}</b>." if refund_ref else ""
         tg_notify(r["telegram_id"], f"<b>Subscription cancelled</b>\nAccount: <code>{html.escape(r['username'])}</code>\n"
                                     f"Reason: {html.escape(reason)}{refund_message}")
@@ -13986,6 +14023,7 @@ class SupportAppendIn(BaseModel):
     caption: str = ""
     bot: str = ""           # "main" | "support" — which bot token owns the file_id
     userName: str = ""
+    requireOpen: bool = False
 
 
 def _support_account_for_token(tok: str) -> dict | None:
@@ -14538,6 +14576,42 @@ def sub_support_post(token: str, inp: SupportPostIn):
     return {"ok": True, "message": _support_serialize(row)}
 
 
+def _support_ticket_open(con, tg: str) -> bool:
+    row = con.execute("SELECT is_open FROM support_ticket_state WHERE telegram_id=?", (tg,)).fetchone()
+    if row is not None:
+        return bool(row["is_open"])
+    return con.execute("SELECT 1 FROM support_messages WHERE telegram_id=? LIMIT 1", (tg,)).fetchone() is not None
+
+
+def _set_support_ticket(tg: str, opened: bool) -> dict:
+    if not re.fullmatch(r"[0-9]{1,20}", tg):
+        raise HTTPException(422, "Invalid Telegram user ID")
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        con.execute(
+            "INSERT INTO support_ticket_state(telegram_id,is_open) VALUES(?,?) "
+            "ON CONFLICT(telegram_id) DO UPDATE SET is_open=excluded.is_open", (tg, int(opened)),
+        )
+        con.execute("UPDATE support_revision SET version=version+1 WHERE id=1")
+    return {"open": opened}
+
+
+@app.get("/bot/support/ticket/{tg}")
+def bot_support_ticket(tg: str, _: None = Depends(require_internal)):
+    with db() as con:
+        return {"open": _support_ticket_open(con, tg)}
+
+
+@app.post("/bot/support/ticket/{tg}/open")
+def bot_support_ticket_open(tg: str, _: None = Depends(require_internal)):
+    return _set_support_ticket(tg, True)
+
+
+@app.post("/admin/support/thread/{tg}/close")
+def admin_support_ticket_close(tg: str, _: str = Depends(require_auth)):
+    return _set_support_ticket(tg, False)
+
+
 @app.post("/support/append")
 def support_append(inp: SupportAppendIn, _: None = Depends(require_internal)):
     """Internal endpoint used by the bot to persist a support message so the
@@ -14563,6 +14637,10 @@ def support_append(inp: SupportAppendIn, _: None = Depends(require_internal)):
                 aid = str(r["id"])
     now = datetime.now(timezone.utc).isoformat()
     with db() as c:
+        if inp.requireOpen:
+            c.execute("BEGIN IMMEDIATE")
+            if not _support_ticket_open(c, tg):
+                return {"ok": False, "reason": "closed"}
         cur = c.execute(
             "INSERT INTO support_messages(account_id, telegram_id, sender, text, created_at, delivered_at, source, "
             "media_type, file_id, caption, bot, user_name) "
@@ -14572,6 +14650,35 @@ def support_append(inp: SupportAppendIn, _: None = Depends(require_internal)):
         )
         mid = int(cur.lastrowid)
     return {"ok": True, "id": mid}
+
+
+class SupportNotifyIn(BaseModel):
+    recipients: list[str]
+
+
+@app.post("/bot/support/message/{mid}/notify")
+def bot_support_notify(mid: int, inp: SupportNotifyIn, tasks: BackgroundTasks, _: None = Depends(require_internal)):
+    recipients = set(inp.recipients[:100]) & _bot_admin_ids()
+    with db() as con:
+        row = con.execute(
+            "SELECT telegram_id,user_name,text,caption,media_type FROM support_messages WHERE id=? AND sender='user'", (mid,),
+        ).fetchone()
+    if not row or not re.fullmatch(r"[0-9]{1,20}", row["telegram_id"] or ""):
+        raise HTTPException(404, "Support message not found")
+    tg = row["telegram_id"]
+    message = (row["text"] or row["caption"] or "").strip()[:3000]
+    text = f"📩 <b>Support</b> · {html.escape(row['user_name'] or tg)} (<code>{tg}</code>)"
+    if message:
+        text += f"\n\n{html.escape(message)}"
+    if row["media_type"]:
+        text += "\n\n📎 Attachment available in the panel."
+    markup = {"inline_keyboard": [[
+        {"text": "↩️ Reply", "callback_data": f"a:srep:{tg}"},
+        {"text": "✅ Close ticket", "callback_data": f"a:sclose:{tg}"},
+    ]]}
+    for recipient in recipients:
+        tasks.add_task(tg_notify, recipient, text, markup)
+    return {"queued": len(recipients)}
 
 
 class SupportRegisterIn(BaseModel):
@@ -14683,16 +14790,13 @@ def _support_reply_tokens(telegram_id: str) -> list[tuple[str, str]]:
     the other configured bot for older rows that predate bot tagging.
     """
     tg_norm = (telegram_id or "").strip()
-    preferred = (kv_get(f"support.preferredBot:{tg_norm}", "") or "").strip().lower()
-    if not preferred:
-        with db() as c:
-            row = c.execute(
-                "SELECT bot FROM support_messages "
-                "WHERE telegram_id = ? AND sender = 'user' ORDER BY id DESC LIMIT 1",
-                (tg_norm,),
-            ).fetchone()
-            if row:
-                preferred = ((row["bot"] if "bot" in row.keys() else "") or "").strip().lower()
+    with db() as c:
+        row = c.execute(
+            "SELECT bot FROM support_messages "
+            "WHERE telegram_id = ? AND sender = 'user' AND bot IN ('main','support') ORDER BY id DESC LIMIT 1",
+            (tg_norm,),
+        ).fetchone()
+    preferred = row["bot"] if row else (kv_get(f"support.preferredBot:{tg_norm}", "") or "").strip().lower()
 
 
     main_token = _resolve_bot_token_value(kv_get("bot.token", ""), strict=False) or ""
@@ -14840,10 +14944,11 @@ def admin_support_threads(_: str = Depends(require_auth)):
             GROUP BY telegram_id ORDER BY last_id DESC LIMIT 500
           )
           SELECT t.*, m.text AS last_text, m.media_type AS last_media, m.sender AS last_sender,
-                 m.created_at AS last_at, COALESCE(NULLIF(t.name,''), NULLIF(u.telegram_name,''),
+                 COALESCE(state.is_open,1) AS is_open, m.created_at AS last_at, COALESCE(NULLIF(t.name,''), NULLIF(u.telegram_name,''),
                    (SELECT username FROM accounts a WHERE a.telegram_id=t.tg ORDER BY created_at DESC LIMIT 1), t.tg) AS display_name
           FROM threads t JOIN support_messages m ON m.id=t.last_id
           LEFT JOIN bot_users u ON u.telegram_id=t.tg
+          LEFT JOIN support_ticket_state state ON state.telegram_id=t.tg
           ORDER BY t.last_id DESC
         """).fetchall()
     out = []
@@ -14855,6 +14960,7 @@ def admin_support_threads(_: str = Depends(require_auth)):
             preview = f"[{r['last_media']}] " + preview
         out.append({
             "telegramId": tg,
+            "open": bool(r["is_open"]),
             "name": name or tg,
             "accountId": r["account_id"] or "",
             "lastId": int(r["last_id"] or 0),
@@ -16025,6 +16131,9 @@ def _apply_xray_outbounds() -> dict:
 
     tags_by_id: dict[str, str] = {}
     for row in outs:
+        scope = _outbound_row_to_dict(row)["config"].get("nodeId")
+        if scope and scope != LOCAL_NODE_ID:
+            continue
         entry = _outbound_to_xray(row)
         if not entry: continue
         outbounds.append(entry)
@@ -16116,19 +16225,22 @@ class OutboundPolicyIn(BaseModel):
 
 @app.patch("/outbounds/policy")
 def outbounds_policy_set(inp: OutboundPolicyIn, user: str = Depends(require_auth)):
-    # Validate ids
+    node_id = _node_slug(inp.node_id) if inp.node_id else ""
     with db() as c:
-        valid_ids = {r["id"] for r in c.execute("SELECT id FROM outbounds").fetchall()}
-    def _norm(v: Optional[str]) -> str:
-        s = (v or "").strip()
-        if s and s not in valid_ids:
-            raise HTTPException(400, f"Unknown outbound id: {s}")
-        return s
+        scopes = {row["id"]: _outbound_row_to_dict(row)["config"].get("nodeId")
+                  for row in c.execute("SELECT * FROM outbounds")}
+    def normalize(value: Optional[str]) -> str:
+        outbound_id = (value or "").strip()
+        if outbound_id and (outbound_id not in scopes or scopes[outbound_id] not in (None, "", node_id)):
+            raise HTTPException(400, "Outbound is unavailable in this routing scope")
+        return outbound_id
 
-    prefix = f"node.{inp.node_id}." if inp.node_id else ""
+    new_default = normalize(inp.default) if inp.default is not None else None
+    by_protocol = {p: normalize(v) for p, v in (inp.byProtocol or {}).items() if p in _POLICY_PROTOS}
+    prefix = f"node.{node_id}." if node_id else ""
 
-    if inp.default is not None:
-        new_val = _norm(inp.default)
+    if new_default is not None:
+        new_val = new_default
         kv_set(f"{prefix}outbound.default", new_val)
         # If setting a global (panel-wide) default outbound, auto-propagate to all accounts
         # that don't have a specific override yet.
@@ -16136,17 +16248,13 @@ def outbounds_policy_set(inp: OutboundPolicyIn, user: str = Depends(require_auth
             with db() as c:
                 c.execute("UPDATE accounts SET outbound_id = ? "
                           "WHERE outbound_id IS NULL OR outbound_id = ''", (new_val,))
-    if inp.byProtocol is not None:
-        for p in _POLICY_PROTOS:
-            if p in inp.byProtocol:
-                new_proto_val = _norm(inp.byProtocol.get(p))
-                kv_set(f"{prefix}outbound.proto.{p}", new_proto_val)
-                # Auto-propagate to accounts of this specific protocol (global only)
-                if new_proto_val and not inp.node_id:
-                    with db() as c:
-                        c.execute("UPDATE accounts SET outbound_id = ? "
-                                  "WHERE protocol = ? AND (outbound_id IS NULL OR outbound_id = '')",
-                                  (new_proto_val, p))
+    for p, new_proto_val in by_protocol.items():
+        kv_set(f"{prefix}outbound.proto.{p}", new_proto_val)
+        if new_proto_val and not node_id:
+            with db() as c:
+                c.execute("UPDATE accounts SET outbound_id = ? "
+                          "WHERE protocol = ? AND (outbound_id IS NULL OR outbound_id = '')",
+                          (new_proto_val, p))
     log("audit", "outbound.policy", f"Outbound policy updated for {'node '+inp.node_id if inp.node_id else 'global'}", actor=user)
     _apply_xray_outbounds_safe()
     return outbounds_policy_get(inp.node_id, user)
@@ -21066,10 +21174,49 @@ def _purchase_account_state(row) -> tuple[str, str, str]:
             return action, status, original_note
     return "", row["status"], note
 
+def _retain_deleted_purchase(con, row) -> str | None:
+    oid = str(_col(row, "payment_order_id", "") or "")
+    if not oid or not con.execute("SELECT 1 FROM payments WHERE id=? AND status='approved'", (oid,)).fetchone():
+        return None
+    if _purchase_account_state(row)[0] == "cancel":
+        return ""
+    con.execute("UPDATE accounts SET status='locked', note=? WHERE id=?",
+                (f"{_PURCHASE_STATE_PREFIX}cancel:{row['status']}:{row['note'] or ''}", row["id"]))
+    return oid
+
+
+def _withdraw_purchase_access(row) -> None:
+    try:
+        _withdraw_account_from_node_sets(row["id"])
+    except Exception:
+        _logger.exception("Could not withdraw purchase from saved node sets")
+    try:
+        revoke_account(row_to_account(row))
+    except Exception:
+        _logger.exception("Could not revoke purchase access locally")
+
+
+def _notify_purchase_deleted(oid: str, rows, telegram_id: str = "") -> None:
+    buyer = telegram_id or str(_col(rows[0], "telegram_id", "") or "")
+    if not buyer:
+        with db() as con:
+            order = con.execute("SELECT telegram_id FROM payments WHERE id=?", (oid,)).fetchone()
+        buyer = str(order["telegram_id"] or "") if order else ""
+    names = ", ".join(html.escape(str(_col(row, "username", row["id"]))) for row in rows[:8])
+    order_ref = html.escape(oid)
+    if buyer:
+        appeal = {"inline_keyboard": [[{"text": "📩 Appeal decision", "callback_data": f"u:pa:{oid}"}]]}
+        tg_notify(buyer, f"🗑 <b>Deleted by admin</b>\nAccount: {names}\nOrder: <code>{order_ref}</code>\n\nTap below to appeal.", reply_markup=appeal)
+    review = {"inline_keyboard": [[{"text": "🛍 Review purchase", "callback_data": f"a:po:0:{oid}:0"}]]}
+    for admin in _bot_admin_ids():
+        tg_notify(admin, f"🗑 <b>Purchased account deleted by admin</b>\nAccount: {names}\nOrder: <code>{order_ref}</code>", reply_markup=review)
+
+
 _PURCHASE_SELECT = """
     SELECT pay.id, pay.telegram_id AS telegramId, pay.purchase_appeal_at AS appealedAt,
            COALESCE(NULLIF(u.telegram_name,''), NULLIF(pay.telegram_name,''), pay.telegram_id) AS buyer,
-           COALESCE(NULLIF(p.name,''), pay.plan_id, 'Plan') AS planName
+           COALESCE(NULLIF(p.name,''), pay.plan_id, 'Plan') AS planName,
+           pay.created_at AS createdAt, pay.note, pay.paid_with_points, pay.amount_cents
     FROM payments pay
     LEFT JOIN bot_users u ON u.telegram_id=pay.telegram_id
     LEFT JOIN plans p ON p.id=pay.plan_id
@@ -21104,9 +21251,21 @@ def _purchase_details(con, orders) -> list[dict]:
             "username": account["username"], "protocol": account["protocol"],
             "status": {"hold": "held", "suspend": "suspended", "cancel": "deleted"}.get(state, account["status"]),
             "purchaseState": state,
+            "remarks": "Deleted by admin" if state == "cancel" else "",
             "nodes": [{"id": key, "name": name} for key, name in assigned.items()],
         })
-    return [{**dict(row), "accounts": by_order[row["id"]]} for row in orders]
+    result = []
+    for row in orders:
+        item = dict(row)
+        note = item.pop("note") or ""
+        points = int(item.pop("paid_with_points") or 0)
+        amount = int(item.pop("amount_cents") or 0)
+        item["paidWith"] = _infer_pay_method(note, points)
+        item["funding"] = _payment_funding(note, points, amount)
+        item["pointsSpent"] = points
+        item["accounts"] = by_order[row["id"]]
+        result.append(item)
+    return result
 
 
 @app.get("/bot/admin/purchased-accounts")
@@ -21200,14 +21359,7 @@ def _apply_purchase_action(oid: str, action: str, actor: str) -> dict:
             c.execute("UPDATE payments SET purchase_appeal_at='' WHERE id=?", (oid,))
     if action in actions:
         for row in changed:
-            try:
-                _withdraw_account_from_node_sets(row["id"])
-            except Exception:
-                _logger.exception("Could not withdraw purchase from saved node sets")
-            try:
-                revoke_account(row_to_account(row))
-            except Exception:
-                _logger.exception("Could not revoke purchase access locally")
+            _withdraw_purchase_access(row)
     if changed:
         title, detail = {
             "hold": ("⏸ Access on hold", "Your VPN access is paused. You can ask an admin to review it."),
@@ -21219,9 +21371,12 @@ def _apply_purchase_action(oid: str, action: str, actor: str) -> dict:
         }[action]
         markup = ({"inline_keyboard": [[{"text": "📩 Appeal decision", "callback_data": f"u:pa:{oid}"}]]}
                   if action in actions else _my_accounts_markup())
-        tg_notify(order["telegram_id"], f"<b>{title}</b>\n🧾 <code>{html.escape(oid)}</code>\n\n{detail}", reply_markup=markup)
+        if action == "cancel":
+            _notify_purchase_deleted(oid, changed, order["telegram_id"])
+        else:
+            tg_notify(order["telegram_id"], f"<b>{title}</b>\n🧾 <code>{html.escape(oid)}</code>\n\n{detail}", reply_markup=markup)
         log("audit", f"purchase.{action}", f"{oid}: {len(changed)} account(s)", actor=actor, target=oid)
-    return {"ok": True, "changed": len(changed)}
+    return {"ok": True, "changed": len(changed), "accountIds": [row["id"] for row in changed]}
 
 
 class BotPurchaseAppeal(BaseModel):
@@ -22684,8 +22839,8 @@ _SSH_PEERS_CACHE: dict[str, Any] = {"at": 0.0, "ips": set()}
 
 def _note_admin_ip(ip: str) -> None:
     """Remember an authenticated admin's source IP so it is never banned."""
-    ip = (ip or "").strip()
-    if not ip or ip.startswith("127.") or ip in ("::1", "0.0.0.0"):
+    ip = _device_address(ip)
+    if not ip:
         return
     now = time.time()
     first = ip not in _ADMIN_IPS or now - _ADMIN_IPS.get(ip, 0) > 6 * 3600
@@ -22776,6 +22931,32 @@ def _ssh_peer_ips() -> set[str]:
     return ips
 
 
+def _device_address(value) -> str:
+    import ipaddress
+    try:
+        addr = ipaddress.ip_address(str(value or "").strip().strip("[]").split("%", 1)[0])
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+        return "" if addr.is_loopback or addr.is_unspecified or addr.is_link_local or addr.is_multicast else str(addr)
+    except ValueError:
+        return ""
+
+
+def _account_device_reports(row, now_ms: int) -> dict:
+    reports = {}
+    ids = {str(_col(row, field, "") or "") for field in ("id", "account_uuid")}
+    for identity in ids - {""}:
+        for report in (_FLEET_IPS.get(identity) or {}).values():
+            addr = _device_address(report.get("ip"))
+            last = int(_num(report.get("at"), 0))
+            if not addr or last < now_ms - ONLINE_WINDOW_SEC * 1000:
+                continue
+            item = reports.setdefault(addr, {"at": last, "nodes": set()})
+            item["at"] = max(last, item["at"])
+            item["nodes"].update(report.get("nodes") or [])
+    return reports
+
+
 def _ban_safe_ips() -> set[str]:
     """Every IP the IP-limit enforcement is forbidden to ban."""
     safe: set[str] = set()
@@ -22794,12 +22975,13 @@ def _ban_safe_ips() -> set[str]:
                 safe.add(h)
     except Exception:
         pass
-    return safe
+    return {addr for value in safe if (addr := _device_address(value))}
 
 
 
 def _ip_ban_minutes() -> int:
-    """How long a surplus device stays banned. Configurable in Settings."""
+    if kv_get("ip.strict.enabled", "1") != "1" or kv_get("ip.limitAction", "warn") not in ("kill_ban", "reject_new"):
+        return 0
     try:
         return max(1, min(1440, int(kv_get("ip.banMinutes", "10") or "10")))
     except Exception:
@@ -22807,7 +22989,7 @@ def _ip_ban_minutes() -> int:
 
 
 
-def _backend_enforcement_snapshot() -> tuple[dict[str, str], dict[str, list[str]]]:
+def _backend_enforcement_snapshot(node_id: str = "", safe: set[str] | None = None) -> tuple[dict[str, str], dict[str, list[str]]]:
     """Authoritative fleet-wide account/IP verdicts for node heartbeats.
 
     Nodes enforce locally, but the backend owns decisions that require the
@@ -22820,12 +23002,14 @@ def _backend_enforcement_snapshot() -> tuple[dict[str, str], dict[str, list[str]
     today = now.strftime("%Y-%m-%d")
     force: dict[str, str] = {}
     bans: dict[str, list[str]] = {}
-    safe = _ban_safe_ips()
+    safe = _ban_safe_ips() if safe is None else safe
+    enforce_devices = kv_get("ip.strict.enabled", "1") == "1" and kv_get("ip.limitAction", "warn") not in ("suspend", "warning_suspend")
+    now_ms = int(now.timestamp() * 1000)
 
     try:
         with db() as c:
             rows = c.execute(
-                "SELECT id, username, status, quota_gb, used_bytes, daily_quota_gb, "
+                "SELECT id, account_uuid, username, status, quota_gb, used_bytes, daily_quota_gb, "
                 "daily_quota_enabled, expires_at, ip_limit FROM accounts"
             ).fetchall()
             for r in rows:
@@ -22833,7 +23017,7 @@ def _backend_enforcement_snapshot() -> tuple[dict[str, str], dict[str, list[str]
                 username = str(r["username"] or "")
                 status = str(r["status"] or "").strip().lower()
                 reason = ""
-                if status in ("suspended", "disabled", "deactivated", "expired", "banned"):
+                if status in ("locked", "suspended", "disabled", "deactivated", "expired", "banned"):
                     reason = status
                 try:
                     exp = datetime.fromisoformat(str(r["expires_at"] or "").replace("Z", "+00:00"))
@@ -22847,39 +23031,16 @@ def _backend_enforcement_snapshot() -> tuple[dict[str, str], dict[str, list[str]
                 if int(r["daily_quota_enabled"] or 0) and int(r["daily_quota_gb"] or 0) > 0:
                     if _today_used_bytes(c, aid, today) >= int(r["daily_quota_gb"] or 0) * 1024 ** 3:
                         reason = reason or "daily-quota"
-                if reason:
-                    for key in (aid, username):
-                        if key:
-                            force[key] = reason
+                if reason and aid:
+                    force[aid] = reason
                 ip_limit = int(r["ip_limit"] or 0)
-                if ip_limit > 0 and username:
-                    # If action is 'suspend', we don't return partial bans; the 
-                    # strike poller will set status='suspended' and 'force' will kill it.
-                    policy = kv_get("ip.limitAction", "warn")
-                    if policy != "suspend":
-                        devices = sorted(
-                            (_FLEET_IPS.get(username) or {}).values(),
-                            key=lambda d: int(_num((d or {}).get("at"), 0)),
-                            reverse=True,
-                        )
-                        ips = [str(d.get("ip") or "") for d in devices if d.get("ip")]
-                        if len(ips) > ip_limit:
-                            surplus = ips[ip_limit:]
-                            # Protected addresses (admin panel session, live SSH
-                            # session to the VPS, allowlist, our own nodes) are
-                            # RECORDED as a violation but never handed to a node
-                            # for an iptables DROP — otherwise a strike could lock
-                            # the operator out of his own server.
-                            allowed = [ip for ip in surplus if ip not in safe]
-                            skipped = [ip for ip in surplus if ip in safe]
-                            if skipped:
-                                print(
-                                    "ip-limit: skipped protected ip(s) "
-                                    f"user={username} ips={','.join(skipped)}",
-                                    flush=True,
-                                )
-                            if allowed:
-                                bans[username] = allowed
+                if enforce_devices and ip_limit > 0 and not reason and aid:
+                    devices = _account_device_reports(r, now_ms)
+                    recent = sorted((ip for ip in devices if ip not in safe),
+                                    key=lambda ip: (devices[ip]["at"], ip), reverse=True)
+                    surplus = [ip for ip in recent[ip_limit:] if not node_id or node_id in devices[ip]["nodes"]]
+                    if surplus:
+                        bans[aid] = surplus
     except Exception as exc:
         print(f"backend-enforcement-snapshot-failed: {exc}", flush=True)
     return force, bans
@@ -23395,6 +23556,49 @@ def reality_nodes(user: str = Depends(require_auth)):
     return {k: _clean_reality(v) for k, v in (allr or {}).items() if _clean_reality(v)}
 
 
+@app.post("/nodes/{nid}/benchmark")
+def queue_node_benchmark(nid: str, _: str = Depends(require_auth)):
+    node_id = _node_slug(nid)
+    if not node_id or node_id != nid:
+        raise HTTPException(422, "Invalid node identifier")
+    request = {"id": secrets.token_hex(12), "at": int(time.time() * 1000)}
+    kv_set(f"node.benchRequest.{node_id}", json.dumps(request))
+    return request
+
+
+def _clean_node_benchmark(raw) -> dict:
+    if not isinstance(raw, dict) or raw.get("state") not in ("pending", "running", "done"):
+        return {}
+    clean = {
+        "state": raw["state"], "ok": raw.get("ok") is True,
+        "iface": str(raw.get("iface") or "")[:32],
+        "reqId": str(raw.get("reqId") or "")[:64],
+        "error": str(raw.get("error") or "")[:500],
+    }
+    for key in ("linkMbps", "downMbps", "upMbps", "measuredAt", "startedAt", "elapsedSec"):
+        value = _num(raw.get(key), 0)
+        clean[key] = value if value <= 1e18 else 0
+    capacity = raw.get("capacity")
+    if isinstance(capacity, dict):
+        clean["capacity"] = {key: min(1e18, _num(capacity.get(key), 0)) for key in
+                             ("usableMbps", "dutyCycle", "monthlyBytes", "monthlyTiB", "concurrentUsers", "perUserMbps")}
+    return clean
+
+
+def _node_benchmark_request(node_id: str, reported, now: int) -> str:
+    value = kv_get(f"node.benchRequest.{node_id}", "")
+    if not value:
+        return ""
+    try:
+        request = json.loads(value)
+        if now - int(request["at"]) > 30 * 60 * 1000:
+            return ""
+        request_id = request["id"]
+        return "" if isinstance(reported, dict) and reported.get("reqId") == request_id else request_id
+    except (TypeError, KeyError, ValueError):
+        return ""
+
+
 @app.post("/public/node-heartbeat")
 async def public_node_heartbeat(request: Request):
     """Accept keepalives from remote node agents.
@@ -23506,6 +23710,7 @@ async def public_node_heartbeat(request: Request):
         "installed": True if node_id == LOCAL_NODE_ID else (bool(body.get("installed")) if "installed" in body else bool(prev.get("installed", False))),
         "services": services if services is not None else prev.get("services", {}),
         "nics": nics[:8] if nics is not None else prev.get("nics", []),
+        "bench": _clean_node_benchmark(body.get("bench")) or prev.get("bench"),
         "configStatus": [
             {"id": str(item["id"])[:64], "rev": int(_num(item.get("rev"))),
              "ok": item.get("ok") is True, "error": str(item.get("error") or "")[:500]}
@@ -23711,7 +23916,8 @@ async def public_node_heartbeat(request: Request):
     # the background scheduler thread (_scheduler_loop, ~once per minute).
     # Heartbeats only update usage ledgers and presence — running the full-table
     # sweep here re-ran it per node per beat and blocked the event loop.
-    force_block, ip_bans = _backend_enforcement_snapshot()
+    safe_ips = _ban_safe_ips()
+    force_block, ip_bans = _backend_enforcement_snapshot(node_id, safe_ips)
 
     _NODE_BEAT_REV += 1
     # Ship the SSH banner bundle back on the beat so each node can render its
@@ -23730,7 +23936,7 @@ async def public_node_heartbeat(request: Request):
         # again (Settings → Security → "Device ban duration", default 10 min).
         "ipBanMinutes": _ip_ban_minutes(),
         # Addresses the node must record but never DROP (admin SSH/panel IPs).
-        "ipBanSafe": sorted(_ban_safe_ips()),
+        "ipBanSafe": sorted(safe_ips),
     }
     try:
         # Ports / MTU / AmneziaWG obfuscation chosen in Settings; the node
@@ -23788,6 +23994,9 @@ async def public_node_heartbeat(request: Request):
                     getattr(request.state, "node_secret", ""), kv_get, kv_set, _seal_for_node))
     except Exception as exc:
         print(f"node-reality-delivery-failed: {exc}", flush=True)
+    bench_request = _node_benchmark_request(node_id, entry["bench"], now_ms)
+    if bench_request:
+        resp["benchRequest"] = bench_request
     return resp
 
 
@@ -23929,6 +24138,11 @@ async def public_node_ssh_usage(request: Request):
 
 @app.get("/public/node-heartbeat")
 def public_node_heartbeat_read(request: Request, _: str = Depends(require_auth)):
+    requested = request.query_params.get("node")
+    if requested:
+        node_id = _node_slug(requested)
+        beat = _NODE_BEATS.get(node_id)
+        return {"node": node_id, "beats": {node_id: beat} if beat else {}}
     since = int(_num(request.query_params.get("rev"), 0))
     if since and since == _NODE_BEAT_REV:
         return {"rev": _NODE_BEAT_REV, "unchanged": True}
@@ -24171,7 +24385,7 @@ async def _call_node_rpc(body: dict) -> dict:
     # Network probes and throughput tests intentionally run longer than
     # ordinary control RPCs. Honour their caller-supplied budget instead of
     # silently cutting every benchmark off after 20 seconds.
-    timeout = max(0.5, min(200.0, timeout_ms / 1000.0))
+    timeout = max(0.5, min(300.0 if method == "cert.issue" else 200.0, timeout_ms / 1000.0))
 
     ctx = _ssl.create_default_context()
     ctx.check_hostname = False
@@ -26898,6 +27112,19 @@ def wallet_txns_list(track: str = "", telegramId: str = "", limit: int = 1000,
     with db() as c:
         rows = c.execute(q, args).fetchall()
     return [dict(r) for r in rows]
+
+
+@app.get("/wallet/topup/latest")
+def wallet_latest_topup(_: str = Depends(require_auth)):
+    with db() as c:
+        row = c.execute(
+            "SELECT t.id,t.ts AS createdAt,t.amount_cents AS amountCents,t.status,"
+            "COALESCE(NULLIF(u.telegram_name,''),t.telegram_id) AS buyer "
+            "FROM topup_requests t LEFT JOIN bot_users u ON u.telegram_id=t.telegram_id "
+            "WHERE t.status <> 'pending' OR t.proof_file_id <> '' OR t.method = 'manual' "
+            "ORDER BY t.id DESC LIMIT 1",
+        ).fetchone()
+    return dict(row) if row else None
 
 
 @app.get("/wallet/requests")

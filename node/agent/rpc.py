@@ -22,7 +22,7 @@ import time
 import json
 import os
 import subprocess
-from threading import Lock
+from threading import Lock, Thread
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from .config import Config
 from .services import xray, nginx, ssh, zivpn, performance
@@ -32,6 +32,8 @@ from . import nodecrypto
 
 MAX_SKEW_SEC = 300
 _CERT_ISSUE_LOCK = Lock()
+_CERT_JOB_LOCK = Lock()
+_CERT_JOBS: dict[str, dict] = {}
 
 log = logging.getLogger("autoscript.node.rpc")
 
@@ -618,6 +620,42 @@ def build_app(cfg: Config) -> FastAPI:
 
     @app.post("/rpc/cert.issue")
     def cert_issue(raw: bytes = Depends(_verified_body)):
+        body = json.loads(raw or b"{}")
+        if not isinstance(body, dict):
+            return {"ok": False, "error": "Invalid certificate request"}
+        if "jobId" in body:
+            job_id = body["jobId"]
+            with _CERT_JOB_LOCK:
+                job = _CERT_JOBS.get(job_id) if isinstance(job_id, str) else None
+                if not job:
+                    return {"ok": False, "error": "Certificate job is no longer available"}
+                return job["result"] or {"ok": True, "pending": True, "jobId": job_id}
+        if body.get("background") is not True:
+            return issue_certificate(raw)
+        request = {key: body[key] for key in ("domains", "remove") if key in body}
+        with _CERT_JOB_LOCK:
+            pending = next(((job_id, job) for job_id, job in _CERT_JOBS.items() if job["result"] is None), None)
+            if pending:
+                job_id, job = pending
+                return {"ok": True, "pending": True, "jobId": job_id, "differentRequest": job["request"] != request}
+            while len(_CERT_JOBS) >= 8:
+                _CERT_JOBS.pop(next(iter(_CERT_JOBS)))
+            job_id = os.urandom(12).hex()
+            _CERT_JOBS[job_id] = {"request": request, "result": None}
+
+        def worker():
+            try:
+                result = issue_certificate(json.dumps(request).encode())
+            except Exception:
+                log.exception("Certificate job failed")
+                result = {"ok": False, "error": "Certificate job failed on the node"}
+            with _CERT_JOB_LOCK:
+                _CERT_JOBS[job_id]["result"] = result
+
+        Thread(target=worker, daemon=True, name="node-cert-issue").start()
+        return {"ok": True, "pending": True, "jobId": job_id}
+
+    def issue_certificate(raw: bytes):
         import re
         import ssl
         from pathlib import Path

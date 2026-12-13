@@ -74,6 +74,7 @@ function mint(serverName?: string, fingerprint?: string): RealityKeys {
     rev: `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`,
     publicKey: "",
     shortId: randomBytes(8).toString("hex"),
+    spiderX: "/" + randomBytes(8).toString("hex"),
     serverName: serverName ?? defaultServerName(),
     fingerprint: fingerprint || "chrome",
     updatedAt: Date.now(),

@@ -635,7 +635,7 @@ function OutboundsPanel({ node }: { node: NodeRow | null }) {
     const installedNodeId = String(
       (outbound.config as Record<string, unknown> | undefined)?.nodeId ?? "",
     );
-    return node ? !installedNodeId || installedNodeId === node.id : true;
+    return !installedNodeId || installedNodeId === node?.id;
   });
   const isWarp = (o: Outbound) => o.kind === "warp" || o.kind === "warp_cf";
   /** WARP already present in this scope — only one profile per node is valid. */
@@ -1324,7 +1324,7 @@ function PerUserAssignments({ outbounds, node }: { outbounds: Outbound[]; node: 
   const filtered = allAccounts.flatMap((account) =>
     Object.entries(scopes[account.id]?.byNode ?? {})
       .filter(([nodeId, outboundId]) => {
-        if (!outboundId || (node && node.id !== nodeId)) return false;
+        if (!outboundId || (node ? node.id !== nodeId : !outMap[outboundId])) return false;
         const target = nodesById.get(nodeId);
         return !term || [account.username, account.id, nodeId, target?.tag, outMap[outboundId]?.name]
           .some((value) => value?.toLowerCase().includes(term));

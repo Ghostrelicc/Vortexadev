@@ -92,6 +92,14 @@ export const requestNodeBenchmark = createServerFn({ method: "POST" })
     const { requireAdmin } = await import("@/lib/panel-security");
     const denied = requireAdmin(request);
     if (denied) throw denied;
+    if (process.env.AGENT_URL) {
+      const { agentCallFrom, agentFetch } = await import("@/lib/fleet.server");
+      const result = await agentFetch<{ id: string; at: number }>(
+        agentCallFrom(request), `/nodes/${encodeURIComponent(data.nodeId)}/benchmark`, { method: "POST" },
+      );
+      if (!result?.id) throw new Error("The panel agent could not queue the benchmark.");
+      return result;
+    }
     const { requestBench } = await import("@/lib/heartbeat/bench-request.server");
     return requestBench(data.nodeId);
   });

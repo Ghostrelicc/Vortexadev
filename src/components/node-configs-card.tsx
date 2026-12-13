@@ -38,7 +38,7 @@ import {
   TRANSPORT_LABEL,
   configLabel,
   generatedConfigPath,
-  REALITY_TCP_SPIDER_PATH,
+  realityTcpSpiderPath,
   effectiveSni,
   newConfigId,
   newShortId,
@@ -98,6 +98,7 @@ function blank(row: NodeRow, existing: NodeConfig[]): NodeConfig {
     sni: "",
     port: row.isMaster || row.id === "local-01" ? freePort(existing) : 443,
     path: generatedConfigPath("ws"),
+    realitySpiderX: "/" + newShortId(),
     allowInsecure: false,
     enabled: true,
     createdAt: Date.now(),
@@ -169,7 +170,7 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
     while (configs.some((x) => x.name.toLowerCase() === name.toLowerCase())) name = `${c.name} copy ${i++}`;
     const port = sharesFront(c) ? c.port : freePort(configs);
     const path = generatedConfigPath(c.transport);
-    setEditing({ ...c, id: newConfigId(), name, port, path, createdAt: Date.now(), updatedAt: Date.now() });
+    setEditing({ ...c, id: newConfigId(), name, port, path, realitySpiderX: "/" + newShortId(), createdAt: Date.now(), updatedAt: Date.now() });
   };
 
   const toggle = async (c: NodeConfig, enabled: boolean) => {
@@ -589,7 +590,7 @@ function NodeConfigDialog({
               </Field>
             ) : reality && (
               <Field label="Spider path">
-                <Input aria-label="Spider path" value={REALITY_TCP_SPIDER_PATH} readOnly className="bg-muted/40 font-mono" />
+                <Input aria-label="Spider path" value={realityTcpSpiderPath(c.realitySpiderX)} readOnly className="bg-muted/40 font-mono" />
               </Field>
             )}
             {(c.security === "tls" || reality) && (

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 def test_failed_host_install_preserves_existing_vpn_routes(tmp_path):
     rpc_path = Path(__file__).resolve().parents[2] / "node/agent/rpc.py"
     tree = ast.parse(rpc_path.read_text(encoding="utf-8"))
-    method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "cert_issue")
+    method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "issue_certificate")
     method.decorator_list = []
     paths = {
         "/etc/default/autoscript-node": b'SAN_DOMAINS="vpn.old.example"\n',
@@ -67,7 +67,7 @@ def test_failed_host_install_preserves_existing_vpn_routes(tmp_path):
     }
     exec(compile(ast.Module(body=[method], type_ignores=[]), str(rpc_path), "exec"), scope)
 
-    result = scope["cert_issue"](b'{"domains":["vpn.new.example"]}')
+    result = scope["issue_certificate"](b'{"domains":["vpn.new.example"]}')
     assert not result["ok"]
     assert "write error" in result["log"]
     assert result["issued"] == []
@@ -75,3 +75,42 @@ def test_failed_host_install_preserves_existing_vpn_routes(tmp_path):
     assert "vpn.old.example" in order and "vpn.new.example" in order
     for raw, content in paths.items():
         assert mapped(raw).read_bytes() == content
+
+
+
+def test_background_certificate_job_reports_request_identity_and_result():
+    rpc_path = Path(__file__).resolve().parents[2] / "node/agent/rpc.py"
+    tree = ast.parse(rpc_path.read_text(encoding="utf-8"))
+    method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "cert_issue")
+    method.decorator_list = []
+    workers = []
+    issued = []
+
+    def issue(raw):
+        domains = json.loads(raw)["domains"]
+        issued.append(domains)
+        return {"ok": True, "issued": domains}
+
+    scope = {
+        "Depends": lambda dependency: None,
+        "_verified_body": None,
+        "_CERT_JOB_LOCK": Lock(),
+        "_CERT_JOBS": {},
+        "json": json,
+        "os": SimpleNamespace(urandom=lambda size: bytes([7]) * size),
+        "Thread": lambda target, **options: SimpleNamespace(start=lambda: workers.append(target)),
+        "issue_certificate": issue,
+    }
+    exec(compile(ast.Module(body=[method], type_ignores=[]), str(rpc_path), "exec"), scope)
+    request = scope["cert_issue"]
+    first = request(b'{"domains":["vpn.example"],"background":true}')
+    same = request(b'{"domains":["vpn.example"],"background":true}')
+    different = request(b'{"domains":["other.example"],"background":true}')
+    assert first["pending"] and len(workers) == 1
+    assert same["jobId"] == first["jobId"] and not same["differentRequest"]
+    assert different["jobId"] == first["jobId"] and different["differentRequest"]
+    poll = json.dumps({"jobId": first["jobId"]}).encode()
+    assert request(poll)["pending"]
+    workers[0]()
+    assert request(poll) == {"ok": True, "issued": ["vpn.example"]}
+    assert issued == [["vpn.example"]]

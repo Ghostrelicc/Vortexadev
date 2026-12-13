@@ -680,7 +680,7 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
         const host = hostFor(n);
         const r = realityForNode([n.id, n.uuid], host);
         const hop = net === "reality-tcp" ? r?.tcp : r?.xhttp;
-        if (!hop || !host || r?.tcpTlsPorts?.length === 0) continue;
+        if (!hop || !host) continue;
         const kind = net === "reality-tcp" ? "TCP" : "XHTTP - stream-one";
         const cc = (n.country || "XX").toUpperCase();
         const label = `${flagFor(cc)} ${countryName(cc) || cc} - VLESS - ${kind} - REALITY - ${a.username}`.trim();

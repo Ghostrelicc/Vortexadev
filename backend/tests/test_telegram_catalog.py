@@ -121,6 +121,77 @@ def test_support_inbox_updates_revision_and_marks_only_read_messages(monkeypatch
         assert threads[0]["lastText"] == "Latest message"
 
 
+def test_support_open_state_survives_replies_and_admin_close(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript(main.SCHEMA)
+        for key in ("media_type", "file_id", "caption", "bot", "user_name"):
+            connection.execute(f"ALTER TABLE support_messages ADD COLUMN {key} TEXT NOT NULL DEFAULT ''")
+        monkeypatch.setattr(main, "db", lambda: connection)
+        message = main.SupportAppendIn(telegramId="42", sender="user", text="hello", requireOpen=True)
+        assert main.support_append(message)["reason"] == "closed"
+        assert main.bot_support_ticket_open("42") == {"open": True}
+        assert main.support_append(message)["ok"]
+        assert main.support_append(main.SupportAppendIn(telegramId="42", sender="admin", text="How can I help?"))["ok"]
+        assert main.bot_support_ticket("42") == {"open": True}
+        assert main.support_append(message)["ok"]
+        assert main.admin_support_ticket_close("42", "operator") == {"open": False}
+        assert main.support_append(message)["reason"] == "closed"
+        assert not main.admin_support_threads()["threads"][0]["open"]
+        assert main.bot_support_ticket_open("42") == {"open": True}
+        assert main.support_append(message)["ok"]
+
+
+def test_node_benchmark_queues_for_only_the_requested_node(monkeypatch):
+    settings = {}
+    monkeypatch.setattr(main, "kv_get", settings.get)
+    monkeypatch.setattr(main, "kv_set", settings.__setitem__)
+    queued = main.queue_node_benchmark("node-a", "operator")
+    assert main._node_benchmark_request("node-b", None, queued["at"]) == ""
+    assert main._node_benchmark_request("node-a", None, queued["at"]) == queued["id"]
+    report = main._clean_node_benchmark({"reqId": queued["id"], "state": "done", "ok": True, "downMbps": 800})
+    assert report["downMbps"] == 800
+    assert main._node_benchmark_request("node-a", report, queued["at"]) == ""
+    assert main._node_benchmark_request("node-a", None, queued["at"] + 31 * 60_000) == ""
+
+
+def test_node_warp_cannot_be_selected_for_global_or_other_node_routing(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript(main.SCHEMA)
+        connection.execute(
+            "INSERT INTO outbounds(id,name,kind,config_json,created_at) VALUES(?,?,?,?,?)",
+            ("warp-a", "Node WARP", "warp", '{"nodeId":"node-a"}', "2026-12-13"),
+        )
+        settings = {}
+        monkeypatch.setattr(main, "db", lambda: connection)
+        monkeypatch.setattr(main, "kv_get", settings.get)
+        monkeypatch.setattr(main, "kv_set", settings.__setitem__)
+        monkeypatch.setattr(main, "log", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(main, "_apply_xray_outbounds_safe", lambda: None)
+        for node in (None, "node-b"):
+            with pytest.raises(HTTPException) as denied:
+                main.outbounds_policy_set(main.OutboundPolicyIn(default="warp-a", node_id=node), "operator")
+            assert denied.value.status_code == 400
+        assert not settings
+        result = main.outbounds_policy_set(main.OutboundPolicyIn(default="warp-a", node_id="node-a"), "operator")
+        assert result["default"] == "warp-a"
+
+
+def test_latest_wallet_topup_uses_request_history(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript(main.SCHEMA)
+        connection.execute("INSERT INTO bot_users(telegram_id,telegram_name,joined_at) VALUES ('42','Alice','2026-12-12')")
+        connection.execute(
+            "INSERT INTO topup_requests(ts,telegram_id,amount_cents,status) VALUES ('2026-12-13','42',500,'approved')"
+        )
+        monkeypatch.setattr(main, "db", lambda: connection)
+        assert main.wallet_latest_topup("operator") == {
+            "id": 1, "createdAt": "2026-12-13", "buyer": "Alice", "amountCents": 500, "status": "approved",
+        }
+
+
 def test_catalog_and_checkout_share_allowed_combinations():
     plan = {"protocol": "xray", "allowedCombos": ["vless:reality-tcp", "vless:tcp", "trojan:reality-tcp"]}
     protocols, transports = main._bot_plan_options(plan)
@@ -522,7 +593,8 @@ def test_purchases_group_protocols_and_nodes_by_order_and_require_admin(monkeypa
             CREATE TABLE plans (id TEXT PRIMARY KEY, name TEXT);
             CREATE TABLE bot_users (telegram_id TEXT PRIMARY KEY, telegram_name TEXT);
             CREATE TABLE payments (id TEXT PRIMARY KEY, status TEXT, telegram_id TEXT,
-                telegram_name TEXT, plan_id TEXT, created_at TEXT, purchase_appeal_at TEXT DEFAULT '');
+                telegram_name TEXT, plan_id TEXT, created_at TEXT, purchase_appeal_at TEXT DEFAULT '',
+                note TEXT DEFAULT '', paid_with_points INTEGER DEFAULT 0, amount_cents INTEGER DEFAULT 0);
             INSERT INTO plans VALUES ('plan-a','Monthly');
             INSERT INTO bot_users VALUES ('42', 'Alice');
             INSERT INTO payments(id,status,telegram_id,telegram_name,plan_id,created_at) VALUES ('pay-pending','pending','42','Old name','plan-a','2026-12-12');
@@ -534,6 +606,7 @@ def test_purchases_group_protocols_and_nodes_by_order_and_require_admin(monkeypa
         connection.executemany("INSERT INTO accounts VALUES (?,?,'active',NULL,'vless','uuid','a-uuid',?,'secret')",
                                [(f"paid-{number}", f"Buyer {number}", f"pay-{number}") for number in range(9)])
         connection.execute("INSERT INTO accounts VALUES ('ssh-a','Alice SSH','active',NULL,'ssh','another','a-uuid,b','pay-0','secret')")
+        connection.execute("UPDATE payments SET paid_with_points=450, note='Private admin memo' WHERE id='pay-0'")
 
         @contextmanager
         def database():
@@ -558,12 +631,42 @@ def test_purchases_group_protocols_and_nodes_by_order_and_require_admin(monkeypa
         assert [(a["protocol"], [n["name"] for n in a["nodes"]]) for a in order["accounts"]] == [
             ("ssh", ["Singapore", "Tokyo"]), ("vless", ["Singapore"]),
         ]
-        assert "secret" not in str(order)
+        assert order["paidWith"] == "points" and order["pointsSpent"] == 450
+        assert "secret" not in str(order) and "Private admin memo" not in str(order)
         assert main.admin_purchase_detail("pay-0", "operator") == order
         connection.execute("UPDATE payments SET purchase_appeal_at='2026-12-12' WHERE id='pay-0'")
         appeals = main.admin_purchased_accounts(0, True, "operator")["items"]
         assert [item["id"] for item in appeals] == ["pay-0"]
         assert appeals[0]["appealedAt"] == "2026-12-12"
+
+
+def test_account_delete_retains_approved_order_and_allows_appeal(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE payments (id TEXT PRIMARY KEY, status TEXT, telegram_id TEXT, purchase_appeal_at TEXT DEFAULT '');
+            CREATE TABLE support_messages (account_id TEXT, telegram_id TEXT, sender TEXT, text TEXT, created_at TEXT, source TEXT);
+            CREATE TABLE accounts (id TEXT PRIMARY KEY, payment_order_id TEXT, telegram_id TEXT, username TEXT, protocol TEXT, status TEXT, note TEXT);
+            INSERT INTO payments(id,status,telegram_id) VALUES ('pay-one','approved','42');
+            INSERT INTO accounts VALUES ('one','pay-one','42','alice','vless','active','original'),
+                ('two','pay-one','42','alice-trojan','trojan','active','');
+        """)
+        notices = []
+        withdrawn = []
+        monkeypatch.setattr(main, "db", lambda: connection)
+        monkeypatch.setattr(main, "_withdraw_purchase_access", lambda row: withdrawn.append(row["id"]))
+        monkeypatch.setattr(main, "_bot_admin_ids", lambda: {"7"})
+        monkeypatch.setattr(main, "tg_notify", lambda who, message, reply_markup=None: notices.append((who, reply_markup)))
+        monkeypatch.setattr(main, "log", lambda *args, **kwargs: None)
+        assert main.accounts_delete("one", "operator")["retainedPurchase"]
+        assert main.accounts_delete("one", "operator")["retainedPurchase"]
+        row = connection.execute("SELECT * FROM accounts WHERE id='one'").fetchone()
+        assert main._purchase_account_state(row) == ("cancel", "active", "original")
+        assert connection.execute("SELECT status FROM accounts WHERE id='two'").fetchone()[0] == "active"
+        assert withdrawn == ["one"]
+        assert [notice[0] for notice in notices] == ["42", "7"]
+        assert "u:pa:pay-one" in str(notices[0][1])
+        assert main.bot_purchase_appeal("pay-one", main.BotPurchaseAppeal(telegramId="42")) == {"ok": True}
 
 
 def test_purchase_actions_update_only_the_selected_bundle(monkeypatch):
@@ -622,3 +725,30 @@ def test_purchase_actions_update_only_the_selected_bundle(monkeypatch):
         assert connection.execute("SELECT note FROM accounts WHERE id='three'").fetchone()[0] == "manual hold"
         assert connection.execute("SELECT status FROM accounts WHERE id='other'").fetchone()[0] == "active"
         assert connection.execute("SELECT status FROM payments WHERE id='pay-one'").fetchone()[0] == "approved"
+
+
+
+def test_enforcement_counts_canonical_devices_and_scopes_bans_to_reporting_node(monkeypatch):
+    with sqlite3.connect(":memory:") as connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE accounts(id TEXT,account_uuid TEXT,username TEXT,status TEXT,quota_gb INTEGER,
+                used_bytes INTEGER,daily_quota_gb INTEGER,daily_quota_enabled INTEGER,expires_at TEXT,ip_limit INTEGER);
+            INSERT INTO accounts VALUES ('active-id','active-uuid','same-name','active',0,0,0,0,'2099-01-01',1),
+                ('expired-id','expired-uuid','same-name','expired',0,0,0,0,'2000-01-01',1);
+        """)
+        now = int(main.time.time() * 1000)
+        def observation(ip, node, age=0):
+            return {"ip": ip, "nodes": [node], "at": now - age}
+        monkeypatch.setattr(main, "db", lambda: connection)
+        monkeypatch.setattr(main, "kv_get", {"ip.limitAction": "warn"}.get)
+        monkeypatch.setattr(main, "_FLEET_IPS", {
+            "active-id": {"one": observation("203.0.113.1", "a", 500), "admin": observation("::ffff:203.0.113.3", "b")},
+            "active-uuid": {"same": observation("::ffff:203.0.113.1", "b", 300),
+                            "two": observation("203.0.113.2", "b"), "old": observation("203.0.113.7", "a", 60_000)},
+        })
+        assert main._ip_ban_minutes() == 0
+        assert main._backend_enforcement_snapshot("a", {"203.0.113.3"}) == (
+            {"expired-id": "expired"}, {"active-id": ["203.0.113.1"]}
+        )
+        assert main._backend_enforcement_snapshot("c", {"203.0.113.3"}) == ({"expired-id": "expired"}, {})

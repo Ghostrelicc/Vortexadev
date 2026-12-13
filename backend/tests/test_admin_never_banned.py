@@ -14,6 +14,7 @@ SRC = MAIN.read_text(encoding="utf-8")
 
 def _ns(funcs):
     tree = ast.parse(SRC)
+    funcs = funcs | {"_device_address"}
     keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in funcs]
     ns = {"time": time, "_PANEL_TRUSTED_ENV": [], "kv_get": lambda k, d="": "",
           "_parse_trusted_nets": lambda s: [], "ADMIN_IP_TTL": 24 * 3600.0,
@@ -26,6 +27,7 @@ def test_recent_admin_address_is_trusted_and_never_feeds_fail2ban():
     ns = _ns({"_panel_ip_trusted"})
     ns["_ADMIN_IPS"]["198.51.100.9"] = time.time()
     assert ns["_panel_ip_trusted"]("198.51.100.9") is True
+    assert ns["_panel_ip_trusted"]("::ffff:198.51.100.9") is True
     assert ns["_panel_ip_trusted"]("203.0.113.50") is False
 
 

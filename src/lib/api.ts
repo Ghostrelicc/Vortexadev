@@ -505,11 +505,16 @@ export interface PurchasedAccount {
   buyer: string;
   planName: string;
   appealedAt: string;
+  createdAt: string;
+  paidWith: string;
+  funding: NonNullable<Payment["funding"]>;
+  pointsSpent: number;
   accounts: {
     username: string;
     protocol: string;
     status: string;
     purchaseState: "" | "hold" | "suspend" | "cancel";
+    remarks?: string;
     nodes: { id: string; name: string }[];
   }[];
 }
@@ -734,7 +739,7 @@ export interface SupportThread {
   id: string; telegramId: string; telegramName: string; lastMessageAt: string; 
   unreadCount: number; status: "open" | "closed"; messages: SupportMessage[];
   name: string; total: number; lastAt: string; lastSender: string; lastText: string;
-  unread: number; accountId?: string; lastId?: number;
+  unread: number; accountId?: string; lastId?: number; open?: boolean;
 }
 
 
@@ -912,7 +917,7 @@ export const api = {
     },
     async create(inp: any) { const res = await req<Account>("/accounts", { method: "POST", body: JSON.stringify(inp) }); invalidateFeed(); void getFeed(); return res; },
     async update(id: string, inp: any) { const res = await req<Account>(`/accounts/${id}`, { method: "PATCH", body: JSON.stringify(inp) }); invalidateFeed(); void getFeed(); return res; },
-    async remove(id: string) { const res = await req<{ ok: boolean }>(`/accounts/${id}`, { method: "DELETE" }); invalidateFeed(); void getFeed(); return res; },
+    async remove(id: string) { const res = await req<{ ok: boolean; retainedPurchase?: boolean }>(`/accounts/${id}`, { method: "DELETE" }); invalidateFeed(); void getFeed(); return res; },
     async bulkCreate(payload: {
       count: number; protocol: "ssh" | "xray" | "zivpn" | "wireguard" | "amneziawg" | "mtproto"; xrayProtocols?: string[];
       usernamePrefix: string; passwordMode?: "random" | "fixed"; password?: string;
@@ -972,7 +977,7 @@ export const api = {
       return req<PurchasedAccount>(`/admin/purchased-accounts/${encodeURIComponent(id)}`);
     },
     async act(id: string, action: PurchaseAction) {
-      const result = await req<{ ok: boolean; changed: number }>(`/admin/purchased-accounts/${encodeURIComponent(id)}`, {
+      const result = await req<{ ok: boolean; changed: number; accountIds?: string[] }>(`/admin/purchased-accounts/${encodeURIComponent(id)}`, {
         method: "POST", body: JSON.stringify({ action }),
       });
       invalidateFeed();
@@ -1010,6 +1015,9 @@ export const api = {
       if (telegramId) q.set("telegramId", telegramId);
       q.set("limit", String(limit));
       return req<{ id: number; ts: string; telegram_id: string; track: string; delta: number; balance_after: number; kind: string; ref: string; note: string; admin_actor: string }[]>(`/wallet/txns?${q.toString()}`);
+    },
+    latestTopup() {
+      return req<{ id: number; createdAt: string; amountCents: number; status: string; buyer: string } | null>("/wallet/topup/latest");
     },
     async requests(status?: "pending" | "approved" | "rejected") {
       const q = status ? `?status=${status}` : "";
@@ -1089,6 +1097,9 @@ export const api = {
       fd.append("file", file);
       if (caption) fd.append("caption", caption);
       return req<any>("/admin/support/reply/media", { method: "POST", body: fd });
+    },
+    close(threadId: string) {
+      return req<{ open: boolean }>(`/admin/support/thread/${encodeURIComponent(threadId)}/close`, { method: "POST" });
     },
     async markRead(threadId: string, through?: number) {
       const suffix = through === undefined ? "" : `?through=${encodeURIComponent(through)}`;

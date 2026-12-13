@@ -418,6 +418,11 @@ def set_fleet_bans(bans: dict, minutes: float | None = None,
                 _ban_minutes[0] = 0.0 if m <= 0 else max(1.0, min(1440.0, m))
             except (TypeError, ValueError):
                 pass
+        if _ban_minutes[0] <= 0 and (_ban_until or _blocked):
+            _ban_until.clear()
+            for addr, owner in list(_blocked.items()):
+                _unblock_ip(addr, owner)
+            _save_bans()
         if safe_ips is not None:
             _safe_ips.clear()
             _safe_ips.update(str(ip).strip() for ip in safe_ips if str(ip).strip())
@@ -472,7 +477,7 @@ def _restore_bans() -> None:
         raw = json.loads(BAN_STATE_FILE.read_text(encoding="utf-8"))
         for row in raw if isinstance(raw, list) else []:
             owner, ip, until = str(row.get("owner") or ""), str(row.get("ip") or ""), float(row.get("until") or 0)
-            if owner and ip and until > now:
+            if owner and ip and until > now and not _panel_on_box() and not _is_protected(ip):
                 restored[(owner, ip)] = until
     except FileNotFoundError:
         pass
@@ -573,7 +578,6 @@ def _enforce_device_ban(name: str, ip: str, scope: str) -> None:
     if _is_protected(ip):
         _emit("iplimit.skipped", username=name, ip=ip, scope=scope,
               reason="protected admin address (recorded, not banned)")
-        _kill_ssh(name, ip)
         return
     if _ban_minutes[0] <= 0 or _panel_on_box():
         # "Kill connections only": drop this account's sessions from the
@@ -1458,9 +1462,9 @@ def _tick(state: dict) -> None:
         cap = lim["ipLimit"]
         fleet_fresh = (now - _fleet_at[0]) <= FLEET_TTL
         if fleet_fresh:
-            banned = _fleet_bans.get(account_to_username.get(name, name), set())
+            banned = _fleet_bans.get(name, _fleet_bans.get(account_to_username.get(name, name), set()))
             for ip in ips:
-                if ip in banned:
+                if ip.removeprefix("::ffff:") in banned:
                     _enforce_device_ban(name, ip, "fleet")
                 elif (name, ip) not in _ban_until:
                     # Not on THIS account's ban list: always allowed, even when

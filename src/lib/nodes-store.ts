@@ -1942,21 +1942,38 @@ export async function issueNodeCerts(
   const host = row.panelDomain || row.vpnDomain || row.ip;
   if (!host || !row.agentPort) return { ok: false, detail: "missing host / agentPort", log: "", issued: [] };
   try {
-    const res = await rpcFetch("/api/public/node-rpc", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        nodeId: row.id, host, fallbackHost: row.ip || undefined, ip: row.ip || undefined, port: row.agentPort,
-        bearer: row.bearerSecret || undefined,
-        method: "cert.issue",
-        payload: remove.length ? { domains: list, remove } : { domains: list },
-      }),
-    });
-    const j = await res.json().catch(() => ({} as any));
-    if (!res.ok || !j.ok || j.node?.ok === false) {
-      return { ok: false, detail: j.node?.error || j?.error || `HTTP ${j?.status ?? res.status}`, log: j?.node?.log ?? "", issued: [] };
+    async function call(payload: Record<string, unknown>, timeoutMs: number) {
+      const res = await rpcFetch("/api/public/node-rpc", {
+        method: "POST",
+        signal: AbortSignal.timeout(timeoutMs + 5_000),
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          nodeId: row.id, host, fallbackHost: row.ip || undefined, ip: row.ip || undefined, port: row.agentPort,
+          bearer: row.bearerSecret || undefined, method: "cert.issue", timeoutMs, payload,
+        }),
+      });
+      const reply = await res.json().catch(() => ({}));
+      const result = reply.node ?? reply.data ?? reply;
+      if (!res.ok || !reply.ok || result.ok === false) {
+        return { ok: false, error: result.error || reply.error || `HTTP ${reply.status ?? res.status}`, log: result.log };
+      }
+      return result;
     }
-    const node = (j.node ?? {}) as { log?: string; issued?: string[]; kind?: string };
+    const request = { domains: list, ...(remove.length ? { remove } : {}), background: true };
+    const deadline = Date.now() + 330_000;
+    let node = await call(request, 300_000);
+    while (node.pending && Date.now() < deadline) {
+      const jobId = node.jobId;
+      const waitOnly = node.differentRequest === true;
+      do {
+        await new Promise((resolve) => setTimeout(resolve, 3_000));
+        node = await call({ jobId }, 10_000);
+      } while (node.pending && Date.now() < deadline);
+      if (waitOnly && !node.pending && Date.now() < deadline) node = await call(request, 15_000);
+    }
+    if (node.pending || node.ok === false) {
+      return { ok: false, detail: node.error || "Certificate job is still running. Retry to check its result.", log: node.log ?? "", issued: [] };
+    }
     return {
       ok: true,
       detail: `${node.kind ?? "letsencrypt"} · ${(node.issued ?? list).length} domain(s)`,

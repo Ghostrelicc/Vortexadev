@@ -280,11 +280,16 @@ function AccountsPage() {
     },
     mutationFn: async (id: string) => {
       const acct = (data ?? []).find((a) => a.id === id);
-      await api.accounts.remove(id);
-      return { id, acct };
+      const result = await api.accounts.remove(id);
+      return { id, acct, ...result };
     },
-    onSuccess: ({ id, acct }) => {
+    onSuccess: ({ id, acct, retainedPurchase }) => {
       toast.success("Account deleted · node cleanup running");
+      qc.invalidateQueries({ queryKey: ["purchased-accounts"] });
+      if (retainedPurchase) {
+        void import("@/lib/nodes-store").then(({ syncAccountToNodes }) => syncAccountToNodes(id, { instant: true }));
+        return;
+      }
       void purgeAccountEverywhere(id, acct?.username, {
         loginUsername: (acct as { loginUsername?: string } | undefined)?.loginUsername,
         protocol: acct?.protocol,
@@ -341,8 +346,10 @@ function AccountsPage() {
       // the running services actually drop them. For 1000-row deletes this can
       // take a while, so it runs behind the UI: the rows are already gone from
       // the table and the toast lands when the fleet finishes draining.
+      qc.invalidateQueries({ queryKey: ["purchased-accounts"] });
+      const retained = new Set<string>(res.retainedPurchaseIds ?? []);
       void purgeAccountsEverywhere(
-        rows.map((a) => ({
+        rows.filter((a) => !retained.has(a.id)).map((a) => ({
           id: a.id,
           username: a.username,
           loginUsername: (a as { loginUsername?: string }).loginUsername,

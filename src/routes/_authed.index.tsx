@@ -54,7 +54,7 @@ import {
 } from "recharts";
 
 import { cn } from "@/lib/utils";
-import { api, formatDuration, formatBytes, formatMoney } from "@/lib/api";
+import { api, formatDuration, formatBytes, formatMoney, type PurchasedAccount } from "@/lib/api";
 import { listNodes, flagFor, liveStatus, isNodeUp } from "@/lib/nodes-store";
 import { usePresence, onlineSessionsForUser, accountIdsOf } from "@/lib/user-presence-store";
 import { ProtoUsageCard } from "@/components/proto-usage-card";
@@ -205,6 +205,16 @@ function DashboardPage() {
   const { data: allPayments } = useQuery({
     queryKey: ["payments", "all"],
     queryFn: () => api.payments.list(),
+    staleTime: 60_000,
+  });
+  const latestTopup = useQuery({
+    queryKey: ["wallet-requests", "latest-topup"],
+    queryFn: () => api.wallet.latestTopup(),
+    staleTime: 60_000,
+  });
+  const purchases = useQuery({
+    queryKey: ["purchased-accounts", 0, false],
+    queryFn: () => api.purchases.list(0, false),
     staleTime: 60_000,
   });
   const { data: alertFeed } = useQuery({
@@ -645,8 +655,7 @@ function DashboardPage() {
     ] as Array<{ label: string; total: number; dl: number; ul: number; hero?: boolean }>;
   })();
 
-  const recentPayments = [...(allPayments ?? [])]
-    .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt)).slice(0, 6);
+  const recentTopups = latestTopup.data ? [latestTopup.data] : [];
   const recentAccounts = [...(accounts ?? [])]
     .filter((a) => a.createdAt)
     .sort((a, b) => +new Date(b.createdAt!) - +new Date(a.createdAt!)).slice(0, 6);
@@ -1141,19 +1150,33 @@ function DashboardPage() {
       </div>
 
       {/* Recent activity */}
-      <div className="grid gap-5 lg:grid-cols-3">
-        <ActivityPanel title="Recent payments" to="/payments" extra={pendingCount > 0 ? `${pendingCount} waiting` : "All reviewed"}
-          empty="No payments yet.">
-          {recentPayments.map((p) => (
+      <div className="grid gap-5 lg:grid-cols-2 2xl:grid-cols-4">
+        <ActivityPanel title="Latest top-up" to="/wallet-tracks"
+          empty={latestTopup.isError ? "Top-ups could not load." : latestTopup.isPending ? "Loading top-ups…" : "No top-ups yet."}>
+          {recentTopups.map((p) => (
             <li key={p.id} className="flex items-center gap-3 px-4 py-2">
               <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-medium">{p.telegramName || p.username || p.telegramId}</div>
-                <div className="truncate text-[11px] text-muted-foreground">{p.planName ?? "—"} · {timeAgo(p.createdAt)}</div>
+                <div className="truncate text-xs font-medium">{p.buyer}</div>
+                <div className="truncate text-[11px] text-muted-foreground">{timeAgo(p.createdAt)}</div>
               </div>
               <div className="text-right">
                 <div className="mono text-xs font-semibold">{formatMoney(p.amountCents)}</div>
                 <PayStatus status={p.status} />
               </div>
+            </li>
+          ))}
+        </ActivityPanel>
+        <ActivityPanel title="Recent purchased accounts" to="/purchased-accounts"
+          empty={purchases.isError ? "Purchase history could not load." : purchases.isPending ? "Loading purchases…" : "No purchases yet."}>
+          {(purchases.data?.items ?? []).slice(0, 5).map((purchase) => (
+            <li key={purchase.id} className="flex items-center gap-3 px-4 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-medium">{purchase.buyer}</div>
+                <div className="truncate text-[11px] text-muted-foreground">{purchase.planName} · {timeAgo(purchase.createdAt)}</div>
+              </div>
+              <span className="shrink-0 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                {purchasePaymentLabel(purchase)}
+              </span>
             </li>
           ))}
         </ActivityPanel>
@@ -1249,6 +1272,15 @@ function timeAgo(iso: string) {
   return `${Math.floor(d / 86400)}d ago`;
 }
 
+function purchasePaymentLabel(purchase: PurchasedAccount) {
+  const paid = purchase.funding;
+  if (paid?.giftedTopupCents && paid.paidTopupCents) return "Mixed top-up";
+  if (purchase.paidWith === "points") {
+    return purchase.pointsSpent > 0 ? purchase.pointsSpent.toLocaleString() + " pts" : "Points";
+  }
+  return ({ topup: "Paid top-up", gift: "Gifted top-up", prepaid: "Prepaid credit", manual: "Direct payment" } as Record<string, string>)[purchase.paidWith] ?? "Unknown";
+}
+
 function PayStatus({ status }: { status: string }) {
   const tone = status === "approved" ? "text-success" : status === "pending" || status === "on_hold" ? "text-warning" : "text-destructive";
   return <span className={cn("text-[10px] capitalize", tone)}>{status.replace("_", " ")}</span>;
@@ -1261,7 +1293,7 @@ function ActivityPanel({ title, to, extra, empty, children }: {
   return (
     <section className="panel flex flex-col overflow-hidden">
       <div className="flex items-center gap-2 px-4 py-3">
-        <h2 className="card-title whitespace-nowrap">{title}</h2>
+        <h2 className="card-title min-w-0">{title}</h2>
         {extra && <span className="mono truncate text-[11px] text-muted-foreground">{extra}</span>}
         <Link to={to} className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-muted-foreground hover:text-foreground">
           View all <ArrowUpRight className="h-3 w-3" />

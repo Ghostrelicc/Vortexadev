@@ -135,9 +135,10 @@ def public_params(env: dict | None = None) -> dict:
     hops = hops or {}
     out = {}
     if env is None:
-        out["tcpTlsPorts"] = ports["tls"] if has_cert else []
+        forwarded = bool(hops.get("xhttp", {}).get("forwardDest"))
+        out["tcpTlsPorts"] = [p for p in ports["tls"] if not forwarded or p != port] if has_cert else []
         out["vmessTcpTlsPort"] = ports["vmessTls"] if has_cert else 0
-    for name, hop in hops.items():
+    for name, hop in (hops.items() if port or env is not None else ()):
         out[name] = {
             **({"port": port} if port else {}),
             "publicKey": hop["publicKey"],

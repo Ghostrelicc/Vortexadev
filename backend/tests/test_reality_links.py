@@ -39,6 +39,11 @@ def test_reality_tcp_link():
     assert p["flow"] == "xtls-rprx-vision-udp443" and p["headerType"] == "none" and p["fp"] == "chrome"
 
 
+def test_reality_tcp_uses_generated_spider_path():
+    hop = {**HOP, "spiderX": "/0123456789abcdef"}
+    assert q(m._reality_uri("alice", "vpn.test", UUID, "reality-tcp", hop))["spx"] == hop["spiderX"]
+
+
 def test_reality_tcp_default_flow():
     assert q(m._reality_uri("alice", "vpn.test", UUID, "reality-tcp", HOP))["flow"] == "xtls-rprx-vision"
 
