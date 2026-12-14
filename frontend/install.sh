@@ -40,6 +40,10 @@ ensure_build_memory() {
 }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The tree whose built bundle the systemd unit serves. It is ROOT except when
+# the orchestrator runs this script from a repository clone: the backend has
+# already installed the tree to /opt/autoscript, and only the unit is needed.
+BUNDLE_ROOT="${WEB_BUNDLE_ROOT:-$ROOT}"
 
 DO_BUILD=1
 DO_SERVICE=1
@@ -116,7 +120,7 @@ build() {
 }
 
 verify_bundle() {
-  [[ -f "$ROOT/dist/server/index.mjs" || -f "$ROOT/.output/server/index.mjs" ]]
+  [[ -f "$BUNDLE_ROOT/dist/server/index.mjs" || -f "$BUNDLE_ROOT/.output/server/index.mjs" ]]
 }
 
 if [[ "$DO_BUILD" == "1" ]]; then

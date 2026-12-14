@@ -20,12 +20,18 @@ does not run this code — it runs on your server behind Nginx.
 bash <(curl -fsSL https://raw.githubusercontent.com/<you>/<repo>/main/backend/install.sh)
 ```
 
+The installer uses the latest stable GitHub Release by default; add `--dev` for
+the latest `dev` branch code, or run this file from a checkout to install that
+working tree.
+
 You will be asked for:
 
 1. Panel domain (e.g. `panel.example.com`)
-2. TLS mode — **1) Single domain** or **2) Wildcard** (DNS-01 via acme.sh)
-3. Admin username + password for the web panel
-4. DB path (default `/etc/autoscript/db.sqlite`)
+2. Admin username + password for the web panel
+3. Subscription hostname for client links
+4. Telegram bot token / admin chat ID (optional)
+5. A GitHub read token, only if the repository requires authentication
+6. Whether to install a local node on the same VPS
 
 The same TLS cert is symlinked into xray so VMess/VLESS/Trojan and the panel
 all share one fullchain. Cloudflare WARP / Zero Trust are **not** installed
@@ -33,11 +39,13 @@ and are actively purged if found from an older install.
 
 ## Self-update
 
-The web UI has an **Update** page. It calls `POST /api/system/update`, which
-runs `git fetch && git reset --hard origin/main` inside `/opt/autoscript`,
-rebuilds the web panel with Node 22, executes `backend/scripts/migrate.sh` if
-present, then restarts `autoscript-agent`, `autoscript-web`, `autoscript-bot`,
-`autoscript-ssh-ws` and `nginx`.
+Updates are CLI-only (`reignovax update`); the web UI cannot trigger them.
+The CLI fetches the stable release tag (`--dev` for the `dev` branch), records
+saved local source changes, checks out the build, rebuilds the web panel with
+Node 22, executes migrations, then restarts `autoscript-agent`,
+`autoscript-web`, `autoscript-bot`, `autoscript-ssh-ws` and `nginx`. A panel
+installed from a local checkout reports the `local` channel and is not moved
+until an explicit `reignovax update --stable` or `--dev`.
 
 ## Ops: fail2ban / public /sub/ hardening
 

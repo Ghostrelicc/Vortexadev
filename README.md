@@ -132,7 +132,7 @@ Allow SSH on your management port and TCP ports 80 and 443 through your VPS prov
 
 Port 80 is used by the default certificate challenge.
 
-No GitHub personal access token is required to download the installer from the public repository.
+The installer and `reignovax update` try GitHub without a token. They ask for a read token if GitHub requires authentication for the repository.
 
 ## Supported Operating Systems
 
@@ -298,7 +298,22 @@ Run the following command as root:
 curl -fsSL https://raw.githubusercontent.com/Ghostrelicc/Vortexadev/main/backend/install.sh -o reignovax-install.sh && bash ./reignovax-install.sh
 ```
 
-The installer is downloaded directly from the public GitHub repository.
+The installer is downloaded directly from the public GitHub repository and installs the latest **stable release** by default:
+
+| Install from | Command |
+| --- | --- |
+| Latest stable release (default) | `bash ./reignovax-install.sh` |
+| Latest `dev` branch code | `bash ./reignovax-install.sh --dev` |
+
+To install a local checkout — including uncommitted edits — clone the repository and run the backend installer as root. It installs that working tree:
+
+```bash
+git clone https://github.com/Ghostrelicc/Vortexadev.git
+cd Vortexadev
+sudo bash backend/install.sh
+```
+
+Pass `--stable` or `--dev` in a checkout to fetch from GitHub instead of installing the local files.
 
 For installations where you prefer to review the script before running it:
 
@@ -314,9 +329,9 @@ Follow the interactive installation prompts:
 
 1. Enter your panel domain.
 2. Configure your administrator credentials.
-3. Choose your subscription domain.
-4. Select whether to install a local VPN node.
-5. Configure the node RPC and VPN domains if applicable.
+3. Choose the subscription hostname for client links.
+4. Provide a GitHub read token only if the repository requires authentication.
+5. Optionally install a local VPN node on the same VPS.
 6. Complete the installation.
 
 The optional local node allows you to host the panel and VPN services on the same VPS.
@@ -439,7 +454,9 @@ ReignovaX includes command-line utilities for maintaining your VPN infrastructur
 | `reignovax doctor --check` | Check panel health |
 | `reignovax logs` | View service logs |
 | `reignovax backup` | Create a backup |
-| `reignovax update` | Update the management panel |
+| `reignovax update` | Update the management panel to the latest stable release |
+| `reignovax update --dev` | Switch the panel to the latest `dev` build |
+| `reignovax update --stable` | Return the panel to the stable release channel |
 | `reignovax node status` | Check managed node status |
 | `reignovax update-nodes` | Update managed VPN nodes |
 
@@ -448,8 +465,14 @@ ReignovaX includes command-line utilities for maintaining your VPN infrastructur
 ### Update the Panel
 
 ```bash
-reignovax update
+reignovax update            # latest stable release (default)
+reignovax update --dev      # latest dev branch build (test VPS)
+reignovax update --stable   # switch back to the stable release channel
 ```
+
+Public installations start on the stable channel. `dev` is for test VPSes. A
+panel installed from a local checkout reports the `local` channel and is not
+moved by GitHub updates until you switch channels explicitly.
 
 ### Update VPN Nodes
 

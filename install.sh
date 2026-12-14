@@ -29,6 +29,8 @@ Flags:
   --keep-data      previous installation found: rebuild services but keep all
                    panel data (accounts, nodes, settings) and its install UUID
   --keep-acme      keep already-issued TLS certificates when purging
+  --stable         install the latest stable GitHub Release (default)
+  --dev            install the latest commit on the dev branch
   --profile scale  install the horizontally-scalable stack: Postgres + Redis +
                    background queue worker + multi-core web. Omit for the
                    default single-VPS install (one process, sqlite, inline).
@@ -65,7 +67,7 @@ while [[ $# -gt 0 ]]; do
     # Clean-slate flags are backend-only: they drive backend/scripts/purge.sh
     # so a reinstall on the same server never inherits stale nginx vhosts,
     # certificates or services from the previous one.
-    --fresh|--no-fresh|--keep-data|--keep-acme|--purge-acme) BACKEND_ARGS+=("$1") ;;
+    --fresh|--no-fresh|--keep-data|--keep-acme|--purge-acme|--stable|--dev) BACKEND_ARGS+=("$1") ;;
     # --profile scale / --scale is a backend concern (DB, Redis, worker + web
     # units), so route it to backend only. Consume the value token when the
     # profile is written as two words (`--profile scale`).
@@ -92,11 +94,18 @@ has() { local n="$1" c; for c in "${COMPONENTS[@]}"; do [[ "$c" == "$n" ]] && re
 # otherwise the service starts with no bundle on disk and fails its first
 # start. So: build first, then backend (nginx/TLS/DB/units), then hand the
 # service step back to the frontend installer, which is idempotent.
+#
+# The web service always runs from /opt/autoscript. Only a checkout that IS
+# that directory may pre-build; for a repository clone the backend installs
+# the tree first (copied, or fetched for --stable/--dev) and builds it there.
 if has backend && has frontend; then
-  log "building the panel bundle once, up front ..."
-  bash "$ROOT/frontend/install.sh" --build-only
-  export PANEL_SKIP_FRONTEND_BUILD=1
   FRONTEND_ARGS=(--service-only)
+  export WEB_BUNDLE_ROOT=/opt/autoscript
+  if [[ "$(cd "$ROOT" && pwd -P)" == "/opt/autoscript" ]]; then
+    log "building the panel bundle once, up front ..."
+    bash "$ROOT/frontend/install.sh" --build-only
+    export PANEL_SKIP_FRONTEND_BUILD=1
+  fi
 else
   FRONTEND_ARGS=()
 fi

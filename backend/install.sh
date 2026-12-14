@@ -20,17 +20,27 @@ die()  { printf '%s\n' "${RED}[err]${RST} $*" >&2; exit 1; }
 #                  panel data (accounts, nodes, settings, usage) and its UUID
 # PANEL_FRESH=1 / PANEL_FRESH=0 / PANEL_FRESH=keep do the same from the environment.
 PANEL_FRESH="${PANEL_FRESH:-auto}"
+_channel_env_explicit=0
+if [[ -n "${REIGNOVAX_CHANNEL:-}" ]]; then _channel_env_explicit=1; fi
+REIGNOVAX_CHANNEL="${REIGNOVAX_CHANNEL:-stable}"
 FRESH_KEEP_ACME="${KEEP_ACME:-1}"
-# --profile scale (or PANEL_PROFILE=scale in the environment) turns on the full
+#   --stable       install the latest stable GitHub Release (default)
+#   --dev          install the latest commit on the dev branch
+#                  (running this script from a checkout installs that working
+#                  tree instead; see REIGNOVAX_FORCE_REMOTE below)
+#   --profile scale (or PANEL_PROFILE=scale in the environment) turns on the full
 # horizontally-scalable stack in one run. Unset = today's single-VPS install,
 # completely untouched.
 PANEL_PROFILE="${PANEL_PROFILE:-}"
 INSTALLER_ARGS=("$@")
 _want_profile=0
+_channel_explicit=0
 for _arg in "${INSTALLER_ARGS[@]:-}"; do
   if [ "$_want_profile" = "1" ]; then PANEL_PROFILE="$_arg"; _want_profile=0; continue; fi
   case "$_arg" in
     --fresh)      PANEL_FRESH=1 ;;
+    --stable)     REIGNOVAX_CHANNEL=stable; _channel_explicit=1 ;;
+    --dev)        REIGNOVAX_CHANNEL=dev; _channel_explicit=1 ;;
     --no-fresh)   PANEL_FRESH=0 ;;
     --keep-data)  PANEL_FRESH=keep ;;
     --keep-acme)  FRESH_KEEP_ACME=1 ;;
@@ -110,114 +120,6 @@ new_install_id() {
 PREV_INSTALL_ID="$(read_prev_install_id)"
 # fresh = mint a new UUID | keep = reuse PREV_INSTALL_ID
 INSTALL_ID_MODE="fresh"
-
-if [[ "$PANEL_FRESH" != "0" ]] && previous_install_present; then
-  # Offer the newest backup during an ordinary fresh install too. The archive
-  # lives under /root and survives purge.sh; callers can override it explicitly.
-  if [[ -z "${RESTORE_ARCHIVE:-}" ]]; then
-    RESTORE_ARCHIVE="$(ls -1t /root/autoscript-backup-*.tar.gz 2>/dev/null | head -n1 || true)"
-  fi
-  if [[ "$PANEL_FRESH" != "1" && "$PANEL_FRESH" != "keep" ]]; then
-    echo
-    warn "An old installation was detected on this server."
-    echo
-    echo "  ${BLD}1)${RST} Remove old installation"
-    echo "     Deletes ${RED}ALL${RST} panel data: accounts, nodes, settings, usage, logs."
-    echo "     A new install UUID is created, so every browser that opened the"
-    echo "     old panel automatically clears its saved panel data."
-    echo
-    echo "  ${BLD}2)${RST} Keep old data"
-    echo "     Rebuilds services, nginx and certificates, but keeps accounts,"
-    echo "     nodes, settings, usage and secrets. The install UUID stays the"
-    echo "     same, so browsers keep their saved data."
-    echo
-    _choice=""
-    if [[ -r /dev/tty ]]; then
-      while :; do
-        IFS= read -r -p "  Choose 1 or 2 [2]: " _choice </dev/tty || _choice=""
-        _choice="${_choice:-2}"
-        case "$_choice" in
-          1)
-            IFS= read -r -p "  This permanently deletes all panel data. Type DELETE to confirm: " _confirm </dev/tty || _confirm=""
-            if [[ "$_confirm" == "DELETE" ]]; then break; fi
-            warn "Not confirmed — choose again."
-            ;;
-          2) break ;;
-          *) warn "Please type 1 or 2." ;;
-        esac
-      done
-    else
-      # Non-interactive: never delete data unless explicitly asked (--fresh).
-      _choice="2"
-      say "No terminal: keeping old data (pass --fresh to remove it)."
-    fi
-    [[ "$_choice" == "1" ]] && PANEL_FRESH=1 || PANEL_FRESH=keep
-  fi
-  if [[ "$PANEL_FRESH" == "keep" ]]; then
-    INSTALL_ID_MODE="keep"
-    # The panel database and the agent.env secrets stay: remote nodes are paired
-    # with NODE_SHARED_SECRET, so rotating it would cut them off.
-    KEEP_SECRETS=1
-    if [[ -f "$PURGE_SCRIPT" ]]; then
-      say "Rebuilding services and keeping old data"
-      KEEP_ACME="$FRESH_KEEP_ACME" KEEP_DB=1 KEEP_ENV=1 bash "$PURGE_SCRIPT" || warn "cleanup reported errors — continuing"
-      ok "Old services removed; panel data, secrets and install UUID kept."
-    else
-      warn "purge.sh not found — installing on top of the existing data"
-    fi
-  elif [[ "$PANEL_FRESH" == "1" ]]; then
-    INSTALL_ID_MODE="fresh"
-    if [[ -f "$PURGE_SCRIPT" ]]; then
-      say "Removing the previous installation (fresh install)"
-      KEEP_ACME="$FRESH_KEEP_ACME" KEEP_DB=0 bash "$PURGE_SCRIPT" || warn "purge reported errors — continuing"
-      ok "Old installation removed."
-    else
-      warn "purge.sh not found — continuing without a clean slate"
-    fi
-    # A reinstall is destructive by design, but an operator may explicitly
-    # bring back a backup made by `reignovax backup`. Restore only the panel data
-    # paths; services/configuration are always generated fresh below.
-    if [[ -n "${RESTORE_ARCHIVE:-}" && -f "${RESTORE_ARCHIVE}" ]]; then
-      echo
-      warn "Restore requested: ${RESTORE_ARCHIVE}"
-      echo "  This restores previous accounts, settings and usage data into this fresh install."
-      if [[ -r /dev/tty ]]; then
-        IFS= read -r -p "  Restore existing account/data? [Y/N]: " _restore </dev/tty || _restore="n"
-      else
-        _restore="${RESTORE_EXISTING_DATA:-n}"
-      fi
-      if [[ "${_restore:-n}" =~ ^[Yy] ]]; then
-        tar -xzf "$RESTORE_ARCHIVE" -C / --warning=no-unknown-keyword 2>/dev/null || \
-          warn "Backup extraction reported an error; continuing with the recoverable data."
-        # The restored database contains a fleet paired with the secrets from
-        # the restored agent.env. Rotating NODE_SHARED_SECRET here makes every
-        # remote node fail its next heartbeat and leaves account pushes waiting
-        # forever, even though the local panel still works. Preserve all restored
-        # secrets for this run; ports and generated service files are rebuilt
-        # normally below.
-        KEEP_SECRETS=1
-        ok "Previous account/data restored. Services and routing will be rebuilt fresh."
-      else
-        say "Starting with a completely fresh account/data setup."
-      fi
-    fi
-  fi
-elif [[ "$PANEL_FRESH" == "0" ]] && previous_install_present; then
-  # --no-fresh: installing on top without touching data — keep the same UUID.
-  INSTALL_ID_MODE="keep"
-fi
-
-if [[ "$INSTALL_ID_MODE" == "keep" ]]; then
-  # Keep the old UUID. An older install that never had one leaves this empty:
-  # the panel then keeps using the id already stored in its database, so
-  # browsers are not wiped either.
-  PANEL_INSTALL_ID="$PREV_INSTALL_ID"
-  if [[ -n "$PANEL_INSTALL_ID" ]]; then ok "Keeping install UUID ${PANEL_INSTALL_ID}"; fi
-else
-  PANEL_INSTALL_ID="$(new_install_id | tr -d '[:space:]')"
-  ok "New install UUID ${PANEL_INSTALL_ID}"
-fi
-
 
 # ─── Cross-platform OS + virtualization support layer ───────────────────────
 # Supported distributions: Ubuntu, Debian, Linux Mint, Pop!_OS, Kali, Raspbian,
@@ -446,15 +348,42 @@ fw_detect
 REPO_DEFAULT="https://github.com/Ghostrelicc/Vortexadev.git"
 # owner/repo — used for GitHub API lookups.
 REPO_SLUG="Ghostrelicc/Vortexadev"
-# The repository is PRIVATE: cloning and every later "reignovax update" needs a
-# GitHub personal access token with read access to it. It is asked for during
-# install and stored in the agent env (root-only) so updates keep working.
-REPO_BRANCH="${REPO_BRANCH:-main}"
 BRAND_NAME_DEFAULT="ReignovaX VPN"
 BRAND_SLUG_DEFAULT="reignovax"
 INSTALL_ROOT="/opt/autoscript"
 CONF_DIR="/etc/autoscript"
 DB_DEFAULT="${CONF_DIR}/db.sqlite"
+
+# ─── install source ─────────────────────────────────────────────────────────
+# Running this script from a repository checkout installs THAT working tree,
+# including uncommitted edits, so a contributor can try changes before they are
+# merged or released. An explicit --stable/--dev (or an explicit
+# REIGNOVAX_CHANNEL=stable/dev, or REIGNOVAX_FORCE_REMOTE=1) fetches from GitHub
+# instead. The installed /opt/autoscript copy never counts as a checkout, so
+# `reignovax reinstall` keeps using the network.
+INSTALL_SOURCE=remote
+LOCAL_SOURCE_ROOT=""
+if [[ "$_channel_explicit" == "0" && -z "${REIGNOVAX_FORCE_REMOTE:-}" ]] &&
+   { [[ "$_channel_env_explicit" == "0" ]] || [[ "$REIGNOVAX_CHANNEL" == "local" ]]; }; then
+  _src_root="$(cd "$SELF_DIR/.." 2>/dev/null && pwd || true)"
+  if [[ -n "$_src_root" && "$_src_root" != "$INSTALL_ROOT" &&
+        -f "$_src_root/backend/install.sh" && -f "$_src_root/package.json" &&
+        -d "$_src_root/.git" ]]; then
+    INSTALL_SOURCE=local
+    LOCAL_SOURCE_ROOT="$_src_root"
+    REIGNOVAX_CHANNEL=local
+  fi
+fi
+case "$REIGNOVAX_CHANNEL" in
+  stable) REPO_BRANCH=main ;;
+  dev)    REPO_BRANCH=dev ;;
+  local)
+    [[ -n "$LOCAL_SOURCE_ROOT" ]] ||
+      die "No repository checkout found for a local install. Pass --stable or --dev to install from GitHub."
+    REPO_BRANCH="$(git -C "$LOCAL_SOURCE_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo local)"
+    ;;
+  *) die "Unknown install channel. Use --stable or --dev." ;;
+esac
 
 # Cloudflare-supported ports (used by Nginx for the VPN protocols only).
 TLS_PORTS_DEFAULT="443,2053,2083,2087,2096,8443"
@@ -768,24 +697,26 @@ ask "Telegram bot token (optional, Enter to skip): " BOT_TOKEN
 ask "Telegram admin chat ID (optional, Enter to skip): " BOT_ADMIN_CHAT
 
 # --------------------------------------------------------------------------
-echo
-say "Private repository access — ${REPO_SLUG}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
-if [[ -z "$GITHUB_TOKEN" ]]; then
-  IFS= read -rs -u 3 -p "GitHub personal access token (read access to ${REPO_SLUG}): " GITHUB_TOKEN || GITHUB_TOKEN=""
-  printf '\n'
-fi
-[[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] || die "Enter a valid GitHub read token."
 export -n GITHUB_TOKEN
-
 DB_PATH="$DB_DEFAULT"
 REPO="$REPO_DEFAULT"
+repo_token=""
 official_git() {
-  local auth
-  auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
-  REIGNOVAX_GIT_AUTH="Authorization: Basic $auth" GIT_TERMINAL_PROMPT=0 \
-    git -c credential.helper= -c http.followRedirects=false \
-    --config-env="http.$REPO.extraHeader=REIGNOVAX_GIT_AUTH" "$@"
+  local token="$1" auth
+  shift
+  local -a config=(-c credential.helper= -c http.followRedirects=false -c http.extraHeader=)
+  if [[ -n "$token" ]]; then
+    auth=$(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')
+    config+=(--config-env="http.$REPO.extraHeader=REIGNOVAX_GIT_AUTH")
+  fi
+  REIGNOVAX_GIT_AUTH="Authorization: Basic ${auth:-}" GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false LC_ALL=C \
+    git "${config[@]}" "$@"
+}
+
+github_auth_required() {
+  [[ "$1" == *"could not read Username"* || "$1" == *"Authentication failed"* ||
+     "$1" == *"Repository not found"* || "$1" =~ returned[[:space:]]error:[[:space:]](401|404) ]]
 }
 
 # Auto-picked, not asked
@@ -793,11 +724,187 @@ PANEL_PORT=$(pick_port)
 PANEL_PATH=${PANEL_PATH:-dash}
 
 # --------------------------------------------------------------------------
-say "Verifying access to ${REPO_SLUG} (${REPO_BRANCH})"
-command -v git >/dev/null 2>&1 || pkg_install git ca-certificates
-official_git ls-remote --exit-code "$REPO" "refs/heads/$REPO_BRANCH" >/dev/null 2>&1 \
-  || die "Could not read ${REPO_SLUG} (${REPO_BRANCH}). Check the token, branch, and GitHub connectivity."
-ok "Token accepted — installing the latest commit on ${BLD}${REPO_BRANCH}${RST}"
+REIGNOVAX_RELEASE_TAG=""
+source_name="local checkout"
+source_ref=""
+target_ref=""
+if [[ "$INSTALL_SOURCE" == "local" ]]; then
+  command -v git >/dev/null 2>&1 || pkg_install git ca-certificates
+  say "Using the local checkout at ${LOCAL_SOURCE_ROOT} (${REPO_BRANCH})"
+  _local_dirty=""
+  if [[ -n "$(git -C "$LOCAL_SOURCE_ROOT" status --porcelain --untracked-files=normal 2>/dev/null)" ]]; then
+    _local_dirty="-dirty"
+  fi
+  if [[ -z "$_local_dirty" ]]; then
+    _local_tag="$(git -C "$LOCAL_SOURCE_ROOT" describe --tags --exact-match HEAD 2>/dev/null || true)"
+    [[ "$_local_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && REIGNOVAX_RELEASE_TAG="$_local_tag"
+  fi
+  ok "Local source ready — ${REPO_BRANCH}${_local_dirty}"
+else
+  say "Verifying access to ${REPO_SLUG} (${REPO_BRANCH})"
+  command -v git >/dev/null 2>&1 || pkg_install git ca-certificates
+  if ! repo_error=$(official_git "" ls-remote --exit-code "$REPO" "refs/heads/$REPO_BRANCH" 2>&1); then
+    if ! github_auth_required "$repo_error"; then
+      printf '%s\n' "$repo_error" >&2
+      die "Could not read ${REPO_SLUG} (${REPO_BRANCH}). Check the branch and GitHub connectivity."
+    fi
+    if [[ -z "$GITHUB_TOKEN" ]]; then
+      IFS= read -rs -u 3 -p "GitHub personal access token (read access to ${REPO_SLUG}): " GITHUB_TOKEN || GITHUB_TOKEN=""
+      printf '\n'
+    fi
+    [[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] || die "Enter a valid GitHub read token."
+    repo_token="$GITHUB_TOKEN"
+    official_git "$repo_token" ls-remote --exit-code "$REPO" "refs/heads/$REPO_BRANCH" ||
+      die "Could not read ${REPO_SLUG} (${REPO_BRANCH}). Check the token and branch."
+  fi
+  github_request() {
+    local token="$1"
+    if [[ -n "$token" ]]; then printf 'Authorization: Bearer %s\n' "$token"; fi |
+      curl -fsS --max-time 12 --header @- -H 'Accept: application/vnd.github+json' \
+        "https://api.github.com/repos/$REPO_SLUG$2"
+  }
+
+  stable_release_tag() {
+    github_request "$1" /releases/latest | python3 -c '
+import json, re, sys
+try:
+    release = json.load(sys.stdin)
+    tag = release.get("tag_name", "")
+    if not release.get("draft") and not release.get("prerelease") and re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        print(tag)
+    else:
+        sys.exit(1)
+except (ValueError, TypeError, AttributeError):
+    sys.exit(1)
+'
+  }
+
+  source_name=dev
+  source_ref=refs/heads/dev
+  target_ref=refs/remotes/origin/dev
+  if [[ "$REIGNOVAX_CHANNEL" == stable ]]; then
+    command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 ||
+      pkg_install curl python3 ca-certificates
+    if ! REIGNOVAX_RELEASE_TAG=$(stable_release_tag "$repo_token" 2>/dev/null) &&
+       { [[ -z "$GITHUB_TOKEN" ]] || ! REIGNOVAX_RELEASE_TAG=$(stable_release_tag "$GITHUB_TOKEN" 2>/dev/null); }; then
+      die "No accessible stable GitHub Release. Publish a vX.Y.Z release from main first, or use --dev on a test VPS."
+    fi
+    source_name="$REIGNOVAX_RELEASE_TAG"
+    source_ref="refs/tags/$REIGNOVAX_RELEASE_TAG"
+    target_ref=refs/reignovax/stable
+    official_git "$repo_token" ls-remote --exit-code "$REPO" "$source_ref" >/dev/null ||
+      die "The official release tag $REIGNOVAX_RELEASE_TAG is unavailable."
+  fi
+  ok "Repository accessible — selected $source_name"
+fi
+
+if [[ "$PANEL_FRESH" != "0" ]] && previous_install_present; then
+  # Offer the newest backup during an ordinary fresh install too. The archive
+  # lives under /root and survives purge.sh; callers can override it explicitly.
+  if [[ -z "${RESTORE_ARCHIVE:-}" ]]; then
+    RESTORE_ARCHIVE="$(ls -1t /root/autoscript-backup-*.tar.gz 2>/dev/null | head -n1 || true)"
+  fi
+  if [[ "$PANEL_FRESH" != "1" && "$PANEL_FRESH" != "keep" ]]; then
+    echo
+    warn "An old installation was detected on this server."
+    echo
+    echo "  ${BLD}1)${RST} Remove old installation"
+    echo "     Deletes ${RED}ALL${RST} panel data: accounts, nodes, settings, usage, logs."
+    echo "     A new install UUID is created, so every browser that opened the"
+    echo "     old panel automatically clears its saved panel data."
+    echo
+    echo "  ${BLD}2)${RST} Keep old data"
+    echo "     Rebuilds services, nginx and certificates, but keeps accounts,"
+    echo "     nodes, settings, usage and secrets. The install UUID stays the"
+    echo "     same, so browsers keep their saved data."
+    echo
+    _choice=""
+    if [[ -r /dev/tty ]]; then
+      while :; do
+        IFS= read -r -p "  Choose 1 or 2 [2]: " _choice </dev/tty || _choice=""
+        _choice="${_choice:-2}"
+        case "$_choice" in
+          1)
+            IFS= read -r -p "  This permanently deletes all panel data. Type DELETE to confirm: " _confirm </dev/tty || _confirm=""
+            if [[ "$_confirm" == "DELETE" ]]; then break; fi
+            warn "Not confirmed — choose again."
+            ;;
+          2) break ;;
+          *) warn "Please type 1 or 2." ;;
+        esac
+      done
+    else
+      # Non-interactive: never delete data unless explicitly asked (--fresh).
+      _choice="2"
+      say "No terminal: keeping old data (pass --fresh to remove it)."
+    fi
+    [[ "$_choice" == "1" ]] && PANEL_FRESH=1 || PANEL_FRESH=keep
+  fi
+  if [[ "$PANEL_FRESH" == "keep" ]]; then
+    INSTALL_ID_MODE="keep"
+    # The panel database and the agent.env secrets stay: remote nodes are paired
+    # with NODE_SHARED_SECRET, so rotating it would cut them off.
+    KEEP_SECRETS=1
+    if [[ -f "$PURGE_SCRIPT" ]]; then
+      say "Rebuilding services and keeping old data"
+      KEEP_ACME="$FRESH_KEEP_ACME" KEEP_DB=1 KEEP_ENV=1 bash "$PURGE_SCRIPT" || warn "cleanup reported errors — continuing"
+      ok "Old services removed; panel data, secrets and install UUID kept."
+    else
+      warn "purge.sh not found — installing on top of the existing data"
+    fi
+  elif [[ "$PANEL_FRESH" == "1" ]]; then
+    INSTALL_ID_MODE="fresh"
+    if [[ -f "$PURGE_SCRIPT" ]]; then
+      say "Removing the previous installation (fresh install)"
+      KEEP_ACME="$FRESH_KEEP_ACME" KEEP_DB=0 bash "$PURGE_SCRIPT" || warn "purge reported errors — continuing"
+      ok "Old installation removed."
+    else
+      warn "purge.sh not found — continuing without a clean slate"
+    fi
+    # A reinstall is destructive by design, but an operator may explicitly
+    # bring back a backup made by `reignovax backup`. Restore only the panel data
+    # paths; services/configuration are always generated fresh below.
+    if [[ -n "${RESTORE_ARCHIVE:-}" && -f "${RESTORE_ARCHIVE}" ]]; then
+      echo
+      warn "Restore requested: ${RESTORE_ARCHIVE}"
+      echo "  This restores previous accounts, settings and usage data into this fresh install."
+      if [[ -r /dev/tty ]]; then
+        IFS= read -r -p "  Restore existing account/data? [Y/N]: " _restore </dev/tty || _restore="n"
+      else
+        _restore="${RESTORE_EXISTING_DATA:-n}"
+      fi
+      if [[ "${_restore:-n}" =~ ^[Yy] ]]; then
+        tar -xzf "$RESTORE_ARCHIVE" -C / --warning=no-unknown-keyword 2>/dev/null || \
+          warn "Backup extraction reported an error; continuing with the recoverable data."
+        # The restored database contains a fleet paired with the secrets from
+        # the restored agent.env. Rotating NODE_SHARED_SECRET here makes every
+        # remote node fail its next heartbeat and leaves account pushes waiting
+        # forever, even though the local panel still works. Preserve all restored
+        # secrets for this run; ports and generated service files are rebuilt
+        # normally below.
+        KEEP_SECRETS=1
+        ok "Previous account/data restored. Services and routing will be rebuilt fresh."
+      else
+        say "Starting with a completely fresh account/data setup."
+      fi
+    fi
+  fi
+elif [[ "$PANEL_FRESH" == "0" ]] && previous_install_present; then
+  # --no-fresh: installing on top without touching data — keep the same UUID.
+  INSTALL_ID_MODE="keep"
+fi
+
+if [[ "$INSTALL_ID_MODE" == "keep" ]]; then
+  # Keep the old UUID. An older install that never had one leaves this empty:
+  # the panel then keeps using the id already stored in its database, so
+  # browsers are not wiped either.
+  PANEL_INSTALL_ID="$PREV_INSTALL_ID"
+  if [[ -n "$PANEL_INSTALL_ID" ]]; then ok "Keeping install UUID ${PANEL_INSTALL_ID}"; fi
+else
+  PANEL_INSTALL_ID="$(new_install_id | tr -d '[:space:]')"
+  ok "New install UUID ${PANEL_INSTALL_ID}"
+fi
+
 
 # --------------------------------------------------------------------------
 say "Installing system packages"
@@ -921,23 +1028,43 @@ ok "Cloudflare components removed."
 systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd 2>/dev/null || true
 
 # --------------------------------------------------------------------------
-say "Fetching the private ${BRAND_NAME_DEFAULT} repository"
-if [[ -d "$INSTALL_ROOT/.git" ]]; then
-  git -C "$INSTALL_ROOT" remote set-url origin "$REPO"
-  official_git -C "$INSTALL_ROOT" fetch --prune --force "$REPO" "+refs/heads/$REPO_BRANCH:refs/remotes/origin/$REPO_BRANCH" \
-    || die "Fetch of ${REPO_SLUG} failed — check the token and try again."
+if [[ "$INSTALL_SOURCE" == "local" ]]; then
+  say "Installing the local checkout from ${LOCAL_SOURCE_ROOT}"
+  command -v git >/dev/null 2>&1 || pkg_install git ca-certificates
+  rm -rf "$INSTALL_ROOT"
+  install -d -m 0700 "$INSTALL_ROOT"
+  ( cd "$LOCAL_SOURCE_ROOT" && tar -cf - \
+      --exclude=./.git --exclude=./node_modules --exclude=./.output --exclude=./dist \
+      --exclude=./backend/.venv --exclude=./.venv --exclude=./.cache \
+      --exclude=.git --exclude=node_modules --exclude=.output --exclude=dist \
+      --exclude=.venv --exclude=.cache . ) |
+    tar -xf - -C "$INSTALL_ROOT" ||
+    die "Could not copy the local checkout to ${INSTALL_ROOT}."
+  cp -a "$LOCAL_SOURCE_ROOT/.git" "$INSTALL_ROOT/.git"
+  chmod 700 "$INSTALL_ROOT" "$INSTALL_ROOT/.git"
+  INSTALLED_COMMIT=$(git -C "$INSTALL_ROOT" rev-parse --short HEAD)
+  if [[ -n "$(git -C "$LOCAL_SOURCE_ROOT" status --porcelain --untracked-files=normal 2>/dev/null)" ]]; then
+    INSTALLED_COMMIT="${INSTALLED_COMMIT}-dirty"
+  fi
+  ok "Installed $source_name @ $INSTALLED_COMMIT"
 else
-  (umask 077; official_git clone --branch "$REPO_BRANCH" "$REPO" "$INSTALL_ROOT") \
-    || die "Clone of ${REPO_SLUG} failed — check the token and try again."
+  say "Fetching $source_name from the official ${BRAND_NAME_DEFAULT} repository"
+  if [[ ! -d "$INSTALL_ROOT/.git" ]]; then
+    install -d -m 0700 "$INSTALL_ROOT"
+    git -C "$INSTALL_ROOT" init --quiet
+  fi
+  if git -C "$INSTALL_ROOT" config --local --get remote.origin.url >/dev/null 2>&1; then
+    git -C "$INSTALL_ROOT" remote set-url origin "$REPO"
+  else
+    git -C "$INSTALL_ROOT" remote add origin "$REPO"
+  fi
+  official_git "$repo_token" -C "$INSTALL_ROOT" fetch --no-tags --force "$REPO" "+$source_ref:$target_ref" ||
+    die "Fetch of ${REPO_SLUG} failed — check repository access and try again."
+  chmod 700 "$INSTALL_ROOT" "$INSTALL_ROOT/.git"
+  git -C "$INSTALL_ROOT" checkout -f -B "$REPO_BRANCH" "$target_ref"
+  INSTALLED_COMMIT=$(git -C "$INSTALL_ROOT" rev-parse --short HEAD)
+  ok "Checked out $source_name @ $INSTALLED_COMMIT"
 fi
-chmod 700 "$INSTALL_ROOT" "$INSTALL_ROOT/.git"
-# Discard any local edits (e.g. leftover from a previous interrupted install)
-# so the branch switch cannot abort with "local changes would be overwritten".
-git -C "$INSTALL_ROOT" reset --hard HEAD 2>/dev/null || true
-git -C "$INSTALL_ROOT" checkout -f -B "$REPO_BRANCH" "origin/${REPO_BRANCH}"
-git -C "$INSTALL_ROOT" reset --hard "origin/${REPO_BRANCH}"
-INSTALLED_COMMIT=$( git -C "$INSTALL_ROOT" rev-parse --short HEAD 2>/dev/null || echo "unknown" )
-ok "Checked out ${REPO_BRANCH} @ ${INSTALLED_COMMIT}"
 
 # --------------------------------------------------------------------------
 say "Building the web UI (Node server bundle)"
@@ -1178,6 +1305,8 @@ env_put ADMIN_HASH           "${ADMIN_HASH}"
 env_put REPO_URL             "${REPO}"
 env_put GITHUB_TOKEN         "${GITHUB_TOKEN}"
 env_put REPO_BRANCH          "${REPO_BRANCH}"
+env_put REIGNOVAX_CHANNEL    "$REIGNOVAX_CHANNEL"
+env_put REIGNOVAX_RELEASE_TAG "$REIGNOVAX_RELEASE_TAG"
 env_put INSTALL_ROOT         "${INSTALL_ROOT}"
 env_put UPLOAD_DIR           "${CONF_DIR}/uploads"
 env_put AGENT_URL            "http://127.0.0.1:${PANEL_PORT}"
@@ -1435,7 +1564,7 @@ ${BRAND_NAME_DEFAULT} Panel credentials (keep this file secret)
 URL       : ${PANEL_URL}
 Username  : ${ADMIN_USER}
 Password  : ${ADMIN_PASS}
-Commit    : ${REPO_BRANCH} @ ${INSTALLED_COMMIT:-unknown}
+Build     : $source_name @ ${INSTALLED_COMMIT:-unknown}
 Port      : ${PANEL_PORT}    (change: $CLI_NAME set-port)
 Path slug : ${PANEL_PATH}    (change: $CLI_NAME set-path)
 EOF
@@ -1446,7 +1575,7 @@ echo
 echo "  ${BLD}Panel URL${RST}   : ${PANEL_URL}"
 echo "  ${BLD}Username${RST}    : ${ADMIN_USER}"
 [[ "${AUTO_PASS:-0}" == "1" ]] && echo "  ${BLD}Password${RST}    : ${ADMIN_PASS}   ${YLW}(auto-generated)${RST}"
-echo "  ${BLD}Commit${RST}      : ${REPO_BRANCH} @ ${INSTALLED_COMMIT:-unknown}   (check: $CLI_NAME version · upgrade: $CLI_NAME update)"
+echo "  ${BLD}Build${RST}       : $source_name @ ${INSTALLED_COMMIT:-unknown}   (check: $CLI_NAME version · upgrade: $CLI_NAME update)"
 echo
 echo "  ${BLD}Credentials${RST} : ${CREDS_FILE}   ·   ${BLD}Admin CLI${RST}: $CLI_NAME"
 echo

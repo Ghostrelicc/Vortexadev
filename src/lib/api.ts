@@ -747,10 +747,10 @@ export interface VersionInfo { version: string; channel: string; date: string; c
 export interface BuildInfo { 
   hash: string; date: string; branch: string; buildTime?: string; commit?: string; 
   stars?: number; forks?: number; openIssues?: number; updateAvailable?: boolean; 
+  latestKnown?: boolean;
   latestMessage?: string; latestShort?: string; githubUrl?: string; latest?: string; 
   buildNumber?: number; slug?: string; commitShort?: string; behind?: number;
   version?: string;
-  /** Commit tracking — updates always come from the private repo's branch. */
   commitMessage?: string; latestDate?: string; latestAuthor?: string;
   updateCommand?: string;
   /** Configured Git origin check. */

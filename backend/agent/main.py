@@ -9488,31 +9488,71 @@ def system_admin_notify(inp: AdminNotifyIn, user: str = Depends(require_auth)):
     return {"ok": True, "sent": sent}
 
 def _github_json(path: str, timeout: int = 6):
-    import urllib.request, json as _json
+    import urllib.error
+    import urllib.request
     headers = {"Accept": "application/vnd.github+json", "User-Agent": f"{ADMIN_CLI_NAME}-panel"}
-    if GITHUB_TOKEN:
-        headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
-    req = urllib.request.Request(
-        f"https://api.github.com/repos/{OFFICIAL_REPO_SLUG}{path}", headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return _json.loads(resp.read().decode("utf-8"))
+    url = f"https://api.github.com/repos/{OFFICIAL_REPO_SLUG}{path}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as exc:
+        if not GITHUB_TOKEN or exc.code not in (401, 403, 404, 429):
+            raise
+    headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+        return json.load(resp)
 
 
 def _git_fetch_origin() -> None:
-    if not project_integrity()["official"] or not GITHUB_TOKEN:
+    if not project_integrity()["official"]:
         return
+    channel = _update_channel()
+    if channel == "local":
+        return
+    if channel == "dev":
+        refspec = "+refs/heads/dev:refs/remotes/origin/dev"
+    else:
+        from urllib.error import HTTPError, URLError
+        try:
+            release = _github_json("/releases/latest")
+        except (HTTPError, URLError, TimeoutError):
+            return
+        tag = str(release.get("tag_name") or "")
+        if release.get("draft") or release.get("prerelease") or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+            return
+        refspec = f"+refs/tags/{tag}:refs/reignovax/stable"
     url = f"{OFFICIAL_REPO_URL}.git"
-    auth = base64.b64encode(f"x-access-token:{GITHUB_TOKEN}".encode()).decode("ascii")
-    env = {**os.environ, "REIGNOVAX_GIT_AUTH": f"Authorization: Basic {auth}", "GIT_TERMINAL_PROMPT": "0"}
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/false", "LC_ALL": "C"}
+    git = ["git", "-C", INSTALL_ROOT, "-c", "credential.helper=", "-c", "http.followRedirects=false",
+           "-c", "http.extraHeader="]
+    fetch = ["fetch", "--no-tags", "--quiet", url, refspec]
     try:
-        subprocess.run(
-            ["git", "-C", INSTALL_ROOT, "-c", "credential.helper=", "-c", "http.followRedirects=false",
-             f"--config-env=http.{url}.extraHeader=REIGNOVAX_GIT_AUTH", "fetch", "--prune", "--quiet",
-             url, "+refs/heads/*:refs/remotes/origin/*"],
-            env=env, check=False, timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        attempt = subprocess.run(git + fetch, env=env, check=False, timeout=25,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if attempt.returncode and GITHUB_TOKEN and re.search(
+            r"could not read Username|Authentication failed|Repository not found|returned error: (401|404)",
+            attempt.stderr,
+        ):
+            auth = base64.b64encode(f"x-access-token:{GITHUB_TOKEN}".encode()).decode("ascii")
+            env["REIGNOVAX_GIT_AUTH"] = f"Authorization: Basic {auth}"
+            subprocess.run(git + [f"--config-env=http.{url}.extraHeader=REIGNOVAX_GIT_AUTH"] + fetch,
+                           env=env, check=False, timeout=25, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+def _update_channel() -> str:
+    channel = (os.environ.get("REIGNOVAX_CHANNEL") or "stable").strip().lower()
+    return channel if channel in ("dev", "local") else "stable"
+
+
+def _channel_ref() -> str:
+    channel = _update_channel()
+    if channel == "dev":
+        return "refs/remotes/origin/dev"
+    if channel == "local":
+        return "HEAD"
+    return "refs/reignovax/stable^{commit}"
 
 
 def _git_local(*args: str, default: str = "") -> str:
@@ -9530,13 +9570,7 @@ def _repo_stats(refresh: bool = False) -> dict[str, int]:
         slug = _github_slug()
         if slug:
             try:
-                import urllib.request, json as _json
-                _h = {"Accept": "application/vnd.github+json", "User-Agent": f"{ADMIN_CLI_NAME}-panel"}
-                if GITHUB_TOKEN:
-                    _h["Authorization"] = f"Bearer {GITHUB_TOKEN}"
-                req = urllib.request.Request(f"https://api.github.com/repos/{slug}", headers=_h)
-                with urllib.request.urlopen(req, timeout=6) as resp:
-                    data = _json.loads(resp.read().decode("utf-8"))
+                data = _github_json("")
                 _REPO_STATS_CACHE.update({
                     "at": time.time(),
                     "stars": int(data.get("stargazers_count") or 0),
@@ -9551,25 +9585,24 @@ def _repo_stats(refresh: bool = False) -> dict[str, int]:
 
 
 def _build_info_compute() -> dict[str, Any]:
-    """Build the snapshot from LOCAL git refs only. `origin/<branch>` is kept
-    current by the background worker's `git fetch`, so update-availability is
-    already known here without touching the network."""
     _git = _git_local
     cur       = _git("rev-parse", "HEAD")
     cur_short = _git("rev-parse", "--short", "HEAD")
     cur_date  = _git("log", "-1", "--format=%cI")
     cur_msg   = _git("log", "-1", "--format=%s")
-    branch    = _git("rev-parse", "--abbrev-ref", "HEAD", default="main")
+    branch    = _update_channel()
+    ref       = _channel_ref()
+    # A checkout install can carry uncommitted edits; say so instead of
+    # presenting the base commit as the exact running build.
+    if branch == "local" and _git("status", "--porcelain", "--untracked-files=normal"):
+        cur_short = f"{cur_short}-dirty" if cur_short else "dirty"
     build_num = _git("rev-list", "--count", "HEAD", default="0")
-    latest        = _git("rev-parse", f"origin/{branch}", default=cur)
-    latest_short  = _git("rev-parse", "--short", f"origin/{branch}", default=cur_short)
-    latest_date   = _git("log", "-1", "--format=%cI", f"origin/{branch}", default=cur_date)
-    latest_msg    = _git("log", "-1", "--format=%s", f"origin/{branch}", default=cur_msg)
-    latest_author = _git("log", "-1", "--format=%an", f"origin/{branch}", default="")
-
-    # Updates are COMMIT based: whatever is on the default branch of the
-    # private repository is the newest build. No releases, no channels.
-    behind = _safe_int(_git("rev-list", "--count", f"HEAD..origin/{branch}", default="0"), 0)
+    latest        = _git("rev-parse", "--verify", ref)
+    latest_short  = _git("rev-parse", "--short", ref)
+    latest_date   = _git("log", "-1", "--format=%cI", ref, default=cur_date)
+    latest_msg    = _git("log", "-1", "--format=%s", ref, default=cur_msg)
+    latest_author = _git("log", "-1", "--format=%an", ref, default="")
+    behind = _safe_int(_git("rev-list", "--count", f"HEAD..{ref}", default="0"), 0)
     update_available = behind > 0 or (bool(latest) and bool(cur) and latest != cur)
     stats = _repo_stats()
 
@@ -9578,7 +9611,7 @@ def _build_info_compute() -> dict[str, Any]:
         "githubUrl": OFFICIAL_REPO_URL,
         "slug": _github_slug(),
         "branch": branch,
-        "version": (cur_short or "dev"),
+        "version": os.environ.get("REIGNOVAX_RELEASE_TAG") or cur_short or branch,
         "buildNumber": int(build_num or 0),
         "buildTime": cur_date,
         "commit": cur,
@@ -9586,6 +9619,7 @@ def _build_info_compute() -> dict[str, Any]:
         "commitMessage": cur_msg,
         "latest": latest,
         "latestShort": latest_short,
+        "latestKnown": bool(latest),
         "latestDate": latest_date,
         "latestMessage": latest_msg,
         "latestAuthor": latest_author,
@@ -9646,25 +9680,22 @@ def _version_watch_loop() -> None:
 
 @app.get("/system/version")
 def system_version(refresh: int = 0, _: str = Depends(require_auth)):
-    """Installed commit vs the newest commit on the private repo's branch.
-
-    Reads local refs only — the background worker keeps `origin/<branch>`
-    fresh, so this never blocks on `git fetch`."""
     if refresh:
         _schedule_version_refresh()
 
     _git = _git_local
-    branch = _git("rev-parse", "--abbrev-ref", "HEAD", default="main")
+    branch = _update_channel()
+    ref    = _channel_ref()
     cur    = _git("rev-parse", "--short", "HEAD")
-    latest = _git("rev-parse", "--short", f"origin/{branch}", default=cur)
-    behind = _safe_int(_git("rev-list", "--count", f"HEAD..origin/{branch}", default="0"), 0)
+    latest = _git("rev-parse", "--short", ref)
+    behind = _safe_int(_git("rev-list", "--count", f"HEAD..{ref}", default="0"), 0)
     return {
         "branch": branch,
         "commit": cur or "unknown",
         "latestCommit": latest or "unknown",
         "commitDate": _git("log", "-1", "--format=%cI"),
-        "latestCommitDate": _git("log", "-1", "--format=%cI", f"origin/{branch}"),
-        "latestMessage": _git("log", "-1", "--format=%s", f"origin/{branch}"),
+        "latestCommitDate": _git("log", "-1", "--format=%cI", ref),
+        "latestMessage": _git("log", "-1", "--format=%s", ref),
         "behind": behind,
         "updateAvailable": behind > 0 or (bool(latest) and bool(cur) and latest != cur),
         "updateCommand": f"{ADMIN_CLI_NAME} update",

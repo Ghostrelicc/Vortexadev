@@ -10,9 +10,9 @@
 
 ## Source access and GitHub credentials
 
-Keep `Ghostrelicc/Vortexadev` private. Use a fine-grained GitHub token scoped to that repository with **Contents: Read-only**. Install and update the panel only on servers you control.
+Use GitHub without credentials when `Ghostrelicc/Vortexadev` is publicly accessible. If the repository requires authentication, use a fine-grained token scoped to it with **Contents: Read-only**.
 
-The installer and updater require Git 2.31 or later. They use the credential for GitHub requests without embedding it in the checkout URL. The token lives in the root-only `/etc/autoscript/agent.env` file. The installed panel checkout is root-only. If you installed an older version that put the token in the Git remote, update first, then revoke the old token in GitHub and configure a new one with `reignovax set-token`.
+Authenticated Git operations require Git 2.31 or later. The token is stored in the root-only `/etc/autoscript/agent.env` file and kept out of the checkout URL. The installed panel checkout is root-only. If an older version put the token in the Git remote, update first and revoke the old token in GitHub. If you still need repository credentials, save a new token with `reignovax set-token`.
 
 A VPS administrator with root access can copy the files installed on that VPS. Keep the panel on infrastructure you control if customers should have dashboard access without repository or server access.
 

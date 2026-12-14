@@ -8,16 +8,20 @@ panel VPS IP. Cloudflare-proxied (orange cloud) is supported — set **SSL/TLS �
 
 ## 2. Run the installer as root
 
-Follow the [ReignovaX VPN install commands](../README.md#install-the-panel) from an interactive root shell. Use a read-only token for the private repository.
+Follow the [ReignovaX VPN install commands](../README.md#install-the-panel) from an interactive root shell.
+
+The installer selects the latest **stable GitHub Release** by default. Add `--dev` to install the latest `dev` branch code instead, or run `sudo bash backend/install.sh` from a repository checkout to install that working tree (uncommitted edits included).
 
 It asks only four things:
 
 | Step | Question |
 |---|---|
-| 1 | GitHub access token for the private repository (skipped if `GITHUB_TOKEN` is set) |
-| 2 | Panel hostname + admin username / password |
-| 3 | Whether this VPS should also serve VPN traffic |
-| 4 | Telegram bot token and admin chat ID (both optional) |
+| 1 | Panel hostname + admin username / password |
+| 2 | Whether this VPS should also serve VPN traffic |
+| 3 | Telegram bot token and admin chat ID (both optional) |
+| 4 | GitHub read token, only when GitHub requires authentication and no token was supplied |
+
+A public repository needs no token at all.
 
 Everything else — port, path, TLS, firewall, secrets — is chosen automatically.
 
@@ -25,7 +29,7 @@ Everything else — port, path, TLS, firewall, secrets — is chosen automatical
 
 - Detects distro, package manager, architecture and hypervisor
 - Installs Nginx, Python + venv, Node.js 22, Xray, stunnel, Fail2ban, acme.sh
-- Checks out the latest **commit on `main`** of the official private repo
+- Installs the selected build: the latest **stable release** (default), the latest `dev` commit, or the local checkout when the script runs from one
 - Builds the web console bundle
 - Issues TLS certificates and writes the nginx vhosts
 - Creates the `autoscript-agent` systemd service (uvicorn on loopback)
@@ -36,16 +40,31 @@ Everything else — port, path, TLS, firewall, secrets — is chosen automatical
 
 ## 4. Updating
 
-There are no releases or channels — the panel always tracks commits on `main`:
+Public panels track the **stable** channel: the latest published `vX.Y.Z` GitHub Release, cut from a tested `main` commit.
 
 ```bash
-reignovax update       # fast-forward to the newest commit on main
-reignovax version      # installed commit vs latest commit
-reignovax set-token    # replace the stored GitHub access token
+reignovax update          # latest stable release (default)
+reignovax update --dev    # latest dev branch build (test VPS)
+reignovax update --stable # switch back to the stable channel
+reignovax version         # channel, installed build vs latest
+reignovax set-token       # replace the saved GitHub token (only if needed)
 ```
 
-If the token is missing or has lost access, the update stops instead of guessing and
-nothing on the server is changed.
+A panel installed from a local checkout stays on the `local` channel: it reports the installed commit and pulls nothing from GitHub until you switch to `--stable` or `--dev`. The updater saves local source changes and checks out the fetched build. If GitHub requires authentication and the saved token has lost access, use `reignovax set-token` and retry the update.
+
+## Release workflow (maintainers)
+
+1. Push changes to the `dev` branch and test a panel installed with `--dev`.
+2. Merge the tested changes into `main` (keep it protected).
+3. Publish a GitHub Release from the tested `main` commit with a `vX.Y.Z` tag.
+
+Public installs and `reignovax update` only accept releases whose tag matches
+`vX.Y.Z` and that are neither drafts nor pre-releases. Until the first release
+exists, install with `--dev`.
+
+Contributors test their own edits by installing from a clone (`sudo bash
+backend/install.sh`). Those panels run the `local` channel and only move to
+GitHub builds with an explicit `reignovax update --dev` or `--stable`.
 
 ## 5. Scaling out (optional)
 
@@ -109,12 +128,19 @@ into the shared feed. Repeat for each new edge node.
 
 ## Versions & updates
 
-ReignovaX updates to the latest commit on the configured branch of the official repository.
+ReignovaX updates through release channels:
+
+| Channel | Source |
+| --- | --- |
+| `stable` | Latest published `vX.Y.Z` GitHub Release, cut from `main` |
+| `dev` | Latest commit on the `dev` branch (test VPSes) |
+| `local` | The checkout the panel was installed from; no upstream |
 
 ```bash
-reignovax version      # compare the installed and latest commits
-reignovax update       # upgrade to the latest commit
-reignovax update-nodes # push the matching update across the fleet
+reignovax version       # channel, installed build vs latest
+reignovax update        # stable release
+reignovax update --dev  # dev branch
+reignovax update-nodes  # push the matching update across the fleet
 ```
 
 Semver: `patch` = fixes, `minor` = new behaviour, `major` = breaking panel↔node

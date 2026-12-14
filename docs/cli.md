@@ -2,9 +2,11 @@
 
 ```bash
 reignovax                 # interactive menu
-reignovax status          # services, release, authenticity
-reignovax version         # installed vs. latest commit
-reignovax update          # update to the latest official commit
+reignovax status          # services, channel, authenticity
+reignovax version         # channel, installed vs. latest build
+reignovax update          # latest stable GitHub Release (default)
+reignovax update --dev    # latest dev branch build (test VPS)
+reignovax update --stable # switch back to the stable channel
 reignovax update-nodes    # push the update to the whole fleet
 reignovax restart         # restart the stack
 reignovax repair          # re-apply services and nginx config
@@ -25,6 +27,10 @@ reignovax uninstall       # remove everything
 ```
 
 The CLI is the only update path — updates cannot be triggered from the web UI.
+
+Public panels follow the `stable` channel: the latest published `vX.Y.Z` GitHub Release. `--dev` tracks the `dev` branch for test VPSes, and `--stable` switches back. A panel installed from a local checkout reports the `local` channel and is only moved by an explicit `--stable`/`--dev` update.
+
+`reignovax update` tries the official GitHub repository without credentials first. If GitHub requires authentication, the CLI uses the saved read token or prompts for one. `reignovax set-token` replaces the saved token.
 
 `reignovax update` saves any local source changes and checks out the fetched commit. It prints the Git references for saved changes and any local commits that diverged from GitHub. To inspect them later, run `git -C /opt/autoscript for-each-ref refs/reignovax/updates`.
 

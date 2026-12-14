@@ -16,11 +16,12 @@ usage() {
     doctor) printf 'Usage: %s doctor [--check|--repair]\n' "$CLI_NAME" ;;
     maintenance) printf 'Usage: %s maintenance [status|on|off]\n' "$CLI_NAME" ;;
     update-nodes) printf 'Usage: %s update-nodes [comma-separated IDs]\n' "$CLI_NAME" ;;
-    menu|status|version|release|reset-user|reset-pass|set-domain|set-port|set-path|set-token|update|restart|repair|repair-services|logs|backup|set-bot|health|uninstall|reinstall)
+    update) printf 'Usage: %s update [--stable|--dev]\n' "$CLI_NAME" ;;
+    menu|status|version|release|reset-user|reset-pass|set-domain|set-port|set-path|set-token|restart|repair|repair-services|logs|backup|set-bot|health|uninstall|reinstall)
       printf 'Usage: %s %s\n' "$CLI_NAME" "$command" ;;
     *) printf '%s\n' "Usage: $CLI_NAME [command]" \
       '  status, version, doctor, health, logs' \
-      '  backup, update, restart, repair, maintenance' \
+      '  backup, update [--stable|--dev], restart, repair, maintenance' \
       '  node, account, update-nodes' \
       '  reset-user, reset-pass, set-domain, set-port, set-path, set-token, set-bot' \
       '  uninstall, reinstall, menu' \
@@ -54,27 +55,53 @@ BRAND_NAME="ReignovaX VPN"
 OFFICIAL_REPO_URL="https://github.com/Ghostrelicc/Vortexadev"
 OFFICIAL_REPO_SLUG="Ghostrelicc/Vortexadev"
 REPO_URL="$OFFICIAL_REPO_URL"
-# The repo is PRIVATE and updates track COMMITS on this branch (no releases).
-# GITHUB_TOKEN comes from agent.env, written by the installer.
-REPO_BRANCH="${REPO_BRANCH:-main}"
+REIGNOVAX_CHANNEL="${REIGNOVAX_CHANNEL:-stable}"
+REPO_BRANCH=main
+if [[ "$REIGNOVAX_CHANNEL" == dev ]]; then REPO_BRANCH=dev; fi
+REIGNOVAX_RELEASE_TAG="${REIGNOVAX_RELEASE_TAG:-}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 export -n GITHUB_TOKEN
 official_git() {
-  local auth
-  auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
-  REIGNOVAX_GIT_AUTH="Authorization: Basic $auth" GIT_TERMINAL_PROMPT=0 \
-    git -c credential.helper= -c http.followRedirects=false \
-    --config-env="http.$OFFICIAL_REPO_URL.git.extraHeader=REIGNOVAX_GIT_AUTH" "$@"
+  local token="$1" auth
+  shift
+  local -a config=(-c credential.helper= -c http.followRedirects=false -c http.extraHeader=)
+  if [[ -n "$token" ]]; then
+    auth=$(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')
+    config+=(--config-env="http.$OFFICIAL_REPO_URL.git.extraHeader=REIGNOVAX_GIT_AUTH")
+  fi
+  REIGNOVAX_GIT_AUTH="Authorization: Basic ${auth:-}" GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false LC_ALL=C \
+    git "${config[@]}" "$@"
 }
-ensure_token() {
-  [[ -n "$GITHUB_TOKEN" ]] && return 0
-  warn "${OFFICIAL_REPO_SLUG} is private and no access token is stored."
-  IFS= read -rs -u 3 -p "GitHub personal access token (read access): " GITHUB_TOKEN || GITHUB_TOKEN=""
-  printf '\n'
-  [[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] || die "Enter a valid GitHub read token."
-  chmod 600 "$ENV_FILE"
-  set_env GITHUB_TOKEN "$GITHUB_TOKEN"
-  ok "Token saved to ${ENV_FILE} (root-only)."
+
+github_auth_required() {
+  [[ "$1" == *"could not read Username"* || "$1" == *"Authentication failed"* ||
+     "$1" == *"Repository not found"* || "$1" =~ returned[[:space:]]error:[[:space:]](401|404) ]]
+}
+
+read_official_git() {
+  local output token="$GITHUB_TOKEN"
+  if output=$(official_git "" "$@" 2>&1); then
+    if [[ -n "$output" ]]; then printf '%s\n' "$output"; fi
+    return 0
+  fi
+  if ! github_auth_required "$output"; then
+    printf '%s\n' "$output" >&2
+    die "Fetch from ${OFFICIAL_REPO_SLUG} failed. Check the branch and GitHub connectivity."
+  fi
+  if [[ -z "$token" ]]; then
+    warn "GitHub requires authentication for ${OFFICIAL_REPO_SLUG}."
+    IFS= read -rs -u 3 -p "GitHub personal access token (read access): " token || token=""
+    printf '\n'
+    [[ "$token" =~ ^[A-Za-z0-9_]+$ ]] || die "Enter a valid GitHub read token."
+  fi
+  official_git "$token" "$@" ||
+    die "Fetch from ${OFFICIAL_REPO_SLUG} failed. Check repository access ($CLI_NAME set-token)."
+  if [[ -z "$GITHUB_TOKEN" ]]; then
+    GITHUB_TOKEN="$token"
+    chmod 600 "$ENV_FILE"
+    set_env GITHUB_TOKEN "$token"
+    ok "Token saved to ${ENV_FILE} (root-only)."
+  fi
 }
 
 VENV_PY="$INSTALL_ROOT/backend/.venv/bin/python"
@@ -121,8 +148,6 @@ EOF
   done
   ok "Protected current SSH operator IP from update-time fail2ban bans"
 }
-# Updates always come from the official private repository, authenticated with
-# the stored access token.
 set_setting() {  # set_setting key value
   "$VENV_PY" - "$DB_PATH" "$1" "$2" <<'PY'
 import sqlite3, sys
@@ -471,7 +496,7 @@ show_status() {
   echo "${BLD}Admin user${RST}  : ${ADMIN_USER}"
   echo "${BLD}DB${RST}          : ${DB_PATH}"
   echo "${BLD}Repo${RST}        : ${OFFICIAL_REPO_URL} (official, locked)"
-  echo "${BLD}Commit${RST}      : $(current_commit)   ·   ${BLD}Branch${RST}: ${REPO_BRANCH}   ·   ${BLD}Latest${RST}: $(latest_commit)"
+  echo "${BLD}Commit${RST}      : $(current_commit)   ·   ${BLD}Channel${RST}: ${REIGNOVAX_CHANNEL}   ·   ${BLD}Latest${RST}: $(latest_build)"
   check_authenticity || true
   echo "${BLD}Install dir${RST} : ${INSTALL_ROOT}"
   echo
@@ -581,27 +606,61 @@ except Exception:
 SQL
 }
 
-# Newest commit on the tracked branch, straight from the GitHub API (private
-# repo, so the token is required).
-latest_commit() {
-  [[ -n "$GITHUB_TOKEN" ]] || { echo "unknown"; return; }
-  printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" |
+github_request() {
+  local token="$1"
+  if [[ -n "$token" ]]; then printf 'Authorization: Bearer %s\n' "$token"; fi |
   curl -fsS --max-time 8 \
     -H "Accept: application/vnd.github+json" \
     -H "User-Agent: $CLI_NAME-panel" \
     --header @- \
-    "https://api.github.com/repos/${OFFICIAL_REPO_SLUG}/commits/${REPO_BRANCH}" 2>/dev/null |
-    python3 -c 'import json,sys
-try: print((json.load(sys.stdin).get("sha") or "unknown")[:7])
-except Exception: print("unknown")' 2>/dev/null || echo "unknown"
+    "https://api.github.com/repos/${OFFICIAL_REPO_SLUG}$2" 2>/dev/null
+}
+
+stable_release_tag() {
+  github_request "$1" /releases/latest | python3 -c '
+import json, re, sys
+try:
+    release = json.load(sys.stdin)
+    tag = release.get("tag_name", "")
+    if not release.get("draft") and not release.get("prerelease") and re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        print(tag)
+    else:
+        sys.exit(1)
+except (ValueError, TypeError, AttributeError):
+    sys.exit(1)
+'
+}
+
+latest_build() {
+  if [[ "$REIGNOVAX_CHANNEL" == local ]]; then
+    current_commit
+    return
+  fi
+  if [[ "$REIGNOVAX_CHANNEL" == stable ]]; then
+    stable_release_tag "" 2>/dev/null ||
+      { [[ -n "$GITHUB_TOKEN" ]] && stable_release_tag "$GITHUB_TOKEN" 2>/dev/null; } ||
+      printf 'unavailable\n'
+    return
+  fi
+  local data
+  if ! data=$(github_request "" /commits/dev); then
+    if [[ -z "$GITHUB_TOKEN" ]] || ! data=$(github_request "$GITHUB_TOKEN" /commits/dev); then
+      echo "unavailable"
+      return
+    fi
+  fi
+  printf '%s' "$data" | python3 -c 'import json,sys
+try: print((json.load(sys.stdin).get("sha") or "unavailable")[:7])
+except Exception: print("unavailable")' 2>/dev/null || echo "unavailable"
 }
 
 show_version() {
   say "$BRAND_NAME"
-  say "Repository   : ${OFFICIAL_REPO_URL} (private)"
-  say "Branch       : ${REPO_BRANCH}"
+  say "Repository   : ${OFFICIAL_REPO_URL}"
+  say "Channel      : ${REIGNOVAX_CHANNEL}"
+  [[ -z "$REIGNOVAX_RELEASE_TAG" ]] || say "Release      : ${REIGNOVAX_RELEASE_TAG}"
   say "Installed    : $(current_commit)"
-  say "Latest commit: $(latest_commit)"
+  say "Latest       : $(latest_build)"
   local msg
   msg=$( cd "$INSTALL_ROOT" 2>/dev/null && git log -1 --format='%s' 2>/dev/null ) || msg=""
   [[ -n "$msg" ]] && say "Message      : ${msg}"
@@ -628,7 +687,7 @@ check_authenticity() {
 }
 
 # update_now — move the install to the latest COMMIT on the tracked branch of
-# the private repository. There are no release tags or channels anymore.
+# the official repository.
 # The panel host's own node (local-01) runs from /opt/autoscript-node, a copy of
 # the node/ tree. Rebuild it from the freshly pulled release on every panel
 # update so it never lags the panel, then show both versions.
@@ -689,15 +748,29 @@ checkout_update() {
 update_now() {
   cd "$INSTALL_ROOT" || die "Install dir missing."
   protect_update_operator_ip
+  if [[ "$REIGNOVAX_CHANNEL" == local ]]; then
+    die "This panel was installed from a local checkout. Run '$CLI_NAME update --stable' or '$CLI_NAME update --dev' to switch to GitHub updates."
+  fi
   check_authenticity || die "Configure the official update source at $OFFICIAL_REPO_URL before updating."
   git remote set-url origin "$OFFICIAL_REPO_URL.git" || die "Could not configure the official update source."
-  ensure_token
-  local cur target
+  local cur target source_name refspec release_tag=""
   cur=$(git rev-parse --verify HEAD) || die "Could not resolve the installed commit."
-  say "Branch: ${REPO_BRANCH}  ·  installed: ${cur:0:7}"
-  official_git fetch --prune --force "$OFFICIAL_REPO_URL.git" "+refs/heads/$REPO_BRANCH:refs/remotes/origin/$REPO_BRANCH" \
-    || die "Fetch from ${OFFICIAL_REPO_SLUG} failed — check the access token ($CLI_NAME set-token)."
-  target=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || die "Could not resolve the fetched commit for ${REPO_BRANCH}."
+  if [[ "$REIGNOVAX_CHANNEL" == stable ]]; then
+    if ! release_tag=$(stable_release_tag "" 2>/dev/null) &&
+       { [[ -z "$GITHUB_TOKEN" ]] || ! release_tag=$(stable_release_tag "$GITHUB_TOKEN" 2>/dev/null); }; then
+      read_official_git ls-remote --exit-code "$OFFICIAL_REPO_URL.git" refs/heads/main >/dev/null
+      release_tag=$(stable_release_tag "$GITHUB_TOKEN" 2>/dev/null) ||
+        die "No accessible stable GitHub Release. Publish a vX.Y.Z release from main first, or use '--dev' on a test VPS."
+    fi
+    source_name="$release_tag"
+    refspec="+refs/tags/$release_tag:refs/reignovax/stable"
+  else
+    source_name=dev
+    refspec="+refs/heads/dev:refs/remotes/origin/dev"
+  fi
+  say "Channel: $REIGNOVAX_CHANNEL · target: $source_name · installed: ${cur:0:7}"
+  read_official_git fetch --no-tags --force "$OFFICIAL_REPO_URL.git" "$refspec"
+  target=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || die "Could not resolve $source_name."
   if [[ "$cur" == "$target" ]]; then
     # Do not return here. A previous update may have fetched the commit but
     # failed before rebuilding/restarting the web bundle. Returning early left
@@ -815,6 +888,9 @@ MOTD
     warn "Inspect: /var/log/autoscript-web-build.log"
     die "update aborted: incomplete web route manifest."
   fi
+  set_env REIGNOVAX_CHANNEL "$REIGNOVAX_CHANNEL"
+  set_env REPO_BRANCH "$REPO_BRANCH"
+  set_env REIGNOVAX_RELEASE_TAG "$release_tag"
   repair_services
   restart_stack
   # Confirm systemd really loaded the bundle we just built. This catches an
@@ -837,7 +913,7 @@ MOTD
     ( cd "$INSTALL_ROOT" && INSTALL_ROOT="$INSTALL_ROOT" node scripts/cdn-purge.mjs ) || true
   fi
   if update_local_node; then
-    ok "Updated to latest main."
+    ok "Updated to $source_name."
   else
     warn "Panel updated, but the local node (local-01) did not update/restart cleanly — see above."
     return 1
@@ -997,12 +1073,17 @@ EOF
   [[ -n "$archive" ]] || die "Could not create a backup archive."
   ask "Restore existing account/data from $(basename "$archive") after reinstall? [Y/N]: " restore
   say "Starting clean reinstall. This can take several minutes."
+  local install_channel="$REIGNOVAX_CHANNEL"
+  if [[ "$install_channel" == local ]]; then
+    warn "This panel was installed from a local checkout; the reinstall uses the stable release channel."
+    install_channel=stable
+  fi
   # backend/install.sh is already loaded by bash before purge removes /opt;
   # it reclones the application and recreates panel + optional local-node state.
   if [[ "${restore:-n}" =~ ^[Yy] ]]; then
-    RESTORE_ARCHIVE="$archive" RESTORE_EXISTING_DATA=y REINSTALL_LOCAL_NODE="$local_node" PANEL_FRESH=1 bash "$INSTALL_ROOT/backend/install.sh" --fresh
+    RESTORE_ARCHIVE="$archive" RESTORE_EXISTING_DATA=y REINSTALL_LOCAL_NODE="$local_node" REIGNOVAX_CHANNEL="$install_channel" PANEL_FRESH=1 bash "$INSTALL_ROOT/backend/install.sh" --fresh
   else
-    REINSTALL_LOCAL_NODE="$local_node" PANEL_FRESH=1 bash "$INSTALL_ROOT/backend/install.sh" --fresh
+    REINSTALL_LOCAL_NODE="$local_node" REIGNOVAX_CHANNEL="$install_channel" PANEL_FRESH=1 bash "$INSTALL_ROOT/backend/install.sh" --fresh
   fi
 }
 
@@ -1043,7 +1124,7 @@ PY
 
 set_token() {
   local t
-  IFS= read -rs -u 3 -p "GitHub personal access token (read access to \${OFFICIAL_REPO_SLUG}): " t || t=""
+  IFS= read -rs -u 3 -p "GitHub personal access token (read access to ${OFFICIAL_REPO_SLUG}): " t || t=""
   printf '\n'
   [[ "$t" =~ ^[A-Za-z0-9_]+$ ]] || die "Enter a valid GitHub read token."
   GITHUB_TOKEN="$t"
@@ -1053,7 +1134,7 @@ set_token() {
     git -C "$INSTALL_ROOT" remote set-url origin "$OFFICIAL_REPO_URL.git" || die "Could not clean the Git origin."
   fi
   systemctl restart autoscript-agent 2>/dev/null || true
-  ok "Token stored — updates will use it from now on."
+  ok "Token stored for GitHub requests that require authentication."
 }
 
 # ---------- menu ----------
@@ -1074,7 +1155,7 @@ ${BLD}${BLU}${BRAND_NAME} Admin CLI${RST}
 10) View service logs
 11) Backup /etc/autoscript + xray config
  12) Set Telegram bot token / admin id
- 12t) Set GitHub access token (private repo)
+ 12t) Set optional GitHub access token
  13) Repair xray / SSH-WS / nginx
  14) Update ALL nodes (push agent.update to the whole fleet)
  15) Uninstall panel
@@ -1118,7 +1199,16 @@ case "${1:-}" in
   release|version|-v|--version)
                   show_version ;;
   set-token)      set_token ;;
-  update)         update_now ;;
+  update)
+    case "${2:-}" in
+      "") ;;
+      --stable) REIGNOVAX_CHANNEL=stable; REPO_BRANCH=main ;;
+      --dev) REIGNOVAX_CHANNEL=dev; REPO_BRANCH=dev ;;
+      *) usage update >&2; exit 2 ;;
+    esac
+    if (( $# > 2 )); then usage update >&2; exit 2; fi
+    update_now
+    ;;
   update-nodes)   update_all_nodes "${2:-}" ;;
   node|nodes)
     case "${2:-status}" in

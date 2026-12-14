@@ -153,12 +153,14 @@ export function BuildInfoDialog() {
               <div className={`text-sm font-semibold ${updateAvailable ? "text-warning" : "text-primary"}`}>
                 {updateAvailable
                   ? `New commit ${b?.latestShort} available`
-                  : "Up to date"}
+                  : b?.latestKnown === false ? "Update source unavailable" : "Up to date"}
               </div>
               <div className="truncate text-xs text-muted-foreground">
                 {updateAvailable
                   ? `Installed ${b?.commitShort ?? "unknown"} · ${b?.behind ?? 0} commit(s) behind · ${fmtDate(b?.latestDate)}`
-                  : `Running the latest commit (${b?.commitShort ?? "unknown"}).`}
+                  : b?.latestKnown === false
+                    ? `No build was fetched from the ${b.branch} channel.`
+                    : `Running the latest ${b?.branch ?? "stable"} build (${b?.commitShort ?? "unknown"}).`}
               </div>
             </div>
             {updateAvailable && b?.githubUrl && b?.latest && (
