@@ -11,7 +11,7 @@ individual commits.
 
 ## v1.0.0 — first public release
 
-📄 Full notes: [`docs/releases/v1.0.0.md`](docs/releases/v1.0.0.md) · node agent `1.7.0`
+📄 Full notes: [`docs/releases/v1.0.0.md`](docs/releases/v1.0.0.md) · node agent `3.0.14`
 
 ### ✨ Added
 - Multi-node VPN control panel: accounts, nodes, traffic, routing, billing and a

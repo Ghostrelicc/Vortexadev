@@ -95,7 +95,7 @@ export function stripAttribution(text: string): string {
 
 
 /** Official community channel. Hardcoded, never user-configurable. */
-export const OFFICIAL_TELEGRAM_URL = "https://t.me/vortexagrvpn";
+export const OFFICIAL_TELEGRAM_URL = "https://t.me/reignovaxvpn";
 
 export const CLI_NAME = BRAND_SLUG;
 
