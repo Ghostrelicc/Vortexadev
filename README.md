@@ -305,7 +305,7 @@ The installer is downloaded directly from the public GitHub repository and insta
 | Latest stable release (default) | `bash ./reignovax-install.sh` |
 | Latest `dev` branch code | `bash ./reignovax-install.sh --dev` |
 
-To install a local checkout — including uncommitted edits — clone the repository and run the backend installer as root. It installs that working tree:
+A local checkout is used only when it is an **unmodified clone of the official repository** — the installer verifies the Git origin, a clean worktree and that `HEAD` is a published official commit. A rebranded fork or edited clone automatically installs the official release instead:
 
 ```bash
 git clone https://github.com/Ghostrelicc/Vortexadev.git
@@ -313,7 +313,7 @@ cd Vortexadev
 sudo bash backend/install.sh
 ```
 
-Pass `--stable` or `--dev` in a checkout to fetch from GitHub instead of installing the local files.
+Maintainers testing unpublished edits can set `REIGNOVAX_ALLOW_LOCAL=1`; passing `--stable` or `--dev` always fetches from GitHub.
 
 For installations where you prefer to review the script before running it:
 
