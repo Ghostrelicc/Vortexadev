@@ -50,7 +50,7 @@ reignovax version         # channel, installed build vs latest
 reignovax set-token       # replace the saved GitHub token (only if needed)
 ```
 
-A panel installed from a local checkout stays on the `local` channel: it reports the installed commit and pulls nothing from GitHub until you switch to `--stable` or `--dev`. The updater saves local source changes and checks out the fetched build. If GitHub requires authentication and the saved token has lost access, use `reignovax set-token` and retry the update.
+The installer trusts a local checkout only when it is an unmodified clone of the official repository (origin, clean worktree and a published `HEAD`). A modified or non-official clone automatically installs the official release instead; maintainers testing unpublished edits can set `REIGNOVAX_ALLOW_LOCAL=1`. A panel installed from a verified local checkout stays on the `local` channel: it reports the installed commit and pulls nothing from GitHub until you switch to `--stable` or `--dev`. The updater saves local source changes and checks out the fetched build. If GitHub requires authentication and the saved token has lost access, use `reignovax set-token` and retry the update.
 
 ## Release workflow (maintainers)
 
@@ -63,8 +63,11 @@ Public installs and `reignovax update` only accept releases whose tag matches
 exists, install with `--dev`.
 
 Contributors test their own edits by installing from a clone (`sudo bash
-backend/install.sh`). Those panels run the `local` channel and only move to
-GitHub builds with an explicit `reignovax update --dev` or `--stable`.
+backend/install.sh`). The installer only trusts an unmodified official
+checkout; a modified or non-official clone installs the official release
+instead (`REIGNOVAX_ALLOW_LOCAL=1` bypasses this for maintainers). Verified
+checkouts run the `local` channel and only move to GitHub builds with an
+explicit `reignovax update --dev` or `--stable`.
 
 ## 5. Scaling out (optional)
 

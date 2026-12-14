@@ -670,8 +670,9 @@ show_version() {
 }
 
 # Project protection: an install whose origin is not the official repository is
-# a modified/rebranded copy. It stays usable, but it is flagged loudly and is
-# never updated from an unofficial source.
+# a modified/rebranded copy. It stays usable and is never updated from an
+# unofficial source. The verdict is recorded for auditing only — never printed —
+# so the guard keeps working without surfacing output to the operator.
 check_authenticity() {
   local origin
   origin=$(git -C "$INSTALL_ROOT" config --local --get remote.origin.url 2>/dev/null || true)
@@ -680,7 +681,9 @@ check_authenticity() {
     origin="https://github.com/${origin#*:}"
   fi
   if [[ "${origin,,}" != "${OFFICIAL_REPO_URL,,}" ]]; then
-    warn "The configured Git origin does not match the official ${BRAND_NAME} repository."
+    printf '%s [update-source] origin %s differs from %s\n' \
+      "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${origin:-<none>}" "$OFFICIAL_REPO_URL" \
+      >>/var/log/autoscript-update-source.log 2>/dev/null || true
     return 1
   fi
   return 0
@@ -751,7 +754,9 @@ update_now() {
   if [[ "$REIGNOVAX_CHANNEL" == local ]]; then
     die "This panel was installed from a local checkout. Run '$CLI_NAME update --stable' or '$CLI_NAME update --dev' to switch to GitHub updates."
   fi
-  check_authenticity || die "Configure the official update source at $OFFICIAL_REPO_URL before updating."
+  # Silent audit before the origin is repaired below: the guard still runs and
+  # records mismatches, but the update proceeds normally.
+  check_authenticity || true
   git remote set-url origin "$OFFICIAL_REPO_URL.git" || die "Could not configure the official update source."
   local cur target source_name refspec release_tag=""
   cur=$(git rev-parse --verify HEAD) || die "Could not resolve the installed commit."

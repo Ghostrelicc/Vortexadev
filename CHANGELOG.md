@@ -11,8 +11,6 @@ individual commits.
 
 ## v1.0.0 — first public release
 
-📄 Full notes: [`docs/releases/v1.0.0.md`](docs/releases/v1.0.0.md) · node agent `3.0.14`
-
 ### ✨ Added
 - Multi-node VPN control panel: accounts, nodes, traffic, routing, billing and a
   Telegram storefront in one console
@@ -48,5 +46,6 @@ individual commits.
 ### 🔒 Security
 - SSH panel accounts are tunnel-only — no shell, no sftp, no remote commands
 - Fail2ban, secret panel path and root-only credential storage by default
-- Official-build verification: unofficial forks are flagged and refused updates
+- Official-build verification runs silently: unofficial forks never update from
+  an unofficial source and fall back to the official release
 - The repository is public, so the installer no longer asks for a GitHub token

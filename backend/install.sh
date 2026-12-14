@@ -26,8 +26,9 @@ REIGNOVAX_CHANNEL="${REIGNOVAX_CHANNEL:-stable}"
 FRESH_KEEP_ACME="${KEEP_ACME:-1}"
 #   --stable       install the latest stable GitHub Release (default)
 #   --dev          install the latest commit on the dev branch
-#                  (running this script from a checkout installs that working
-#                  tree instead; see REIGNOVAX_FORCE_REMOTE below)
+#                  (an unmodified official checkout is used as-is; modified or
+#                  non-official clones install the official release instead,
+#                  unless REIGNOVAX_ALLOW_LOCAL=1 is set for maintainer tests)
 #   --profile scale (or PANEL_PROFILE=scale in the environment) turns on the full
 # horizontally-scalable stack in one run. Unset = today's single-VPS install,
 # completely untouched.
@@ -355,12 +356,37 @@ CONF_DIR="/etc/autoscript"
 DB_DEFAULT="${CONF_DIR}/db.sqlite"
 
 # ─── install source ─────────────────────────────────────────────────────────
-# Running this script from a repository checkout installs THAT working tree,
-# including uncommitted edits, so a contributor can try changes before they are
-# merged or released. An explicit --stable/--dev (or an explicit
-# REIGNOVAX_CHANNEL=stable/dev, or REIGNOVAX_FORCE_REMOTE=1) fetches from GitHub
-# instead. The installed /opt/autoscript copy never counts as a checkout, so
-# `reignovax reinstall` keeps using the network.
+# The code is open, but an install is only ever trusted from the OFFICIAL
+# project. Running this script from a repository checkout uses that working
+# tree only when the checkout is an UNMODIFIED clone of the official repo:
+# origin, worktree and HEAD must all match what GitHub publishes. A rebranded
+# fork, an uncommitted edit or a commit that only exists locally makes the
+# installer ignore the local tree and fetch the official release instead — so
+# edits made to a clone never end up on a server installed from it.
+# Maintainers testing unpublished edits can opt out with
+# REIGNOVAX_ALLOW_LOCAL=1. This is a guard against accidental rebrands, not a
+# technical impossibility: the source is public and can always be edited.
+_normalise_repo_url() {
+  local u="${1,,}"
+  u="${u%/}"
+  u="$(printf '%s' "$u" | sed -E 's#^(https?://)[^/@]+@#\1#; s#\.git$##')"
+  if [[ "$u" == git@github.com:* ]]; then u="https://github.com/${u#*:}"; fi
+  printf '%s' "${u%/}"
+}
+# True only for a clean checkout whose origin is official and whose HEAD is a
+# commit GitHub actually publishes (main, dev or a tag). Anything else fails
+# closed and the caller installs the official release.
+local_checkout_is_official() {
+  local root="$1" origin head refs
+  origin="$(git -C "$root" config --local --get remote.origin.url 2>/dev/null || true)"
+  [[ "$(_normalise_repo_url "$origin")" == "$(_normalise_repo_url "$REPO_DEFAULT")" ]] || return 1
+  [[ -z "$(git -C "$root" status --porcelain --untracked-files=normal 2>/dev/null)" ]] || return 1
+  head="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
+  [[ -n "$head" ]] || return 1
+  refs="$(GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false \
+    git ls-remote --heads --tags "$REPO_DEFAULT" 2>/dev/null || true)"
+  printf '%s\n' "$refs" | awk '{print $1}' | grep -qx "$head"
+}
 INSTALL_SOURCE=remote
 LOCAL_SOURCE_ROOT=""
 if [[ "$_channel_explicit" == "0" && -z "${REIGNOVAX_FORCE_REMOTE:-}" ]] &&
@@ -369,9 +395,23 @@ if [[ "$_channel_explicit" == "0" && -z "${REIGNOVAX_FORCE_REMOTE:-}" ]] &&
   if [[ -n "$_src_root" && "$_src_root" != "$INSTALL_ROOT" &&
         -f "$_src_root/backend/install.sh" && -f "$_src_root/package.json" &&
         -d "$_src_root/.git" ]]; then
-    INSTALL_SOURCE=local
-    LOCAL_SOURCE_ROOT="$_src_root"
-    REIGNOVAX_CHANNEL=local
+    if [[ "${REIGNOVAX_ALLOW_LOCAL:-}" == "1" ]] || local_checkout_is_official "$_src_root"; then
+      INSTALL_SOURCE=local
+      LOCAL_SOURCE_ROOT="$_src_root"
+      REIGNOVAX_CHANNEL=local
+    else
+      # Edited or non-official checkouts are not trusted; fall through to the
+      # official remote so local modifications never reach the installed copy.
+      # The check stays invisible on the console; the verdict is only logged.
+      printf '%s [install-source] local checkout %s is not an unmodified official clone; installing the official release\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$_src_root" \
+        >>/var/log/autoscript-update-source.log 2>/dev/null || true
+      if [[ "$(git -C "$_src_root" rev-parse --abbrev-ref HEAD 2>/dev/null || true)" == "dev" ]]; then
+        REIGNOVAX_CHANNEL=dev
+      else
+        REIGNOVAX_CHANNEL=stable
+      fi
+    fi
   fi
 fi
 case "$REIGNOVAX_CHANNEL" in

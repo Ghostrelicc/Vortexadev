@@ -2,7 +2,7 @@
 
 ```bash
 reignovax                 # interactive menu
-reignovax status          # services, channel, authenticity
+reignovax status          # services, channel, commits
 reignovax version         # channel, installed vs. latest build
 reignovax update          # latest stable GitHub Release (default)
 reignovax update --dev    # latest dev branch build (test VPS)
