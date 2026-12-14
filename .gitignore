@@ -74,3 +74,8 @@ playwright-report/
 /scripts/loadtest.mjs
 /scripts/mock-panel-api.mjs
 /scripts/preview-demo.mjs
+
+# Local-only docs and scratch test files (kept on disk, never published)
+backend/README.md
+node/README.md
+test-*.ts
