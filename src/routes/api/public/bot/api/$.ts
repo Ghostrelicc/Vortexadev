@@ -23,15 +23,19 @@ const ROUTES: Record<string, RegExp[]> = {
     /^\/bot\/(?:catalog|support-mode|accounts\/\d+|wallet\/\d+)$/,
     /^\/bot\/(?:user\/\d+\/block-status|users\/\d+\/prefs)$/,
     /^\/bot\/admin\/(?:stats|accounts|live|search|users\/\d+\/activity)$/,
+    /^\/bot\/admin\/accounts\/[\w-]+$/,
+    /^\/bot\/admin\/purchased-accounts(?:\/pay-[\w-]{1,32})?$/,
     /^\/system\/(?:status|totals|traffic)$/,
     /^\/support\/mute\/\d+$/,
   ],
   POST: [
-    /^\/(?:accounts|gift-codes\/redeem)$/,
+    /^\/gift-codes\/redeem$/,
     /^\/bot\/(?:chat-event|trial|user\/(?:start|currency)|ip-appeal\/[\w-]+)$/,
     /^\/bot\/order(?:\/(?:screenshot|pay-(?:points|money|mixed|prepaid)))?$/,
     /^\/bot\/wallet\/(?:prepaid-request|topup-proof|topup-request|(?:prepaid|topup)\/\d+\/decide)$/,
     /^\/bot\/admin\/(?:verify|broadcast|backup\/(?:now|restore-from-path))$/,
+    /^\/bot\/admin\/(?:accounts|purchased-accounts\/pay-[\w-]{1,32})$/,
+    /^\/bot\/purchased-accounts\/pay-[\w-]{1,32}\/appeal$/,
     /^\/bot\/admin\/accounts\/[\w-]+\/(?:extend|lock|unlock|reset-traffic|torrent|unlock-sites)$/,
     /^\/payments\/[\w-]+\/(?:approve|reject)$/,
     /^\/support\/(?:append|mute|register)$/,
@@ -63,7 +67,7 @@ async function proxy(request: Request, splat: string): Promise<Response> {
     res = await upstreamRaw(`${path}${url.search}`, {
       method: request.method,
       timeoutMs: path === "/bot/admin/backup/now" ? 145_000
-        : path === "/bot/order/screenshot" ? 35_000
+        : path === "/bot/order/screenshot" || path === "/bot/admin/accounts" ? 35_000
           : undefined,
       body,
       headers: { "x-internal-token": token },

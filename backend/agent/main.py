@@ -17043,45 +17043,48 @@ def _plan_provision_map(plan_row, custom_protocol: str = "", custom_transports: 
     combos_raw = (_col(plan_row, "allowed_combos", "") or "") if plan_row else ""
     cust_pr = [t.strip().lower() for t in (custom_protocol or "").split(",") if t.strip()]
     cust_tr = [t.strip().lower() for t in (custom_transports or "").split(",") if t.strip()]
+    raw_proto = (_col(plan_row, "protocol") or "").strip() if plan_row else ""
+    tokens = [t.strip().lower() for t in raw_proto.split(",") if t.strip()] or ["ssh"]
 
     tr_by_proto: dict[str, list[str]] = {}
     for combo in combos_raw.split(","):
         combo = combo.strip().lower()
         if ":" not in combo: continue
         pr, tr = combo.split(":", 1)
-        if not pr or not tr: continue
+        if pr not in _BOT_XRAY_PROTOCOLS or tr not in _valid_transports_for(pr):
+            continue
+        if raw_proto and "xray" not in tokens and pr not in tokens:
+            continue
         tr_by_proto.setdefault(pr, [])
         if tr not in tr_by_proto[pr]:
             tr_by_proto[pr].append(tr)
 
     if tr_by_proto:
-        protos = list(tr_by_proto.keys())
+        protos = [*tr_by_proto, *(token for token in tokens if raw_proto and token in _BOT_PROTOCOLS and token not in _BOT_XRAY_PROTOCOLS)]
         if cust_pr:
             keep: set[str] = set()
             for tok in cust_pr:
                 if tok == "xray": keep.update(["vless", "vmess", "trojan"])
                 else: keep.add(tok)
             protos = [p for p in protos if p in keep] or protos
-            tr_by_proto = {p: tr_by_proto[p] for p in protos}
+            tr_by_proto = {p: tr_by_proto[p] for p in protos if p in tr_by_proto}
         if cust_tr:
             for p in list(tr_by_proto):
                 narrowed = [t for t in tr_by_proto[p] if t in cust_tr]
                 if narrowed: tr_by_proto[p] = narrowed
         return protos, tr_by_proto
 
-    raw_proto = (_col(plan_row, "protocol") or "").strip() if plan_row else ""
-    tokens = [t.strip().lower() for t in raw_proto.split(",") if t.strip()] or ["ssh"]
     if cust_pr:
         eligible = set(tokens)
         if not raw_proto:
-            eligible.update(("ssh", "vless", "vmess", "trojan", "zivpn"))
+            eligible.update(_BOT_LEGACY_CHOICES)
         elif "xray" in eligible:
             eligible.update(("vless", "vmess", "trojan"))
         tokens = [t for t in cust_pr if t in eligible] or tokens
     protos: list[str] = []
     for t in tokens:
         if t == "xray": protos.append("vless")
-        elif t in ("ssh", "vmess", "vless", "trojan", "zivpn"): protos.append(t)
+        elif t in _BOT_PROTOCOLS: protos.append(t)
     if not protos: protos = ["ssh"]
     shared = cust_tr or plan_at or []
     if shared:
@@ -17119,7 +17122,7 @@ def _redeem_free_plan(tg_id: str, plan_row: sqlite3.Row,
         try:
             _tr = tr_by_proto.get(proto) or None
             res = accounts_create(AccountIn(
-                protocol=proto, username=uname, password=password, expiresAt=expires,
+                protocol=proto, username=uname, password=None if proto == "mtproto" else password, expiresAt=expires,
                 ipLimit=plan_row["ip_limit"],
                 speedUpKbps=plan_row["speed_up_kbps"], speedDnKbps=plan_row["speed_dn_kbps"],
                 quotaGb=plan_row["quota_gb"], telegramId=str(tg_id), planId=plan_row["id"],
@@ -17499,7 +17502,7 @@ def payments_approve(pid: str, user: str = Depends(require_auth)):
                 _uname = ssh_login_username(username)
             else:
                 _uname = username
-            account = _create_account(AccountIn(protocol=proto, username=_uname, password=password,
+            account = _create_account(AccountIn(protocol=proto, username=_uname, password=None if proto == "mtproto" else password,
                                       expiresAt=expires, ipLimit=plan["ip_limit"],
                                       speedUpKbps=plan["speed_up_kbps"], speedDnKbps=plan["speed_dn_kbps"],
                                       quotaGb=plan["quota_gb"], telegramId=p["telegram_id"], planId=p["plan_id"],
@@ -20277,7 +20280,8 @@ def bot_trial_create(inp: BotTrialIn, _: None = Depends(require_internal)):
 
 
 
-_BOT_PROTOCOLS = ("ssh", "vmess", "vless", "trojan", "zivpn")
+_BOT_LEGACY_CHOICES = ("ssh", "vmess", "vless", "trojan", "zivpn")
+_BOT_PROTOCOLS = (*_BOT_LEGACY_CHOICES, *_NODE_ONLY_PROTOCOLS)
 _BOT_XRAY_PROTOCOLS = {"vmess", "vless", "trojan"}
 _BOT_XRAY_DEFAULTS = ("ws", "httpupgrade", "xhttp", "grpc")
 
@@ -20287,14 +20291,14 @@ def _bot_plan_options(plan: dict) -> tuple[list[str], dict[str, list[str]]]:
     if len(declared) > 1:
         return ([",".join(declared)] if all(token in (*_BOT_PROTOCOLS, "xray") for token in declared) else []), {}
     fixed = next(iter(declared), "")
-    choices = [p for p in _BOT_PROTOCOLS if not fixed or p == fixed or
-               (fixed == "xray" and p in _BOT_XRAY_PROTOCOLS)]
+    choices = ([p for p in _BOT_LEGACY_CHOICES if p in _BOT_XRAY_PROTOCOLS] if fixed == "xray"
+               else [fixed] if fixed in _BOT_PROTOCOLS else list(_BOT_LEGACY_CHOICES) if not fixed else [])
     combos: dict[str, list[str]] = {}
     for raw in plan.get("allowedCombos") or []:
         proto, separator, transport = raw.lower().partition(":")
         if separator and proto in _BOT_XRAY_PROTOCOLS and transport in _valid_transports_for(proto):
             combos.setdefault(proto, []).append(transport)
-    if combos:
+    if combos and (not fixed or fixed == "xray" or fixed in _BOT_XRAY_PROTOCOLS):
         choices = [proto for proto in choices if proto in combos]
     transports = {
         proto: list(dict.fromkeys(combos.get(proto) or [
@@ -20322,6 +20326,7 @@ def bot_catalog(telegram_id: str, _: None = Depends(require_internal)):
         choices, transports = _bot_plan_options(plan)
         if choices and plan["nodeIds"]:
             plans.append({**plan, "amountUserCents": amount, "availableProtocols": choices,
+                          "protocolsByChoice": {choice: _plan_provision_map(row, choice)[0] for choice in choices},
                           "transportsByProtocol": transports})
     plans.sort(key=lambda p: (p["amountUserCents"], p["name"].casefold(), p["id"]))
     return {"plans": plans, "currency": ctx["currency"], "symbol": ctx["symbol"]}
@@ -21184,9 +21189,44 @@ def bot_admin_accounts(search: str = "", limit: int = 20, _: None = Depends(requ
     return out
 
 
-def _require_purchase_admin(admin_id: str) -> None:
+def _require_telegram_admin(admin_id: str) -> None:
     if not _is_bot_admin(admin_id):
         raise HTTPException(403, "Telegram admin access required")
+
+
+class BotAdminAccountIn(AccountIn):
+    adminId: str
+    planChoice: str = ""
+
+
+@app.post("/bot/admin/accounts")
+def bot_admin_account_create(inp: BotAdminAccountIn, _: None = Depends(require_internal)):
+    _require_telegram_admin(inp.adminId)
+    delivery_nodes = ""
+    changes = {"password": None} if inp.protocol == "mtproto" else {}
+    if inp.planId:
+        with db() as c:
+            row = c.execute("SELECT * FROM plans WHERE id = ? AND active = 1", (inp.planId,)).fetchone()
+        if row is None:
+            raise HTTPException(409, "This plan is no longer available")
+        plan = row_to_plan(row)
+        choices, available = _bot_plan_options(plan)
+        if inp.planChoice not in choices:
+            raise HTTPException(400, "The selected protocol is not available on this plan")
+        protocols, transports = _plan_provision_map(row, inp.planChoice)
+        if inp.protocol not in protocols:
+            raise HTTPException(400, "The selected protocol is not available on this plan")
+        delivery_nodes = _require_plan_delivery(_col(row, "node_ids") or "")
+        allowed = available.get(inp.protocol) or transports.get(inp.protocol)
+        limit = plan["maxProtocols"] if plan["allowedCombos"] else 1 if plan["allowConfigChooser"] else 0
+        changes.update(
+            expiresAt=(datetime.now(timezone.utc) + timedelta(days=plan["durationDays"] or 30)).isoformat(),
+            quotaGb=plan["quotaGb"], ipLimit=plan["ipLimit"], speedUpKbps=plan["speedUpKbps"],
+            speedDnKbps=plan["speedDnKbps"], transports=allowed[:limit] if allowed and limit else allowed,
+            xhttpMode=next(iter(plan["allowedXhttpModes"]), None),
+        )
+    account = _create_account(inp.model_copy(update=changes), f"telegram:{inp.adminId}", delivery_node_ids=delivery_nodes)
+    return {key: account[key] for key in ("id", "username", "protocol", "status") if key in account}
 
 
 _PURCHASE_HOLD_PREFIX = "purchase_held:"
@@ -21300,7 +21340,7 @@ def _purchase_details(con, orders) -> list[dict]:
 
 @app.get("/bot/admin/purchased-accounts")
 def bot_admin_purchased_accounts(adminId: str, page: int = 0, _: None = Depends(require_internal)):
-    _require_purchase_admin(adminId)
+    _require_telegram_admin(adminId)
     return _purchased_accounts_page(page)
 
 
@@ -21317,7 +21357,7 @@ def _purchased_accounts_page(page: int, appeals: bool = False) -> dict:
 
 @app.get("/bot/admin/purchased-accounts/{oid}")
 def bot_admin_purchase_detail(oid: str, adminId: str, _: None = Depends(require_internal)):
-    _require_purchase_admin(adminId)
+    _require_telegram_admin(adminId)
     return _purchased_account_detail(oid)
 
 
@@ -21339,7 +21379,7 @@ class BotPurchaseAction(PurchaseAction):
 
 @app.post("/bot/admin/purchased-accounts/{oid}")
 def bot_admin_purchase_action(oid: str, inp: BotPurchaseAction, _: None = Depends(require_internal)):
-    _require_purchase_admin(inp.adminId)
+    _require_telegram_admin(inp.adminId)
     return _apply_purchase_action(oid, inp.action, f"telegram:{inp.adminId}")
 
 
@@ -21680,7 +21720,7 @@ def bot_admin_user_activity(tg_id: str, limit: int = 25, _: None = Depends(requi
     with db() as c:
         accts = c.execute(
             "SELECT id, username, protocol, status, created_at, expires_at, "
-            "used_bytes, quota_bytes FROM accounts WHERE telegram_id = ? "
+            "used_bytes, quota_gb * 1073741824 AS quota_bytes FROM accounts WHERE telegram_id = ? "
             "ORDER BY created_at DESC", (tg,)).fetchall()
         usernames = [r["username"] for r in accts]
         pts = c.execute(
@@ -21772,7 +21812,7 @@ def users_activity(tg_id: str, limit: int = 100, _: str = Depends(require_auth))
             topup = _safe(lambda: _wallet_money_breakdown(c, tg), None)
             accounts = _safe(lambda: c.execute(
                 "SELECT id, username, protocol, status, created_at, expires_at, used_bytes, "
-                "quota_bytes, is_trial FROM accounts WHERE telegram_id = ? ORDER BY created_at DESC",
+                "quota_gb * 1073741824 AS quota_bytes, trial AS is_trial FROM accounts WHERE telegram_id = ? ORDER BY created_at DESC",
                 (tg,)).fetchall(), []) or []
             payments = _safe(lambda: c.execute(
                 "SELECT id, plan_id, amount_cents, status, created_at, note, custom_protocol, "
@@ -25182,7 +25222,8 @@ def _build_node_agent_tgz() -> bytes:
         return cached["bytes"]  # type: ignore[return-value]
     import io, tarfile
     buf = io.BytesIO()
-    skip = {"__pycache__", ".venv", "node_modules", ".git", ".mypy_cache", ".pytest_cache"}
+    skip = {"__pycache__", ".venv", "node_modules", ".git", ".mypy_cache", ".pytest_cache",
+            "test", "tests", "__tests__", "AGENTS.md", "CLAUDE.md", "GEMINI.md"}
     def _filter(ti: "tarfile.TarInfo"):
         name = Path(ti.name).name
         if name in skip:

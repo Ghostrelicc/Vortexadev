@@ -48,7 +48,8 @@ INTERNAL_TOKEN = os.environ.get("BOT_INTERNAL_TOKEN", "")
 BRAND_NAME = "ReignovaX VPN"
 
 PROTOCOLS = [("ssh", "SSH"), ("vmess", "VMess"), ("vless", "VLESS"), ("trojan", "Trojan"), ("zivpn", "ZIVPN UDP")]
-PROTO_LABEL = dict(PROTOCOLS)
+ADMIN_PROTOCOLS = [*PROTOCOLS, ("wireguard", "WireGuard"), ("amneziawg", "AmneziaWG"), ("mtproto", "Telegram proxy")]
+PROTO_LABEL = dict(ADMIN_PROTOCOLS)
 
 # In-memory support ticket routing: admin_chat_id -> user_chat_id
 # Populated whenever an admin taps "Reply" on a support message.
@@ -3233,6 +3234,7 @@ async def admin_user_detail(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     if is_username:
         rows.append([InlineKeyboardButton(f"🔗 Open @{username}", url=f"https://t.me/{username}")])
     rows += [
+        [InlineKeyboardButton("➕ New subscription", callback_data=f"a:new:u:{tg_id}")],
         [InlineKeyboardButton("⭐ +100 pts", callback_data=f"a:pts:{tg_id}:100"),
          InlineKeyboardButton("⭐ −100 pts", callback_data=f"a:pts:{tg_id}:-100")],
         [InlineKeyboardButton("♻️ Reset trial", callback_data=f"a:rtr:{tg_id}"),
@@ -3729,10 +3731,16 @@ async def admin_search(update: Update, context: ContextTypes.DEFAULT_TYPE, query
     await screen(update, hero("Search results", summary), kb(*rows))
 
 
-async def admin_new(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    plans = []
-    try: plans = [p for p in as_list(await agent("GET", "/plans")) if isinstance(p, dict)]
-    except Exception: pass
+async def admin_new(update: Update, context: ContextTypes.DEFAULT_TYPE, customer: str = ""):
+    for key in ("new_acc", "new_acc_protos", "new_acc_trial", "new_acc_plan", "adm_await"):
+        context.user_data.pop(key, None)
+    context.user_data["new_acc_customer"] = customer
+    try:
+        plans = as_list((await _catalog(update)).get("plans"))
+        notice = ""
+    except PanelError as error:
+        plans = []
+        notice = f"\n<i>{h(error)}</i>"
     rows = [[InlineKeyboardButton("✍️ Manual (custom)", callback_data="a:new:m")]]
     for p in [p for p in plans if p.get("active")]:
         rows.append([InlineKeyboardButton(
@@ -3740,8 +3748,41 @@ async def admin_new(update: Update, context: ContextTypes.DEFAULT_TYPE):
             callback_data=f"a:new:p:{p['id']}")])
     rows.append(nav_row(home_cb="a:home"))
     await screen(update,
-        "➕ <b>New account</b>\nPick a plan or create a manual account:",
+        "➕ <b>New account</b>\nPick a plan or create a manual account." + notice,
         InlineKeyboardMarkup(rows))
+
+
+async def admin_new_plan(update: Update, context: ContextTypes.DEFAULT_TYPE, plan_id: str):
+    catalog = await _catalog(update)
+    plan = next((p for p in catalog["plans"] if p["id"] == plan_id and p["active"]), None)
+    choices = _plan_protocol_choices(plan or {})
+    if not choices:
+        return await screen(update, "This plan is unavailable. Check that it is on sale and has delivery nodes.",
+                            kb(nav_row(home_cb="a:home", back_cb="a:new")))
+    context.user_data["new_acc_plan"] = plan
+    if len(choices) == 1:
+        return await admin_new_plan_choice(update, context, 0)
+    rows = [[InlineKeyboardButton(label, callback_data=f"a:npc:{index}")] for index, (_, label) in enumerate(choices)]
+    await screen(update, f"➕ <b>{h(plan['name'])}</b>\nChoose the connection type.",
+                 kb(*rows, nav_row(home_cb="a:home", back_cb="a:new")))
+
+
+async def admin_new_plan_choice(update: Update, context: ContextTypes.DEFAULT_TYPE, index: int):
+    plan = as_dict(context.user_data.get("new_acc_plan"))
+    choices = _plan_protocol_choices(plan)
+    if not 0 <= index < len(choices):
+        return await screen(update, "Choose the plan again.", kb(nav_row(home_cb="a:home", back_cb="a:new")))
+    choice, label = choices[index]
+    protocols = as_list(as_dict(plan.get("protocolsByChoice")).get(choice))
+    if not protocols:
+        return await screen(update, "The plan has no provisionable connection types.", kb(nav_row(home_cb="a:home", back_cb="a:new")))
+    context.user_data["new_acc"] = {
+        "planId": plan["id"], "planChoice": choice, "protocols": protocols,
+        "durationDays": plan["durationDays"], "quotaGb": plan["quotaGb"], "ipLimit": plan["ipLimit"],
+    }
+    context.user_data["adm_await"] = "new:username"
+    await screen(update, f"<b>{h(plan['name'])}</b> · {h(label)}\nSend the account username.",
+                 kb(nav_row(home_cb="a:home", back_cb="a:new")))
 
 
 async def admin_new_manual(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3749,7 +3790,7 @@ async def admin_new_manual(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.setdefault("new_acc_protos", [])
     picked = list(context.user_data["new_acc_protos"])
     rows = []
-    for code, label in PROTOCOLS:
+    for code, label in ADMIN_PROTOCOLS:
         mark = "✅ " if code in picked else "▫️ "
         rows.append([InlineKeyboardButton(f"{mark}{label}", callback_data=f"a:npt:{code}")])
     is_trial = bool(context.user_data.get("new_acc_trial"))
@@ -3816,28 +3857,34 @@ async def _admin_confirm_new(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 async def admin_new_go(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    d = context.user_data.get("new_acc") or {}
+    d = context.user_data.pop("new_acc", None) or {}
     protos = d.get("protocols") or ([d["protocol"]] if d.get("protocol") else [])
     if not protos:
         return await screen(update, "❌ No protocol selected.", kb(nav_row(home_cb="a:home")))
     created: List[dict] = []
     errors: List[str] = []
+    shared_id = str(_uuid.uuid4())
+    customer = context.user_data.pop("new_acc_customer", None)
     for proto in protos:
         payload = {k: v for k, v in d.items() if k != "protocols"}
         payload["protocol"] = proto
         try:
-            acc = as_dict(await agent("POST", "/accounts", json=payload))
+            acc = as_dict(await agent("POST", "/bot/admin/accounts", timeout=40, json={
+                **payload, "adminId": str(update.effective_user.id), "uuid": shared_id, "telegramId": customer or None,
+            }))
             created.append(acc)
         except Exception as e:
             errors.append(f"{proto.upper()}: {_clean_err(e)}")
     context.user_data.pop("new_acc", None)
     context.user_data.pop("new_acc_protos", None)
+    context.user_data.pop("new_acc_plan", None)
     if not created:
         return await screen(update, "❌ " + h("\n".join(errors) or "Failed."),
                             kb(nav_row(home_cb="a:home")))
     lines = [f"✅ <b>Created {len(created)} account(s)</b>"]
     for a in created:
-        lines.append(f"• <code>{h(a.get('username',''))}</code> · {(a.get('protocol') or '').upper()}")
+        state = " · provisioning pending" if a.get("status") == "pending" else ""
+        lines.append(f"• <code>{h(a.get('username',''))}</code> · {(a.get('protocol') or '').upper()}{state}")
     if errors:
         lines.append("\n⚠️ " + h("; ".join(errors)))
     rows = [[InlineKeyboardButton(f"📦 Open {(a.get('protocol') or '').upper()}",
@@ -4771,9 +4818,11 @@ async def _route_admin(update: Update, context: ContextTypes.DEFAULT_TYPE, rest:
     if rest == "new":        return await admin_new(update, context)
     if rest == "new:m":      return await admin_new_manual(update, context)
     if rest.startswith("new:p:"):
-        # plan-based new flow: reuse the buy flow — start admin's session as user? not supported
-        return await screen(update, "Plan-based creation is available in the web panel.",
-                            kb(nav_row(home_cb="a:home", back_cb="a:new")))
+        return await admin_new_plan(update, context, rest.split(":", 2)[2])
+    if (match := re.fullmatch(r"npc:(\d{1,2})", rest)):
+        return await admin_new_plan_choice(update, context, int(match[1]))
+    if (match := re.fullmatch(r"new:u:(\d{1,20})", rest)):
+        return await admin_new(update, context, match[1])
     if rest.startswith("npt:"):
         return await admin_new_proto_toggle(update, context, rest.split(":", 1)[1])
     if rest == "ntr":
@@ -4932,6 +4981,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if len(txt) < 6:
                 return await update.message.reply_text("Too short. Min 6 chars:")
             context.user_data.setdefault("new_acc", {})["password"] = txt
+            if context.user_data["new_acc"].get("planId"):
+                context.user_data.pop("adm_await", None)
+                return await _admin_confirm_new(update, context)
             context.user_data["adm_await"] = "new:days"
             return await update.message.reply_text("Duration in days (default 30):")
         if awa == "new:days":
