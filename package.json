@@ -12,8 +12,7 @@
     "format": "prettier --write .",
     "db:backfill": "node scripts/pg-backfill.mjs",
     "db:migrate": "node scripts/pg-migrate.mjs",
-    "db:verify-parity": "node scripts/pg-verify-parity.mjs",
-    "loadtest": "node scripts/loadtest.mjs"
+    "db:verify-parity": "node scripts/pg-verify-parity.mjs"
   },
   "dependencies": {
     "@grpc/grpc-js": "^1.14.4",

@@ -50,8 +50,7 @@ nothing on the server is changed.
 ## 5. Scaling out (optional)
 
 The default install is a single process: in-memory maps mirrored to sqlite, heartbeats
-processed inline. That comfortably serves a small fleet. For **1000+ dashboards and
-10000+ nodes with every API response under 300 ms**, install the scale stack in one run:
+processed inline. For larger fleets, the scale profile provisions a shared data store and background workers:
 
 After downloading the installer with the README commands, use `PANEL_PROFILE=scale bash ./reignovax-install.sh` as the install command.
 
@@ -85,22 +84,6 @@ printf 'header = "X-Internal-Token: %s"\n' "$BOT_INTERNAL_TOKEN" |
 `PANEL_REDIS_URL` at shared Postgres/Redis services, run one `PANEL_ROLE=worker` box, and add
 web boxes with `PANEL_ROLE=web` behind your load balancer. They all read the same shared
 snapshot — the same mechanism the single-box cluster uses.
-
-### Prove < 300 ms at the target load
-
-On the panel box (or any box that can reach it), with the node shared secret from
-`/etc/autoscript/agent.env` and an admin JWT:
-
-```bash
-NODE_SHARED_SECRET=... node scripts/loadtest.mjs --mode scale \
-  --url https://dash.example.com --token "$ADMIN_JWT" --duration 120
-```
-
-This drives **10000 nodes beating** at real cadence plus **1000 dashboards polling the live
-feed**, asserts **p95 < 300 ms** with zero errors, and refuses to report a green run unless
-the box is actually on the scale stack (postgres + redis + a consuming worker + a web tier
-serving the shared snapshot, with the queue drained within budget at the end). Exit code
-`0` = pass, `1` = budget/invariant failed, `2` = the box isn't wired for scale.
 
 ### Adding nodes later
 
