@@ -477,6 +477,13 @@ def build_app(cfg: Config) -> FastAPI:
         res["nodeId"] = cfg.node_id
         return res
 
+    @app.post("/rpc/xray.vlessenc")
+    def xray_vlessenc(raw: bytes = Depends(_verified_body)):
+        """Generate VLESS Encryption client/server tokens with this node's Xray."""
+        out = xray.vlessenc()
+        out["nodeId"] = cfg.node_id
+        return out
+
 
     @app.post("/rpc/logs.purge")
     def logs_purge(raw: bytes = Depends(_verified_body)):

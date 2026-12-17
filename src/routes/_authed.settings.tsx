@@ -219,11 +219,21 @@ function SettingsPage() {
   });
   const applyXrayAllNodes = async () => {
     if (!xrayTarget) { toast.error("Select an Xray version first"); return; }
-    const nodes = listNodes().filter((n) => !n.isMaster && n.status !== "disabled");
-    if (!nodes.length) { toast.error("No enabled nodes found"); return; }
+    const all = listNodes();
+    const master = all.find((n) => n.isMaster);
+    const nodes = all.filter((n) => !n.isMaster && n.status !== "disabled");
+    if (!nodes.length && !master) { toast.error("No enabled nodes found"); return; }
     setXrayBusy(true);
-    setXrayDetail(`Applying ${xrayTarget} to ${nodes.length} node(s)...`);
+    setXrayDetail(`Applying ${xrayTarget} to ${nodes.length + (master ? 1 : 0)} node(s)...`);
     const results: string[] = [];
+    if (master) {
+      try {
+        const res = (await api.xray.upgrade(xrayTarget)) as { after?: string } | null;
+        results.push(`${master.id}: ok (${res?.after ?? xrayTarget})`);
+      } catch (e) {
+        results.push(`${master.id}: failed (${(e as Error).message})`);
+      }
+    }
     for (const node of nodes) {
       const res = await installNodeXrayVersion(node, xrayTarget);
       results.push(`${node.id}: ${res.ok ? `ok (${res.after})` : `failed (${res.detail})`}`);

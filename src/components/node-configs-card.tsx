@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CheckCircle2, Clock, Copy, Info, Layers, Pencil, Plus, RotateCcw, Trash2, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, Copy, Info, KeyRound, Layers, Pencil, Plus, RotateCcw, Trash2, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { SectionCard } from "@/components/patterns/section-card";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { DomainCombobox } from "@/components/domain-combobox";
 import { api } from "@/lib/api";
 import { liveStatus, nodeRpc, pushNodeUsers, syncPolicyToNodes, useNodes, type NodeRow } from "@/lib/nodes-store";
@@ -29,13 +30,27 @@ import { nodeDomainOptions, type NodeDomainOption } from "@/lib/node-host-entrie
 import { listTlsDomains } from "@/lib/node-proto-roots-store";
 import {
   ALPN_OPTIONS,
+  ALLOCATE_STRATEGIES,
+  ALLOCATE_STRATEGY_LABEL,
   CLOUDFLARE_REALITY,
   CONFIG_PROTOCOLS,
   CONFIG_TRANSPORTS,
+  DEFAULT_CONGESTION,
+  DEFAULT_MUX_CONCURRENCY,
+  DEFAULT_SNIFF_DEST,
+  FEATURE_TOGGLES,
+  FEATURE_TOGGLE_LABEL,
   FINGERPRINTS,
+  MUX_MAX_CONCURRENCY,
   REALITY_TRANSPORTS,
   SECURITY_LABEL,
+  SNIFF_PROTOCOLS,
+  SOCKOPT_MODES,
+  SOCKOPT_MODE_LABEL,
   TRANSPORT_LABEL,
+  XHTTP_MODES,
+  XHTTP_MODE_LABEL,
+  XMUX_DEFAULTS,
   configLabel,
   generatedConfigPath,
   realityTcpSpiderPath,
@@ -45,8 +60,11 @@ import {
   portOptions,
   sharesFront,
   validateConfig,
+  type ConfigAllocateStrategy,
   type ConfigErrors,
   type ConfigSecurity,
+  type ConfigSockoptMode,
+  type FeatureToggle,
   type NodeConfig,
 } from "@/lib/node-configs";
 import {
@@ -106,6 +124,37 @@ function blank(row: NodeRow, existing: NodeConfig[]): NodeConfig {
     alpn: "",
     fingerprint: "chrome",
     flow: "",
+    xhttpMode: "auto",
+    headerHost: "",
+    grpcMultiMode: true,
+    vlessEncryption: "",
+    vlessDecryption: "",
+    sniffingMode: "default",
+    sniffingDestOverride: [...DEFAULT_SNIFF_DEST],
+    sniffingMetadataOnly: "default",
+    sniffingRouteOnly: "default",
+    sniffingDomainsExcluded: [],
+    sniffingIpsExcluded: [],
+    sockoptMode: "default",
+    sockoptTcpFastOpen: "default",
+    sockoptTcpCongestion: "",
+    sockoptTcpKeepAliveIdle: null,
+    sockoptTcpKeepAliveInterval: null,
+    sockoptAcceptProxyProtocol: "default",
+    sockoptTcpWindowClamp: null,
+    sockoptTcpUserTimeout: null,
+    allocateStrategy: "default",
+    allocateRefresh: null,
+    allocateConcurrency: null,
+    muxMode: "default",
+    muxConcurrency: null,
+    xmuxMode: "default",
+    xmuxMaxConcurrency: XMUX_DEFAULTS.maxConcurrency,
+    xmuxMaxConnections: XMUX_DEFAULTS.maxConnections,
+    xmuxCMaxReuseTimes: XMUX_DEFAULTS.cMaxReuseTimes,
+    xmuxHMaxRequestTimes: XMUX_DEFAULTS.hMaxRequestTimes,
+    xmuxHMaxReusableSecs: XMUX_DEFAULTS.hMaxReusableSecs,
+    xmuxHKeepAlivePeriod: XMUX_DEFAULTS.hKeepAlivePeriod,
   };
 }
 
@@ -312,6 +361,100 @@ function Field({ label, children, error }: { label: React.ReactNode; children: R
   );
 }
 
+function TriSelect({
+  label,
+  value,
+  onChange,
+  disabled,
+}: {
+  label: string;
+  value: FeatureToggle;
+  onChange: (v: FeatureToggle) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Select value={value} onValueChange={(v) => onChange(v as FeatureToggle)} disabled={disabled}>
+      <SelectTrigger aria-label={label} className="bg-background">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {FEATURE_TOGGLES.map((m) => (
+          <SelectItem key={m} value={m}>
+            {FEATURE_TOGGLE_LABEL[m]}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function SniffDestPicker({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: string[];
+  onChange: (v: string[]) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex flex-wrap gap-4 rounded-md border border-input bg-background px-3 py-2">
+      {SNIFF_PROTOCOLS.map((p) => (
+        <label key={p} className="flex items-center gap-1.5 text-xs">
+          <Checkbox
+            checked={value.includes(p)}
+            disabled={disabled}
+            onCheckedChange={() => onChange(value.includes(p) ? value.filter((x) => x !== p) : [...value, p])}
+            aria-label={`Sniff ${p}`}
+          />
+          <span className="font-mono">{p}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function ListTextarea({
+  label,
+  ariaLabel,
+  value,
+  onChange,
+  placeholder,
+  error,
+  disabled,
+}: {
+  label: string;
+  ariaLabel: string;
+  value: string[];
+  onChange: (v: string[]) => void;
+  placeholder?: string;
+  error?: React.ReactNode;
+  disabled?: boolean;
+}) {
+  const [text, setText] = useState(() => value.join("\n"));
+  return (
+    <Field label={label} error={error}>
+      <Textarea
+        aria-label={ariaLabel}
+        value={text}
+        rows={3}
+        disabled={disabled}
+        placeholder={placeholder}
+        className="min-h-[72px] bg-background font-mono text-xs"
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(
+            e.target.value
+              .split(/[\n,]+/)
+              .map((x) => x.trim())
+              .filter(Boolean),
+          );
+        }}
+      />
+    </Field>
+  );
+}
+
 function NodeConfigDialog({
   row,
   initial,
@@ -326,12 +469,44 @@ function NodeConfigDialog({
   onSaved: () => void;
 }) {
   const [c, setC] = useState<NodeConfig>(initial);
+  const [encOn, setEncOn] = useState(() => !!(initial.vlessEncryption || initial.vlessDecryption));
+  const [generatingEnc, setGeneratingEnc] = useState(false);
   const [saving, setSaving] = useState(false);
   const [touched, setTouched] = useState(false);
+  const generateEnc = async () => {
+    setGeneratingEnc(true);
+    try {
+      const r = await nodeRpc(row, "xray.vlessenc", {}, { timeoutMs: 25_000 });
+      if (!r.ok) {
+        toast.error(r.detail || "Could not generate an encryption pair on this node");
+        return;
+      }
+      const body = (r.data?.node ?? r.data ?? {}) as {
+        ok?: boolean;
+        error?: string;
+        pair?: { encryption?: string; decryption?: string; label?: string };
+      };
+      const picked = body.pair;
+      if (body.ok === false || !picked?.encryption || !picked?.decryption) {
+        toast.error(body.error || "Xray on this node returned no encryption pair");
+        return;
+      }
+      const enc = String(picked.encryption);
+      const dec = String(picked.decryption);
+      setC((p) => ({ ...p, vlessEncryption: enc, vlessDecryption: dec }));
+      setEncOn(true);
+      toast.success(`Generated ${picked.label || "VLESS"} encryption on ${row.id}`);
+    } finally {
+      setGeneratingEnc(false);
+    }
+  };
   const [customPort, setCustomPort] = useState(() => !portOptions(initial.security).includes(initial.port));
   const [destError, setDestError] = useState("");
   const set = <K extends keyof NodeConfig>(k: K, v: NodeConfig[K]) => setC((p) => ({ ...p, [k]: v }));
   const errors: ConfigErrors = validateConfig(c, siblings);
+  if (encOn && c.protocol === "vless" && !(c.vlessEncryption ?? "").trim() && !(c.vlessDecryption ?? "").trim()) {
+    errors.vlessEncryption = "Enter both encryption tokens or turn encryption off";
+  }
   const options = domainOptionsFor(row, c.security);
   const root = row.vpnDomain || "";
   const hostValue = c.host.trim().toLowerCase();
@@ -339,6 +514,11 @@ function NodeConfigDialog({
   const isNew = !siblings.some((s) => s.id === c.id);
   const reality = c.security === "reality";
   const ports = portOptions(c.security);
+  const sniffOff = (c.sniffingMode ?? "default") === "off";
+  const customSockopt = (c.sockoptMode ?? "default") === "custom";
+  const allocateOn = (c.allocateStrategy ?? "default") !== "default";
+  const xmuxAvailable = c.transport === "xhttp" && c.protocol !== "vmess";
+  const xmuxOn = xmuxAvailable && c.xmuxMode === "on";
   const fleet = useNodes();
   const [targets, setTargets] = useState<string[]>(() =>
     initial.groupId
@@ -372,6 +552,7 @@ function NodeConfigDialog({
           next.port = opts[0];
           setCustomPort(false);
         }
+        if (sec === "ntls") next.flow = "";
         const keep = domainOptionsFor(row, sec).some((o) => o.domain === p.host.trim().toLowerCase());
         if (!keep && sec === "tls" && p.host && !p.host.includes(".")) next.host = root;
       }
@@ -472,7 +653,17 @@ function NodeConfigDialog({
             </Field>
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="Protocol">
-                <Select value={c.protocol} onValueChange={(v) => set("protocol", v as NodeConfig["protocol"])} disabled={reality}>
+                <Select
+                  value={c.protocol}
+                  onValueChange={(v) => {
+                    const protocol = v as NodeConfig["protocol"];
+                    if (protocol !== "vless") {
+                      setEncOn(false);
+                      setC((p) => ({ ...p, protocol, flow: "", vlessEncryption: "", vlessDecryption: "" }));
+                    } else set("protocol", protocol);
+                  }}
+                  disabled={reality}
+                >
                   <SelectTrigger aria-label="Protocol"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {CONFIG_PROTOCOLS.map((p) => <SelectItem key={p} value={p}>{p.toUpperCase()}</SelectItem>)}
@@ -484,7 +675,15 @@ function NodeConfigDialog({
                   value={c.transport}
                   onValueChange={(v) => {
                     const t = v as NodeConfig["transport"];
-                    setC((p) => ({ ...p, transport: t, path: t === initial.transport ? initial.path : generatedConfigPath(t), flow: p.security === "reality" && t === "tcp" ? "xtls-rprx-vision" : "" }));
+                    setC((p) => {
+                      const visionOk = p.protocol === "vless" && t === "tcp" && p.security !== "ntls";
+                      return {
+                        ...p,
+                        transport: t,
+                        path: t === initial.transport ? initial.path : generatedConfigPath(t),
+                        flow: visionOk ? p.flow || (p.security === "reality" ? "xtls-rprx-vision" : "") : "",
+                      };
+                    });
                   }}
                 >
                   <SelectTrigger aria-label="Transport"><SelectValue /></SelectTrigger>
@@ -627,6 +826,444 @@ function NodeConfigDialog({
               <Switch checked={c.enabled} onCheckedChange={(v) => set("enabled", v)} aria-label="Enabled" />
             </div>
           </section>
+
+          <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+            <div>
+              <h3 className="text-sm font-semibold">Transport options</h3>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {c.transport === "xhttp" && (
+                <Field label="xHTTP mode">
+                  <Select value={c.xhttpMode || "auto"} onValueChange={(v) => set("xhttpMode", v as NodeConfig["xhttpMode"])}>
+                    <SelectTrigger aria-label="xHTTP mode"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {XHTTP_MODES.map((m) => <SelectItem key={m} value={m}>{XHTTP_MODE_LABEL[m]}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">Clients must use the same xHTTP mode.</p>
+                </Field>
+              )}
+              {c.transport !== "tcp" && (
+                <Field label="Host header (optional)" error={err("headerHost")}>
+                  <Input
+                    aria-label="Host header"
+                    value={c.headerHost ?? ""}
+                    onChange={(e) => set("headerHost", e.target.value.trim().toLowerCase())}
+                    placeholder={c.host || root || "host.example.com"}
+                    className="font-mono"
+                  />
+                </Field>
+              )}
+              {c.transport === "grpc" && (
+                <div className="flex items-center justify-between gap-3 rounded-md border border-border/60 px-3 py-2">
+                  <div>
+                    <Label className="font-normal">gRPC multi mode</Label>
+                    <p className="text-xs text-muted-foreground">Server multiMode; turn off for single-stream gun only.</p>
+                  </div>
+                  <Switch checked={c.grpcMultiMode !== false} onCheckedChange={(v) => set("grpcMultiMode", v)} aria-label="gRPC multi mode" />
+                </div>
+              )}
+              {c.protocol === "vless" && c.transport === "tcp" && c.security !== "ntls" && (
+                <div className="flex items-center justify-between gap-3 rounded-md border border-border/60 px-3 py-2">
+                  <div>
+                    <Label className="font-normal">XTLS Vision flow</Label>
+                    <p className="text-xs text-muted-foreground">Applies xtls-rprx-vision to this TCP inbound and its links.</p>
+                  </div>
+                  <Switch
+                    checked={c.flow === "xtls-rprx-vision"}
+                    onCheckedChange={(v) => set("flow", v ? "xtls-rprx-vision" : "")}
+                    aria-label="XTLS Vision flow"
+                  />
+                </div>
+              )}
+            </div>
+            {c.protocol === "vless" && (
+              <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <Label className="font-medium">VLESS encryption</Label>
+                    <p className="text-xs text-muted-foreground">
+                      Post-quantum pair from <code className="font-mono">xray vlessenc</code> on the node. Off uses <code className="font-mono">none</code>.
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="gap-1"
+                      disabled={generatingEnc}
+                      onClick={() => void generateEnc()}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      {generatingEnc ? "Generating…" : "Generate on node"}
+                    </Button>
+                    <Switch
+                      checked={encOn}
+                      onCheckedChange={(v) => {
+                        setEncOn(v);
+                        if (!v) setC((p) => ({ ...p, vlessEncryption: "", vlessDecryption: "" }));
+                      }}
+                      aria-label="VLESS encryption"
+                    />
+                  </div>
+                </div>
+                {encOn && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Client encryption (link)" error={err("vlessEncryption")}>
+                      <Input
+                        aria-label="VLESS client encryption"
+                        value={c.vlessEncryption ?? ""}
+                        onChange={(e) => set("vlessEncryption", e.target.value.trim())}
+                        placeholder="mlkem768x25519plus..."
+                        className="font-mono"
+                      />
+                    </Field>
+                    <Field label="Server decryption (inbound)" error={err("vlessDecryption")}>
+                      <Input
+                        aria-label="VLESS server decryption"
+                        value={c.vlessDecryption ?? ""}
+                        onChange={(e) => set("vlessDecryption", e.target.value.trim())}
+                        placeholder="mlkem768x25519plus..."
+                        className="font-mono"
+                      />
+                    </Field>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+            <div>
+              <h3 className="text-sm font-semibold">Inbound core options</h3>
+              <p className="text-xs text-muted-foreground">
+                Written into this config's Xray inbound. Default leaves the node's existing behavior unchanged.
+              </p>
+            </div>
+            <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Sniffing</h4>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Default follows the node's routing/DNS/blocklist sniff decision; On and Off force it for this inbound.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Mode">
+                  <Select value={c.sniffingMode ?? "default"} onValueChange={(v) => set("sniffingMode", v as FeatureToggle)}>
+                    <SelectTrigger aria-label="Sniffing mode" className="bg-background">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {FEATURE_TOGGLES.map((m) => (
+                        <SelectItem key={m} value={m}>
+                          {FEATURE_TOGGLE_LABEL[m]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field label="Metadata only">
+                  <TriSelect
+                    label="Sniffing metadata only"
+                    value={c.sniffingMetadataOnly ?? "default"}
+                    onChange={(v) => set("sniffingMetadataOnly", v)}
+                    disabled={sniffOff}
+                  />
+                </Field>
+                <Field label="Route only">
+                  <TriSelect
+                    label="Sniffing route only"
+                    value={c.sniffingRouteOnly ?? "default"}
+                    onChange={(v) => set("sniffingRouteOnly", v)}
+                    disabled={sniffOff}
+                  />
+                </Field>
+              </div>
+              <Field label="Destination override" error={err("sniffingDestOverride")}>
+                <SniffDestPicker
+                  value={c.sniffingDestOverride ?? [...DEFAULT_SNIFF_DEST]}
+                  onChange={(v) => set("sniffingDestOverride", v)}
+                  disabled={sniffOff}
+                />
+              </Field>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <ListTextarea
+                  label="Domains excluded"
+                  ariaLabel="Sniffing domains excluded"
+                  value={c.sniffingDomainsExcluded ?? []}
+                  onChange={(v) => set("sniffingDomainsExcluded", v)}
+                  placeholder={"courier.push.apple.com\nregexp:.*\\.local"}
+                  error={err("sniffingDomainsExcluded")}
+                  disabled={sniffOff}
+                />
+                <ListTextarea
+                  label="IPs excluded"
+                  ariaLabel="Sniffing IPs excluded"
+                  value={c.sniffingIpsExcluded ?? []}
+                  onChange={(v) => set("sniffingIpsExcluded", v)}
+                  placeholder={"192.168.1.0/24\n2001:db8::/32"}
+                  error={err("sniffingIpsExcluded")}
+                  disabled={sniffOff}
+                />
+              </div>
+            </div>
+            <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Sockopt</h4>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Inbound stream socket options. Default keeps the node's fast sockopt; in Custom, Default on/off and blank numbers keep those defaults (Fast Open on, keepalive 30s / 15s, bbr).
+                </p>
+              </div>
+              <Field label="Mode">
+                <Select value={c.sockoptMode ?? "default"} onValueChange={(v) => set("sockoptMode", v as ConfigSockoptMode)}>
+                  <SelectTrigger aria-label="Sockopt mode" className="bg-background sm:max-w-sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SOCKOPT_MODES.map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {SOCKOPT_MODE_LABEL[m]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              {customSockopt && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="TCP Fast Open">
+                    <TriSelect
+                      label="TCP Fast Open"
+                      value={c.sockoptTcpFastOpen ?? "default"}
+                      onChange={(v) => set("sockoptTcpFastOpen", v)}
+                    />
+                  </Field>
+                  <Field label="Accept proxy protocol">
+                    <TriSelect
+                      label="Accept proxy protocol"
+                      value={c.sockoptAcceptProxyProtocol ?? "default"}
+                      onChange={(v) => set("sockoptAcceptProxyProtocol", v)}
+                    />
+                    {sharesFront(c) && (
+                      <p className="text-xs text-muted-foreground">
+                        Shared-front configs always keep acceptProxyProtocol on for the fallback.
+                      </p>
+                    )}
+                  </Field>
+                  <Field label="TCP congestion" error={err("sockoptTcpCongestion")}>
+                    <Input
+                      aria-label="TCP congestion"
+                      value={c.sockoptTcpCongestion ?? ""}
+                      onChange={(e) => set("sockoptTcpCongestion", e.target.value.trim().toLowerCase())}
+                      placeholder={DEFAULT_CONGESTION}
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                  <Field label="Keepalive idle (s)" error={err("sockoptTcpKeepAliveIdle")}>
+                    <Input
+                      aria-label="TCP keepalive idle"
+                      type="number"
+                      min={-1}
+                      max={86400}
+                      value={c.sockoptTcpKeepAliveIdle ?? ""}
+                      onChange={(e) => set("sockoptTcpKeepAliveIdle", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder="30 (node default)"
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                  <Field label="Keepalive interval (s)" error={err("sockoptTcpKeepAliveInterval")}>
+                    <Input
+                      aria-label="TCP keepalive interval"
+                      type="number"
+                      min={-1}
+                      max={86400}
+                      value={c.sockoptTcpKeepAliveInterval ?? ""}
+                      onChange={(e) => set("sockoptTcpKeepAliveInterval", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder="15 (node default)"
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                  <Field label="Window clamp" error={err("sockoptTcpWindowClamp")}>
+                    <Input
+                      aria-label="TCP window clamp"
+                      type="number"
+                      min={0}
+                      max={1048576}
+                      value={c.sockoptTcpWindowClamp ?? ""}
+                      onChange={(e) => set("sockoptTcpWindowClamp", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder="Blank = node default"
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                  <Field label="User timeout (ms)" error={err("sockoptTcpUserTimeout")}>
+                    <Input
+                      aria-label="TCP user timeout"
+                      type="number"
+                      min={0}
+                      max={3600000}
+                      value={c.sockoptTcpUserTimeout ?? ""}
+                      onChange={(e) => set("sockoptTcpUserTimeout", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder="Blank = node default"
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                </div>
+              )}
+            </div>
+            <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Port allocation</h4>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Inbound allocate: binding strategy by client IP and port, refreshed every N minutes. Default emits nothing. Current Xray releases dropped inbound allocate; use this only with an older pinned core.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Strategy">
+                  <Select
+                    value={c.allocateStrategy ?? "default"}
+                    onValueChange={(v) => set("allocateStrategy", v as ConfigAllocateStrategy)}
+                  >
+                    <SelectTrigger aria-label="Allocate strategy" className="bg-background">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {ALLOCATE_STRATEGIES.map((m) => (
+                        <SelectItem key={m} value={m}>
+                          {ALLOCATE_STRATEGY_LABEL[m]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                {allocateOn && (
+                  <>
+                    <Field label="Refresh (minutes)" error={err("allocateRefresh")}>
+                      <Input
+                        aria-label="Allocate refresh minutes"
+                        type="number"
+                        min={1}
+                        max={1440}
+                        value={c.allocateRefresh ?? ""}
+                        onChange={(e) => set("allocateRefresh", e.target.value === "" ? null : Number(e.target.value))}
+                        placeholder="Xray default 5"
+                        className="bg-background font-mono"
+                      />
+                    </Field>
+                    <Field label="Concurrency" error={err("allocateConcurrency")}>
+                      <Input
+                        aria-label="Allocate concurrency"
+                        type="number"
+                        min={1}
+                        max={1024}
+                        value={c.allocateConcurrency ?? ""}
+                        onChange={(e) => set("allocateConcurrency", e.target.value === "" ? null : Number(e.target.value))}
+                        placeholder="Xray default 3"
+                        className="bg-background font-mono"
+                      />
+                    </Field>
+                  </>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {c.transport !== "xhttp" ? (
+            <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+              <div>
+                <h3 className="text-sm font-semibold">Client mux (outbound)</h3>
+                <p className="text-xs text-muted-foreground">
+                  Classic Xray mux.cool is client-side only, so it is not written into the inbound. On/Off adds smux to generated Clash/Mihomo and sing-box profiles; Default omits it.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Mux mode">
+                  <Select value={c.muxMode ?? "default"} onValueChange={(v) => set("muxMode", v as FeatureToggle)}>
+                    <SelectTrigger aria-label="Client mux mode" className="bg-background">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {FEATURE_TOGGLES.map((m) => (
+                        <SelectItem key={m} value={m}>
+                          {FEATURE_TOGGLE_LABEL[m]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                {c.muxMode === "on" && (
+                  <Field label="Mux concurrency" error={err("muxConcurrency")}>
+                    <Input
+                      aria-label="Client mux concurrency"
+                      type="number"
+                      min={1}
+                      max={MUX_MAX_CONCURRENCY}
+                      value={c.muxConcurrency ?? ""}
+                      onChange={(e) => set("muxConcurrency", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder={`Default (${DEFAULT_MUX_CONCURRENCY})`}
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                )}
+              </div>
+            </section>
+          ) : xmuxAvailable ? (
+            <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold">XHTTP XMUX</h3>
+                  <p className="text-xs text-muted-foreground">
+                    XHTTP multiplexes streams itself and rejects classic mux.cool. On sends an <code className="font-mono">extra.xmux</code> payload on VLESS/Trojan share links; Clash/sing-box profiles do not carry it. Default omits it.
+                  </p>
+                </div>
+                <Switch
+                  checked={xmuxOn}
+                  onCheckedChange={(v) => set("xmuxMode", v ? "on" : "default")}
+                  aria-label="XHTTP XMUX override"
+                />
+              </div>
+              {xmuxOn && (
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <Field label="maxConcurrency" error={err("xmuxMaxConcurrency")}>
+                    <Input aria-label="XMUX maxConcurrency" value={c.xmuxMaxConcurrency ?? XMUX_DEFAULTS.maxConcurrency} onChange={(e) => set("xmuxMaxConcurrency", e.target.value.trim())} placeholder={XMUX_DEFAULTS.maxConcurrency} className="bg-background font-mono" />
+                  </Field>
+                  <Field label="maxConnections" error={err("xmuxMaxConnections")}>
+                    <Input aria-label="XMUX maxConnections" value={c.xmuxMaxConnections ?? XMUX_DEFAULTS.maxConnections} onChange={(e) => set("xmuxMaxConnections", e.target.value.trim())} placeholder={XMUX_DEFAULTS.maxConnections} className="bg-background font-mono" />
+                  </Field>
+                  <Field label="cMaxReuseTimes" error={err("xmuxCMaxReuseTimes")}>
+                    <Input aria-label="XMUX cMaxReuseTimes" value={c.xmuxCMaxReuseTimes ?? XMUX_DEFAULTS.cMaxReuseTimes} onChange={(e) => set("xmuxCMaxReuseTimes", e.target.value.trim())} placeholder={XMUX_DEFAULTS.cMaxReuseTimes} className="bg-background font-mono" />
+                  </Field>
+                  <Field label="hMaxRequestTimes" error={err("xmuxHMaxRequestTimes")}>
+                    <Input aria-label="XMUX hMaxRequestTimes" value={c.xmuxHMaxRequestTimes ?? XMUX_DEFAULTS.hMaxRequestTimes} onChange={(e) => set("xmuxHMaxRequestTimes", e.target.value.trim())} placeholder={XMUX_DEFAULTS.hMaxRequestTimes} className="bg-background font-mono" />
+                  </Field>
+                  <Field label="hMaxReusableSecs" error={err("xmuxHMaxReusableSecs")}>
+                    <Input aria-label="XMUX hMaxReusableSecs" value={c.xmuxHMaxReusableSecs ?? XMUX_DEFAULTS.hMaxReusableSecs} onChange={(e) => set("xmuxHMaxReusableSecs", e.target.value.trim())} placeholder={XMUX_DEFAULTS.hMaxReusableSecs} className="bg-background font-mono" />
+                  </Field>
+                  <Field label="hKeepAlivePeriod (s)" error={err("xmuxHKeepAlivePeriod")}>
+                    <Input
+                      aria-label="XMUX hKeepAlivePeriod"
+                      type="number"
+                      min={-1}
+                      max={86400}
+                      value={c.xmuxHKeepAlivePeriod ?? XMUX_DEFAULTS.hKeepAlivePeriod}
+                      onChange={(e) => set("xmuxHKeepAlivePeriod", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder={String(XMUX_DEFAULTS.hKeepAlivePeriod)}
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                </div>
+              )}
+              <p className="text-xs text-muted-foreground">
+                Numbers or ranges (e.g. 16-32). All six values are sent when enabled; hKeepAlivePeriod -1 disables keepalive.
+              </p>
+            </section>
+          ) : (
+            <section className="space-y-2 rounded-xl border border-border/70 bg-muted/10 p-4">
+              <h3 className="text-sm font-semibold">XHTTP XMUX</h3>
+              <p className="text-xs text-muted-foreground">
+                VMess share links have no extra parameter, so XMUX cannot be delivered through this config's subscription link.
+              </p>
+            </section>
+          )}
 
           {reality && (
               <section className="space-y-4 rounded-xl border border-primary/25 bg-primary/5 p-4">

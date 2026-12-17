@@ -14,6 +14,7 @@ Local inbound map (127.0.0.1):
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
 import pathlib
 import re
@@ -1141,8 +1142,165 @@ def build(users: list[dict] | None, policy: dict | None = None) -> dict:
 
 
 CUSTOM_TRANSPORTS = {"ws", "grpc", "tcp", "httpupgrade", "xhttp"}
+CUSTOM_XHTTP_MODES = ("auto", "packet-up", "stream-up", "stream-one")
+_CUSTOM_SECRET_RE = re.compile(r"^[A-Za-z0-9._+/-]{1,2048}={0,2}$")
+_CUSTOM_HEADER_HOST_RE = re.compile(r"^[a-z0-9.-]{1,253}(?::\d{1,5})?$")
+_CUSTOM_SNIFF_PROTOCOLS = ("http", "tls", "quic", "fakedns")
+_CUSTOM_SNIFF_DEFAULT = ["http", "tls", "quic"]
+_CUSTOM_CONGESTION_RE = re.compile(r"^[a-z0-9_]{1,24}$")
+_CUSTOM_DOMAIN_RULE_RE = re.compile(r"^[a-z0-9*_.-]{1,253}$", re.IGNORECASE)
+_CUSTOM_REGEXP_RULE_RE = re.compile(r"^regexp:.+$", re.IGNORECASE)
+_XMUX_RANGE_RE = re.compile(r"^(?:0|[1-9]\d{0,6})(?:-(?:0|[1-9]\d{0,6}))?$")
+_XMUX_DEFAULTS = {
+    "maxConcurrency": "16-32",
+    "maxConnections": "0",
+    "cMaxReuseTimes": "0",
+    "hMaxRequestTimes": "600-900",
+    "hMaxReusableSecs": "1800-3000",
+    "hKeepAlivePeriod": 0,
+}
 LAST_BUILD_ERRORS: dict[str, str] = {}
 _CFG_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+
+def _clean_header_host(value: object) -> str:
+    s = str(value or "").strip().lower()
+    if not s or not _CUSTOM_HEADER_HOST_RE.fullmatch(s):
+        return ""
+    host, _, port = s.partition(":")
+    if not _SNI_RE.fullmatch(host):
+        return ""
+    if port and not (port.isdigit() and 1 <= int(port) <= 65535):
+        return ""
+    return s
+
+
+def _clean_secret(value: object) -> str:
+    s = str(value or "").strip()
+    if not s or s.lower() == "none":
+        return ""
+    return s if _CUSTOM_SECRET_RE.fullmatch(s) else ""
+
+
+def _clean_toggle(value: object) -> str:
+    s = str(value or "").strip().lower()
+    return s if s in ("on", "off") else "default"
+
+
+def _clean_sockopt_mode(value: object) -> str:
+    s = str(value or "").strip().lower()
+    return s if s in ("custom", "off") else "default"
+
+
+def _clean_allocate_strategy(value: object) -> str:
+    s = str(value or "").strip().lower()
+    return s if s in ("always", "random") else "default"
+
+
+def _clean_opt_int(value: object, lo: int, hi: int) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, float):
+        if not value.is_integer():
+            return None
+        value = int(value)
+    if isinstance(value, str):
+        value = value.strip()
+        if not re.fullmatch(r"-?\d+", value):
+            return None
+        value = int(value)
+    if not isinstance(value, int):
+        return None
+    return value if lo <= value <= hi else None
+
+
+def _clean_sniff_dest(value: object) -> list[str]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip().lower()
+        if s in _CUSTOM_SNIFF_PROTOCOLS and s not in out:
+            out.append(s)
+    return out or list(_CUSTOM_SNIFF_DEFAULT)
+
+
+def _clean_domain_rules(value: object) -> list[str]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip()
+        if not s or len(s) > 512 or s in out:
+            continue
+        if _CUSTOM_REGEXP_RULE_RE.fullmatch(s) or _CUSTOM_DOMAIN_RULE_RE.fullmatch(s):
+            out.append(s)
+    return out[:64]
+
+
+def _valid_ip_rule(s: str) -> bool:
+    try:
+        if "/" in s:
+            ipaddress.ip_network(s, strict=False)
+        else:
+            ipaddress.ip_address(s)
+        return True
+    except ValueError:
+        return False
+
+
+def _clean_ip_rules(value: object) -> list[str]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip()
+        if not s or s in out or not _valid_ip_rule(s):
+            continue
+        out.append(s)
+    return out[:64]
+
+
+def _clean_congestion(value: object) -> str:
+    s = str(value or "").strip().lower()
+    return s if _CUSTOM_CONGESTION_RE.fullmatch(s) else ""
+
+
+def _clean_xmux_range(value: object, fallback: str) -> str:
+    s = str(value or "").strip()
+    return s if _XMUX_RANGE_RE.fullmatch(s) else fallback
+
+
+def _custom_core_fields(c: dict, transport: str, proto: str) -> dict:
+    allocate = _clean_allocate_strategy(c.get("allocateStrategy"))
+    mux_mode = "default" if transport == "xhttp" else _clean_toggle(c.get("muxMode"))
+    xmux_on = transport == "xhttp" and proto != "vmess" and str(c.get("xmuxMode") or "").strip().lower() == "on"
+    keep_alive = _clean_opt_int(c.get("xmuxHKeepAlivePeriod"), -1, 86400)
+    return {
+        "sniffingMode": _clean_toggle(c.get("sniffingMode")),
+        "sniffingDestOverride": _clean_sniff_dest(c.get("sniffingDestOverride")),
+        "sniffingMetadataOnly": _clean_toggle(c.get("sniffingMetadataOnly")),
+        "sniffingRouteOnly": _clean_toggle(c.get("sniffingRouteOnly")),
+        "sniffingDomainsExcluded": _clean_domain_rules(c.get("sniffingDomainsExcluded")),
+        "sniffingIpsExcluded": _clean_ip_rules(c.get("sniffingIpsExcluded")),
+        "sockoptMode": _clean_sockopt_mode(c.get("sockoptMode")),
+        "sockoptTcpFastOpen": _clean_toggle(c.get("sockoptTcpFastOpen")),
+        "sockoptTcpCongestion": _clean_congestion(c.get("sockoptTcpCongestion")),
+        "sockoptTcpKeepAliveIdle": _clean_opt_int(c.get("sockoptTcpKeepAliveIdle"), -1, 86400),
+        "sockoptTcpKeepAliveInterval": _clean_opt_int(c.get("sockoptTcpKeepAliveInterval"), -1, 86400),
+        "sockoptAcceptProxyProtocol": _clean_toggle(c.get("sockoptAcceptProxyProtocol")),
+        "sockoptTcpWindowClamp": _clean_opt_int(c.get("sockoptTcpWindowClamp"), 0, 1048576),
+        "sockoptTcpUserTimeout": _clean_opt_int(c.get("sockoptTcpUserTimeout"), 0, 3600000),
+        "allocateStrategy": allocate,
+        "allocateRefresh": _clean_opt_int(c.get("allocateRefresh"), 1, 1440) if allocate != "default" else None,
+        "allocateConcurrency": _clean_opt_int(c.get("allocateConcurrency"), 1, 1024) if allocate != "default" else None,
+        "muxMode": mux_mode,
+        "muxConcurrency": _clean_opt_int(c.get("muxConcurrency"), 1, 128) if mux_mode == "on" else None,
+        "xmuxMode": "on" if xmux_on else "default",
+        "xmuxMaxConcurrency": _clean_xmux_range(c.get("xmuxMaxConcurrency"), _XMUX_DEFAULTS["maxConcurrency"]) if xmux_on else _XMUX_DEFAULTS["maxConcurrency"],
+        "xmuxMaxConnections": _clean_xmux_range(c.get("xmuxMaxConnections"), _XMUX_DEFAULTS["maxConnections"]) if xmux_on else _XMUX_DEFAULTS["maxConnections"],
+        "xmuxCMaxReuseTimes": _clean_xmux_range(c.get("xmuxCMaxReuseTimes"), _XMUX_DEFAULTS["cMaxReuseTimes"]) if xmux_on else _XMUX_DEFAULTS["cMaxReuseTimes"],
+        "xmuxHMaxRequestTimes": _clean_xmux_range(c.get("xmuxHMaxRequestTimes"), _XMUX_DEFAULTS["hMaxRequestTimes"]) if xmux_on else _XMUX_DEFAULTS["hMaxRequestTimes"],
+        "xmuxHMaxReusableSecs": _clean_xmux_range(c.get("xmuxHMaxReusableSecs"), _XMUX_DEFAULTS["hMaxReusableSecs"]) if xmux_on else _XMUX_DEFAULTS["hMaxReusableSecs"],
+        "xmuxHKeepAlivePeriod": (keep_alive if keep_alive is not None else _XMUX_DEFAULTS["hKeepAlivePeriod"]) if xmux_on else _XMUX_DEFAULTS["hKeepAlivePeriod"],
+    }
 
 
 def reserved_ports(env: dict | None = None) -> set[int]:
@@ -1232,6 +1390,19 @@ def custom_configs_detailed(policy: dict | None, env: dict | None = None) -> tup
             errors[cid] = f"config {name!r}: port {port} is out of range"
             continue
         entry = {**c, "id": cid, "protocol": proto, "transport": transport, "security": security, "port": port}
+        xmode = str(c.get("xhttpMode") or "auto").strip().lower()
+        entry["xhttpMode"] = xmode if transport == "xhttp" and xmode in CUSTOM_XHTTP_MODES else "auto"
+        entry["headerHost"] = "" if transport == "tcp" else _clean_header_host(c.get("headerHost"))
+        entry["grpcMultiMode"] = c.get("grpcMultiMode") is not False
+        if proto == "vless":
+            enc = _clean_secret(c.get("vlessEncryption"))
+            dec = _clean_secret(c.get("vlessDecryption"))
+            entry["vlessEncryption"] = enc if enc and dec else ""
+            entry["vlessDecryption"] = dec if enc and dec else ""
+        else:
+            entry["vlessEncryption"] = ""
+            entry["vlessDecryption"] = ""
+        entry.update(_custom_core_fields(c, transport, proto))
         if security == "reality":
             if proto != "vless" or transport not in REALITY_TRANSPORTS:
                 errors[cid] = f"config {name!r}: REALITY needs VLESS over TCP, xHTTP or gRPC"
@@ -1288,20 +1459,101 @@ def custom_configs(policy: dict | None, env: dict | None = None) -> tuple[list[d
     return ok, list(errors.values())
 
 
+def _custom_sniffing(c: dict, sniff: bool) -> dict:
+    mode = c.get("sniffingMode") or "default"
+    if mode == "off":
+        return {"enabled": False, "destOverride": list(_CUSTOM_SNIFF_DEFAULT)}
+    out: dict = {
+        "enabled": True if mode == "on" else bool(sniff),
+        "destOverride": list(c.get("sniffingDestOverride") or _CUSTOM_SNIFF_DEFAULT),
+    }
+    for field, key in (("sniffingMetadataOnly", "metadataOnly"), ("sniffingRouteOnly", "routeOnly")):
+        toggle = c.get(field) or "default"
+        if toggle == "on":
+            out[key] = True
+        elif toggle == "off":
+            out[key] = False
+    domains = c.get("sniffingDomainsExcluded") or []
+    if domains:
+        out["domainsExcluded"] = list(domains)
+    ips = c.get("sniffingIpsExcluded") or []
+    if ips:
+        out["ipsExcluded"] = list(ips)
+    return out
+
+
+def _custom_sockopt(c: dict) -> dict | None:
+    mode = c.get("sockoptMode") or "default"
+    if mode == "off":
+        return None
+    out = dict(FAST_SOCKOPT)
+    if mode != "custom":
+        return out
+    for field, key in (("sockoptTcpFastOpen", "tcpFastOpen"), ("sockoptAcceptProxyProtocol", "acceptProxyProtocol")):
+        toggle = c.get(field) or "default"
+        if toggle == "on":
+            out[key] = True
+        elif toggle == "off":
+            out[key] = False
+    congestion = _clean_congestion(c.get("sockoptTcpCongestion"))
+    if congestion:
+        out["tcpcongestion"] = congestion
+    for field, key in (
+        ("sockoptTcpKeepAliveIdle", "tcpKeepAliveIdle"),
+        ("sockoptTcpKeepAliveInterval", "tcpKeepAliveInterval"),
+        ("sockoptTcpWindowClamp", "tcpWindowClamp"),
+        ("sockoptTcpUserTimeout", "tcpUserTimeout"),
+    ):
+        value = c.get(field)
+        if isinstance(value, int) and not isinstance(value, bool):
+            out[key] = value
+    return out
+
+
+def _custom_allocate(c: dict) -> dict | None:
+    strategy = c.get("allocateStrategy") or "default"
+    if strategy not in ("always", "random"):
+        return None
+    out: dict = {"strategy": strategy}
+    for field, key in (("allocateRefresh", "refresh"), ("allocateConcurrency", "concurrency")):
+        value = c.get(field)
+        if isinstance(value, int) and not isinstance(value, bool):
+            out[key] = value
+    return out
+
+
 def _custom_stream(c: dict, tls: tuple[str, str] | None, reality_key: str = "") -> dict:
     transport = c["transport"]
     path = str(c.get("path") or "").strip()
+    hh = _clean_header_host(c.get("headerHost"))
     if transport == "ws":
-        stream = {"network": "ws", "wsSettings": {"path": path or "/", "headers": {}}}
+        ws: dict = {"path": path or "/", "headers": {}}
+        if hh:
+            ws["host"] = hh
+        stream = {"network": "ws", "wsSettings": ws}
     elif transport == "httpupgrade":
-        stream = {"network": "httpupgrade", "httpupgradeSettings": {"path": path or "/"}}
+        hu: dict = {"path": path or "/"}
+        if hh:
+            hu["host"] = hh
+        stream = {"network": "httpupgrade", "httpupgradeSettings": hu}
     elif transport == "grpc":
-        stream = {"network": "grpc", "grpcSettings": {"serviceName": path.lstrip("/") or "grpc", "multiMode": True}}
+        stream = {
+            "network": "grpc",
+            "grpcSettings": {
+                "serviceName": path.lstrip("/") or "grpc",
+                "multiMode": c.get("grpcMultiMode") is not False,
+            },
+        }
     elif transport == "xhttp":
-        stream = {"network": "xhttp", "xhttpSettings": {"path": path or "/", "mode": "auto"}}
+        xh: dict = {"path": path or "/", "mode": c.get("xhttpMode") if c.get("xhttpMode") in CUSTOM_XHTTP_MODES else "auto"}
+        if hh:
+            xh["host"] = hh
+        stream = {"network": "xhttp", "xhttpSettings": xh}
     else:
         stream = {"network": "tcp", "tcpSettings": {"header": {"type": "none"}}}
-    stream["sockopt"] = dict(FAST_SOCKOPT)
+    sockopt = _custom_sockopt(c)
+    if sockopt is not None:
+        stream["sockopt"] = sockopt
     if c.get("shared"):
         return stream
     if c.get("security") == "reality" and reality_key:
@@ -1372,27 +1624,32 @@ def custom_inbounds(users: list[dict], policy: dict | None, sniff: bool = False,
             if c["protocol"] == "vless":
                 flow = str(c.get("flow") or "")
                 entry["flow"] = ""
-                if c["security"] == "reality" and c["transport"] == "tcp":
-                    entry["level"] = REALITY_TCP_USER_LEVEL
+                if c["transport"] == "tcp" and c["security"] in ("reality", "tls"):
+                    if c["security"] == "reality":
+                        entry["level"] = REALITY_TCP_USER_LEVEL
                     if flow in ("xtls-rprx-vision", "xtls-rprx-vision-udp443"):
                         entry["flow"] = "xtls-rprx-vision"
             clients.append(entry)
         settings: dict = {"clients": clients}
         if c["protocol"] == "vless":
-            settings["decryption"] = "none"
+            settings["decryption"] = _clean_secret(c.get("vlessDecryption")) or "none"
         elif c["protocol"] == "vmess":
             settings["disableInsecureEncryption"] = False
         shared = bool(c.get("shared"))
-        out.append({
+        inbound = {
             "tag": f"cfg-{c['id']}",
             "listen": "127.0.0.1" if shared else "0.0.0.0",
             "port": c["listenPort"] if shared else c["port"],
             "protocol": c["protocol"],
             "settings": settings,
             "streamSettings": _custom_stream(c, tls, rkey),
-            "sniffing": {"enabled": sniff, "destOverride": ["http", "tls", "quic"]},
+            "sniffing": _custom_sniffing(c, sniff),
             "_shared": {"port": c["port"], "path": c.get("path"), "security": c["security"]} if shared else None,
-        })
+        }
+        allocate = _custom_allocate(c)
+        if allocate is not None:
+            inbound["allocate"] = allocate
+        out.append(inbound)
     return out
 
 

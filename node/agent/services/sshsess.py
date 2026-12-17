@@ -36,7 +36,7 @@ import threading
 import time
 import urllib.parse
 
-from ..ssh_namespace import LOGIN_PREFIX, PREVIOUS_LOGIN_PREFIX
+from ..ssh_namespace import ALL_LOGIN_PREFIXES
 
 STATE_DIR = pathlib.Path("/var/lib/autoscript-node")
 REGISTRY = STATE_DIR / "ssh-logins.json"
@@ -176,7 +176,7 @@ def _login_to_panel() -> dict[str, str]:
                 if panel_name:
                     out.setdefault(name, panel_name)
                     continue
-            _pre = next((x for x in (LOGIN_PREFIX, PREVIOUS_LOGIN_PREFIX, "grvpn-") if name.startswith(x)), "")
+            _pre = next((x for x in ALL_LOGIN_PREFIXES if name.lower().startswith(x)), "")
             if _pre:
                 guessed = name[len(_pre):]
                 # A hash-suffixed login is irreversible, so the truncated stem

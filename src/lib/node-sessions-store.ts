@@ -65,7 +65,7 @@ export function freshConnections(rows: LiveConnection[], observedAt: number, now
   });
 }
 
-/** Node session rows carry the LOGIN name, which for SSH is `vortexa-<user>`
+/** Node session rows carry the LOGIN name, which for SSH is `reignovax-<user>`
  *  and for Xray can be the client email. Match all of those shapes so every
  *  row resolves to a real account instead of showing a bare string. */
 export function matchAccount(accounts: Account[], user: string): Account | undefined {

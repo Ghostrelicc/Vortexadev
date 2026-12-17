@@ -189,9 +189,8 @@ def _expiry_date(raw) -> str:
         return ""
 
 
-from ..ssh_namespace import LOGIN_PREFIX, PREVIOUS_LOGIN_PREFIX
+from ..ssh_namespace import ALL_LOGIN_PREFIXES, LEGACY_LOGIN_PREFIXES, LOGIN_PREFIX
 
-STALE_PREFIXES = (PREVIOUS_LOGIN_PREFIX, "grvpn-")
 # System users other node services run as. They share the old `grvpn-` prefix,
 # so the stale sweep used to delete them — deleting `grvpn-mtproto` made the
 # Telegram proxy unit fail with 217/USER ("Failed to determine user
@@ -217,14 +216,14 @@ def _sweepable(name: str, uid: int, keep: set[str], uid_min: int | None = None) 
     panel logins are always regular users, so a system uid is never ours."""
     if name in SERVICE_ACCOUNTS or name in keep:
         return False
-    if not name.startswith((LOGIN_PREFIX, *STALE_PREFIXES)):
+    if not name.startswith(ALL_LOGIN_PREFIXES):
         return False
     return uid >= (_uid_min() if uid_min is None else uid_min)
 
 
 def _strip_login_prefix(name: str) -> str:
     n = str(name or "").strip()
-    prefixes = (LOGIN_PREFIX, *STALE_PREFIXES)
+    prefixes = ALL_LOGIN_PREFIXES
     while True:
         prefix = next((pre for pre in prefixes if n.lower().startswith(pre)), None)
         if not prefix:
@@ -246,20 +245,35 @@ def _login_name(username: str, account_id: str | None = None) -> str:
     """Return the same collision-safe Linux login the master panel derives.
 
     LOGIN vs IDENTITY: the Linux login is the human-readable
-    `vortexa-<username>` — that is the only thing a client types, so it must
-    stay recognisable and predictable. It is NOT an identity: every counter,
-    session row and quota ledger is keyed by the account's stable UUID
-    (`accountId`), which is what this agent reports back. Reusing a deleted
-    username therefore reuses the login string but never the old account's
-    data, because the UUID differs.
+    `reignovax-<username>` — that is what new clients type, so it must stay
+    recognisable and predictable. Older prefixes remain valid aliases for
+    existing accounts. It is NOT an identity: every counter, session row and
+    quota ledger is keyed by the account's stable UUID (`accountId`), which is
+    what this agent reports back. Reusing a deleted username therefore reuses
+    the login string but never the old account's data, because the UUID
+    differs.
 
     `account_id` is accepted (and ignored) so older call sites keep working.
     """
     return _prefixed(_strip_login_prefix(username), LOGIN_PREFIX)
 
 
+def _legacy_login_names(username: str) -> list[str]:
+    stem = _strip_login_prefix(username)
+    return [_prefixed(stem, prefix) for prefix in LEGACY_LOGIN_PREFIXES]
+
+
+def _login_names(username: str) -> list[str]:
+    """Canonical login plus every legacy spelling for the same username."""
+    out: list[str] = []
+    for name in (_login_name(username), *_legacy_login_names(username)):
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
 def _is_panel_managed(name: str) -> bool:
-    if name.startswith(LOGIN_PREFIX):
+    if name.startswith(ALL_LOGIN_PREFIXES):
         return True
     try:
         return "GRVPN panel" in pwd.getpwnam(name).pw_gecos
@@ -550,11 +564,19 @@ def apply_users(users: list[dict], blocked: dict[str, str] | None = None) -> lis
         # heartbeat can report SSH bytes under the name the panel expects.
         logins[panel_name] = str(name)
 
-        # `vortexa-<username>` is the ONLY accepted login, so a client can
-        # never authenticate as a name the gate/usage registry does not track,
-        # and no orphan home survives into a recreated account.
+        # The canonical `reignovax-<username>` login (plus existing legacy
+        # aliases for the same account) is the ONLY accepted login, so a client
+        # can never authenticate as a name the gate/usage registry does not
+        # track, and no orphan home survives into a recreated account.
         shell = login_shell_path() or "/bin/false"
         names = [name]
+        for legacy in _legacy_login_names(panel_name):
+            try:
+                entry = pwd.getpwnam(legacy)
+            except KeyError:
+                continue
+            if "GRVPN panel" in (entry.pw_gecos or ""):
+                names.append(legacy)
 
         made_any = False
         for login in names:
@@ -579,22 +601,25 @@ def apply_users(users: list[dict], blocked: dict[str, str] | None = None) -> lis
     except Exception as exc:  # noqa: BLE001
         log.error("ssh login registry update failed: %s", exc)
 
-    # Reconcile: any panel-managed vortexa-* Linux account the panel no longer
-    # grants to this node is DELETED (home included). Without this a deleted
-    # user survived on the node, and a brand-new account created later with the
-    # same username inherited the old home, shell state and shadow entry
-    # instead of starting clean. Leftover grvpn-* accounts from older builds
-    # are NOT migrated — they are swept here as stale too.
-    # `blocked` is username-keyed; keep the login spelling so a blocked (but
+    # Reconcile: any panel-managed Linux account the panel no longer grants to
+    # this node is DELETED (home included). Without this a deleted user
+    # survived on the node, and a brand-new account created later with the same
+    # username inherited the old home, shell state and shadow entry instead of
+    # starting clean. Existing legacy-prefix logins for active accounts are
+    # kept as compatibility aliases; all other legacy accounts are swept.
+    # `blocked` is username-keyed; keep the login spellings so a blocked (but
     # still existing) account is not swept away by the reconciler.
-    keep = set(wanted) | {_login_name(str(n)) for n in blocked}
-    keep |= {_login_name(str(u.get("username") or ""), u.get("accountId")) for u in users}
+    keep = set(wanted)
+    for n in blocked:
+        keep.update(_login_names(str(n)))
+    for u in users:
+        keep.update(_login_names(str(u.get("username") or "")))
     swept: list[str] = []
     try:
         uid_min = _uid_min()
         for entry in pwd.getpwall():
             name = entry.pw_name
-            if name.startswith(PREVIOUS_LOGIN_PREFIX) and (failures or "GRVPN panel" not in entry.pw_gecos):
+            if name.startswith(LEGACY_LOGIN_PREFIXES) and (failures or "GRVPN panel" not in entry.pw_gecos):
                 continue
             if not _sweepable(name, entry.pw_uid, keep, uid_min):
                 continue
@@ -618,7 +643,7 @@ def apply_users(users: list[dict], blocked: dict[str, str] | None = None) -> lis
     # Quota / expiry cutoff decided locally: lock instead of delete so the
     # account comes straight back when the panel tops it up.
     for panel_name in blocked:
-        spellings = {_login_name(str(panel_name))}
+        spellings = set(_login_names(str(panel_name)))
         # Resolve the exact login through the registry as well.
         try:
             from . import sshsess
@@ -652,7 +677,7 @@ def remove_users(names: list[str]) -> None:
         panel_name = str(name).strip()
         if not panel_name:
             continue
-        spellings = {_login_name(panel_name)}
+        spellings = set(_login_names(panel_name))
         # Logins are derived from the ACCOUNT ID, which a plain username list
         # cannot reproduce — the persisted registry is the only way back to it.
         try:

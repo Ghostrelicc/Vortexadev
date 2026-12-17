@@ -7,6 +7,7 @@ import re
 import pathlib
 import shutil
 import subprocess
+import threading
 import time
 
 
@@ -669,14 +670,48 @@ def list_versions(limit: int = 30) -> list[str]:
         return []
 
 
-def install_version(tag: str) -> dict:
-    """Install (upgrade or downgrade) Xray-core to `tag`. Returns a result dict
-    with the version before/after plus installer output tail."""
-    before = version()
-    want = (tag or "").strip().lstrip("v")
-    if not want:
-        return {"ok": False, "error": "no version given", "before": before, "after": before}
+def vlessenc() -> dict:
+    """Generate VLESS Encryption client/server token pairs with this node's
+    Xray binary (`xray vlessenc`). Every pair the command prints is returned;
+    the preferred choice is the post-quantum ML-KEM-768 pair when present."""
+    import re
+    if not shutil.which("xray"):
+        return {"ok": False, "error": "Xray is not installed on this node", "pairs": []}
+    try:
+        r = subprocess.run(["xray", "vlessenc"], capture_output=True, text=True, timeout=25)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "xray vlessenc failed: %s" % type(e).__name__, "pairs": []}
+    out = (r.stdout or "") + "\n" + (r.stderr or "")
+    tokens = list(re.finditer(r'"(decryption|encryption)"\s*:\s*"([^"]+)"', out))
+    pairs: list[dict] = []
+    pending: tuple[str, int] | None = None
+    for m in tokens:
+        kind, val = m.group(1), m.group(2).strip()
+        if kind == "decryption":
+            pending = (val, m.start())
+        elif pending:
+            dec, start = pending
+            head = out[max(0, start - 400):start]
+            mk = head.rfind("ML-KEM-768")
+            x2 = head.rfind("X25519")
+            label = "ML-KEM-768" if mk > x2 else ("X25519" if x2 >= 0 else "")
+            pairs.append({"decryption": dec, "encryption": val, "label": label})
+            pending = None
+    if not pairs:
+        return {
+            "ok": False,
+            "error": "xray vlessenc returned no token pair (update Xray-core on this node)",
+            "pairs": [],
+        }
+    preferred = next((p for p in pairs if "ML-KEM" in p["label"]), pairs[0])
+    return {"ok": True, "pairs": pairs, "pair": preferred, "version": version()}
 
+
+_INSTALL_LOCK = threading.Lock()
+_XRAY_BIN = "/usr/local/bin/xray"
+
+
+def _run_xray_installer(want: str) -> tuple[int, str]:
     script = (
         "set -o pipefail; "
         "curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh "
@@ -709,18 +744,97 @@ def install_version(tag: str) -> dict:
     if rc != 0:
         try:
             r = subprocess.run(["bash", "-lc", script], capture_output=True, text=True, timeout=600)
+            rc = r.returncode
             out += (r.stdout or "") + (r.stderr or "")
         except Exception as e:  # noqa: BLE001
             out += "installer failed: %s\n" % e
-    log = out.strip().splitlines()[-25:]
-    restart()
-    after = version()
-    ok = after == want
-    return {
-        "ok": ok,
-        "before": before,
-        "after": after,
-        "requested": want,
-        "log": "\n".join(log),
-        "error": "" if ok else "installer finished but version is %s" % (after or "unknown"),
-    }
+    return rc, out
+
+
+def install_version(tag: str) -> dict:
+    """Install (upgrade or downgrade) Xray-core to `tag`.
+
+    The previous binary is kept as a rollback copy: if the installer does not
+    produce the requested version, the config no longer validates, or Xray does
+    not come back up, the old binary is restored and the service restarted so a
+    bad release can never leave a node offline. Returns before/after, log tail
+    and a rollback flag."""
+    before = version()
+    want = (tag or "").strip().lstrip("v")
+    if not want:
+        return {"ok": False, "error": "no version given", "before": before, "after": before, "rolledBack": False}
+    if not re.fullmatch(r"[0-9A-Za-z._-]{1,32}", want):
+        return {"ok": False, "error": "invalid version tag", "before": before, "after": before, "rolledBack": False}
+    if not _INSTALL_LOCK.acquire(blocking=False):
+        return {
+            "ok": False, "error": "another Xray install is already running on this node",
+            "before": before, "after": before, "rolledBack": False,
+        }
+
+    backup = ""
+    try:
+        binary = shutil.which("xray") or _XRAY_BIN
+        if os.path.isfile(binary):
+            backup = os.path.join(tempfile.gettempdir(), "xray-backup-%d" % os.getpid())
+            try:
+                shutil.copy2(binary, backup)
+            except OSError:
+                backup = ""
+        rc, out = _run_xray_installer(want)
+        after = version()
+        problems: list[str] = []
+        if rc != 0:
+            problems.append("installer exited with code %d" % rc)
+        if after != want:
+            problems.append("installer finished but version is %s" % (after or "unknown"))
+        ok_cfg, cfg_err = config_valid()
+        if not ok_cfg:
+            problems.append("config check failed: %s" % (cfg_err or "unknown"))
+        if not problems:
+            from . import svcoff
+            if not svcoff.is_off("xray"):
+                restart()
+                if not wait_until_up(20.0):
+                    problems.append("xray did not come back up after restart")
+        log = out.strip().splitlines()[-25:]
+        if problems:
+            err = "; ".join(problems)
+            rolled = False
+            if backup:
+                try:
+                    shutil.copy2(backup, binary)
+                    os.chmod(binary, 0o755)
+                    from . import svcoff
+                    if not svcoff.is_off("xray"):
+                        restart()
+                        wait_until_up(15.0)
+                    rolled = version() == before
+                except Exception as e:  # noqa: BLE001
+                    err += "; rollback failed: %s" % e
+            if rolled:
+                err += " (rolled back to %s)" % before
+            return {
+                "ok": False,
+                "before": before,
+                "after": version(),
+                "requested": want,
+                "log": "\n".join(log),
+                "error": err,
+                "rolledBack": rolled,
+            }
+        return {
+            "ok": True,
+            "before": before,
+            "after": after,
+            "requested": want,
+            "log": "\n".join(log),
+            "error": "",
+            "rolledBack": False,
+        }
+    finally:
+        if backup:
+            try:
+                os.unlink(backup)
+            except OSError:
+                pass
+        _INSTALL_LOCK.release()

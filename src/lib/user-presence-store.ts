@@ -12,6 +12,7 @@ import { getBeats, getFeed, type FleetIps } from "@/lib/node-feed";
 import { withMasterBeat } from "@/lib/master-beat";
 import { startPoll } from "@/lib/poll";
 import { CONNECTION_TTL_MS, PRESENCE_GRACE_MS } from "@/lib/connection-freshness";
+import { sshLoginNames, sshLoginStem } from "@/lib/ssh-login";
 
 // v2 = per-(node, user) keying. v1 was keyed by username only, which meant a
 // user connected through two nodes at once had one node's row silently
@@ -444,21 +445,42 @@ export function sessionsForUser(
   service?: NodeProtocol,
   accountIds?: Array<string | undefined>,
 ): PresenceRow[] {
-  const names = new Set([username, loginUsername].filter(Boolean).map(String));
-  const ids = new Set((accountIds ?? []).filter(Boolean).map(String));
+  const names = new Set<string>();
+  const add = (value: unknown) => {
+    const text = String(value ?? "").trim();
+    if (text) names.add(text.toLowerCase());
+  };
+  for (const value of [username, loginUsername]) {
+    add(value);
+    if (service === "ssh" && String(value ?? "").trim()) {
+      for (const alias of sshLoginNames(String(value))) add(alias);
+      const stem = sshLoginStem(String(value));
+      if (stem && stem.length <= 32) add(stem);
+    }
+  }
+  const ids = new Set(
+    (accountIds ?? []).filter(Boolean).map((value) => String(value).toLowerCase()),
+  );
+  if (service === "ssh") {
+    for (const id of ids) {
+      add(id);
+      for (const alias of sshLoginNames(id, id)) add(alias);
+    }
+  }
   if (!names.size && !ids.size) return [];
 
   const candidates = Object.values(map).filter((r) => {
     const rid = r.accountId ? String(r.accountId) : "";
+    const userKey = String(r.user ?? "").toLowerCase();
     // Prefer the stable account id when the row carries one we recognise.
-    if (rid && ids.has(rid)) return true;
+    if (rid && ids.has(rid.toLowerCase())) return true;
     // Nodes/agents that don't report an accountId are keyed by username
     // (`accountId = user`). Those rows are still ours — refusing them was why
     // a connected user stayed "Offline" with no IP and 0 bps. Rows keyed by a
     // *different* stable id belong to another account and stay excluded;
     // protocol scoping below keeps SSH/Xray namesakes apart.
-    if (rid && rid !== r.user) return false;
-    return names.has(r.user);
+    if (rid && rid.toLowerCase() !== userKey) return false;
+    return names.has(userKey);
   });
 
 
@@ -470,9 +492,13 @@ export function sessionsForUser(
   // lighting up the SSH account's dot.
   const tagged = candidates.filter((r) => rowGroup(r.protocol) !== null);
   const mine = tagged.filter((r) => rowGroup(r.protocol) === service);
-  const taggedPairs = new Set(tagged.map((r) => `${r.nodeId}::${r.user}`));
+  const taggedPairs = new Set(
+    tagged.map((r) => `${r.nodeId}::${String(r.user ?? "").toLowerCase()}`),
+  );
   const untrusted = candidates.filter(
-    (r) => rowGroup(r.protocol) === null && !taggedPairs.has(`${r.nodeId}::${r.user}`),
+    (r) =>
+      rowGroup(r.protocol) === null &&
+      !taggedPairs.has(`${r.nodeId}::${String(r.user ?? "").toLowerCase()}`),
   );
   return sortRows([...mine, ...untrusted]);
 }

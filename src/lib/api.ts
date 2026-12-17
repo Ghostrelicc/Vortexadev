@@ -421,7 +421,10 @@ export const XHTTP_MODE_LABELS: Record<XhttpMode, string> = {
 
 
 export interface Account {
-  id: string; protocol: Protocol; username: string; password?: string;
+  id: string; protocol: Protocol; username: string;
+  /** Login handle clients type (SSH canonical login, or the username). */
+  loginUsername?: string;
+  password?: string;
   uuid?: string; accountUuid?: string; expiresAt: string; createdAt: string;
   ipLimit: number; speedUpKbps: number; speedDnKbps: number;
   quotaGb: number; usedBytes: number; online: number;
@@ -1221,7 +1224,10 @@ export const api = {
 
   xray: {
     async restart() { return req<any>("/xray/restart", { method: "POST" }); },
-    async versions() { return req<any>("/xray/versions"); },
+    async versions(refresh = false) { return req<any>(`/xray/versions${refresh ? "?refresh=1" : ""}`); },
+    async status() { return req<any>("/xray/status"); },
+    async install(version: string) { return req<any>("/xray/install", { method: "POST", body: JSON.stringify({ version }) }); },
+    async upgrade(version: string) { return req<any>("/xray/upgrade", { method: "POST", body: JSON.stringify({ version }) }); },
   },
   settings: {
     async get() {

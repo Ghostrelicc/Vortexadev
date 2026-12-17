@@ -365,20 +365,56 @@ export function startFleetSync(source: () => FleetSyncSource): void {
         const versions = await agentFetch<{ available: string[]; current: string }>(call, "/xray/versions");
         if (versions) {
           const { readNodeRows } = await import("./fleet.server");
-          const nodes = readNodeRows().filter(n => !n.isMaster && n.status !== "disabled");
+          // The NodeRow fields the RPC proxy needs (CapacityNode is structural
+          // and deliberately omits the connection secrets).
+          type XrayNodeRow = {
+            id: string;
+            isMaster?: boolean;
+            status?: string;
+            ip?: string;
+            panelDomain?: string;
+            vpnDomain?: string;
+            agentPort?: number;
+            bearerSecret?: string;
+          };
+          const nodes = (readNodeRows() as unknown as XrayNodeRow[]).filter(
+            (n) => !n.isMaster && n.status !== "disabled" && !!n.agentPort,
+          );
           const nodeVers: Record<string, string> = {};
-          // Best effort check for each node, ALL AT ONCE. Sequentially this was
-          // one round trip per node (50 nodes x ~200ms = 10s inside a 30s
-          // watcher tick); in parallel it costs the slowest single node, and a
-          // node that times out simply reports no version.
+          // Best effort check for each node, ALL AT ONCE. FastAPI has no
+          // per-node /nodes/:id/xray/version route, so fan out through the
+          // TLS-pinned agent RPC proxy the browser uses (/public/node-rpc)
+          // with the node's own registration row.
           const { mapNodesParallel } = await import("./node-cache");
           const versionRows = await mapNodesParallel(
             nodes,
-            (node) => agentFetch<{ version?: string }>(call, `/nodes/${node.id}/xray/version`),
-            { timeoutMs: 8_000, label: "xray/version", fallback: () => null },
+            async (node) => {
+              const host = node.panelDomain || node.vpnDomain || node.ip || "";
+              if (!host) return null;
+              return await agentFetch<{ ok?: boolean; node?: { version?: string } }>(
+                call,
+                "/public/node-rpc",
+                {
+                  method: "POST",
+                  body: JSON.stringify({
+                    nodeId: node.id,
+                    host,
+                    fallbackHost: node.ip || undefined,
+                    ip: node.ip || undefined,
+                    port: node.agentPort,
+                    bearer: node.bearerSecret || undefined,
+                    method: "xray.version",
+                    payload: { withReleases: false },
+                    timeoutMs: 8_000,
+                  }),
+                },
+              );
+            },
+            { timeoutMs: 15_000, label: "xray/version", fallback: () => null },
           );
           versionRows.forEach((res, i) => {
-            if (res?.version) nodeVers[nodes[i].id] = res.version;
+            const ver = res?.node?.version;
+            if (res?.ok && ver) nodeVers[nodes[i].id] = String(ver);
           });
           watcherState.xrayUpdate = { ...versions, nodes: nodeVers };
           watcherState.lastXrayCheck = now;

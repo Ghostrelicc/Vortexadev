@@ -13,6 +13,7 @@ import csv
 import hashlib
 import hmac
 import secrets
+import ipaddress
 import io
 import json
 import os
@@ -1704,6 +1705,11 @@ def row_to_account(r: sqlite3.Row) -> dict:
     account = {
         "id": _col(r, "id"), "protocol": _col(r, "protocol", "ssh"),
         "username": _col(r, "username", ""),
+        "loginUsername": (
+            ssh_login_username(_col(r, "username", ""))
+            if (_col(r, "protocol", "ssh") or "ssh") == "ssh"
+            else _col(r, "username", "")
+        ),
         "password": _col(r, "password"), "uuid": _col(r, "uuid"),
         # Public/account-level identity. Never the Xray credential.
         "accountUuid": _col(r, "account_uuid") or _col(r, "uuid"),
@@ -1763,7 +1769,7 @@ def account_plane(protocol: str) -> str:
     The three planes are provisioned by completely separate backends, so the
     same panel username may exist once per plane:
       * ``xray``  — vless / vmess / trojan (one Xray user set)
-      * ``ssh``   — a Linux login (``grvpn-<username>``)
+      * ``ssh``   — a Linux login (``reignovax-<username>``)
       * ``zivpn`` — a password entry in the ZIVPN daemon
     Only a second account inside the SAME plane is a real conflict.
     """
@@ -1799,10 +1805,10 @@ def zivpn_username(username: str) -> str:
 def normalized_username(username: str, protocol: str) -> str:
     """Apply plane-specific username rules.
 
-    SSH accounts are STORED under their Linux login (``vortexa-<name>``) and
+    SSH accounts are STORED under their Linux login (``reignovax-<name>``) and
     ZIVPN under ``zv-<name>``. Both are idempotent, so an admin may type
-    ``ibrahim`` or ``vortexa-ibrahim`` and exactly one spelling reaches the
-    database. Because the stored username IS the credential the client types,
+    ``ibrahim``, ``vortexa-ibrahim`` or ``newbarnd-ibrahim`` and exactly one
+    canonical spelling reaches the database. Because the stored username IS the credential the client types,
     no lookup, login check, usage attribution or node push has to re-derive
     a prefix afterwards.
     """
@@ -1872,7 +1878,17 @@ _SSH_NAMESPACE = json.loads(
     (Path(__file__).resolve().parents[2] / "node" / "agent" / "ssh-namespace.json").read_text(encoding="utf-8")
 )
 SSH_LOGIN_PREFIX = _SSH_NAMESPACE["loginPrefix"]
-SSH_LEGACY_LOGIN_PREFIXES = (_SSH_NAMESPACE["previousPrefix"], "grvpn-")
+SSH_LEGACY_LOGIN_PREFIXES = tuple(
+    dict.fromkeys(
+        p
+        for p in (
+            _SSH_NAMESPACE["previousPrefix"],
+            *_SSH_NAMESPACE.get("legacyPrefixes", []),
+            "grvpn-",
+        )
+        if p and p != SSH_LOGIN_PREFIX
+    )
+)
 
 
 def ssh_login_stem(name: str) -> str:
@@ -1896,7 +1912,7 @@ def _prefixed_login(stem: str, prefix: str) -> str:
 
 
 def ssh_login_username(username: str, account_id: object = None) -> str:
-    """Linux login used for SSH accounts: ``vortexa-<panel username>``.
+    """Linux login used for SSH accounts: ``reignovax-<panel username>``.
 
     LOGIN vs IDENTITY. The login is a human-readable HANDLE — it is what the
     admin and the client app type, so it must be derivable from the username
@@ -2889,6 +2905,165 @@ FLEET_SCOPES_KEY = "fleet.accountNodes"
 FLEET_CONFIGS_KEY = "fleet.nodeConfigs"
 FLEET_ACCOUNT_CONFIGS_KEY = "fleet.accountConfigs"
 _CFG_HOST_RE = re.compile(r"^[a-z0-9.-]{1,253}$")
+_CFG_SECRET_RE = re.compile(r"^[A-Za-z0-9._+/-]{1,2048}={0,2}$")
+_CFG_XHTTP_MODES = ("auto", "packet-up", "stream-up", "stream-one")
+
+
+def _clean_cfg_header_host(value: object) -> str:
+    s = str(value or "").strip().lower()
+    if not s:
+        return ""
+    host, _, port = s.partition(":")
+    if not _CFG_HOST_RE.fullmatch(host):
+        return ""
+    if port and not (port.isdigit() and 1 <= int(port) <= 65535):
+        return ""
+    return s
+
+
+def _clean_cfg_secret(value: object) -> str:
+    s = str(value or "").strip()
+    if not s or s.lower() == "none":
+        return ""
+    return s if _CFG_SECRET_RE.fullmatch(s) else ""
+
+
+_CFG_SNIFF_PROTOCOLS = ("http", "tls", "quic", "fakedns")
+_CFG_SNIFF_DEFAULT = ["http", "tls", "quic"]
+_CFG_CONGESTION_RE = re.compile(r"^[a-z0-9_]{1,24}$")
+_CFG_DOMAIN_RULE_RE = re.compile(r"^[a-z0-9*_.-]{1,253}$", re.IGNORECASE)
+_CFG_REGEXP_RULE_RE = re.compile(r"^regexp:.+$", re.IGNORECASE)
+_CFG_XMUX_RANGE_RE = re.compile(r"^(?:0|[1-9]\d{0,6})(?:-(?:0|[1-9]\d{0,6}))?$")
+_CFG_XMUX_DEFAULTS = {
+    "maxConcurrency": "16-32",
+    "maxConnections": "0",
+    "cMaxReuseTimes": "0",
+    "hMaxRequestTimes": "600-900",
+    "hMaxReusableSecs": "1800-3000",
+    "hKeepAlivePeriod": 0,
+}
+_CFG_DEFAULT_MUX_CONCURRENCY = 8
+
+
+def _clean_cfg_toggle(value: object) -> str:
+    s = str(value or "").strip().lower()
+    return s if s in ("on", "off") else "default"
+
+
+def _clean_cfg_sockopt_mode(value: object) -> str:
+    s = str(value or "").strip().lower()
+    return s if s in ("custom", "off") else "default"
+
+
+def _clean_cfg_allocate_strategy(value: object) -> str:
+    s = str(value or "").strip().lower()
+    return s if s in ("always", "random") else "default"
+
+
+def _clean_cfg_opt_int(value: object, lo: int, hi: int) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, float):
+        if not value.is_integer():
+            return None
+        value = int(value)
+    if isinstance(value, str):
+        value = value.strip()
+        if not re.fullmatch(r"-?\d+", value):
+            return None
+        value = int(value)
+    if not isinstance(value, int):
+        return None
+    return value if lo <= value <= hi else None
+
+
+def _clean_cfg_sniff_dest(value: object) -> list[str]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip().lower()
+        if s in _CFG_SNIFF_PROTOCOLS and s not in out:
+            out.append(s)
+    return out or list(_CFG_SNIFF_DEFAULT)
+
+
+def _clean_cfg_domain_rules(value: object) -> list[str]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip()
+        if not s or len(s) > 512 or s in out:
+            continue
+        if _CFG_REGEXP_RULE_RE.fullmatch(s) or _CFG_DOMAIN_RULE_RE.fullmatch(s):
+            out.append(s)
+    return out[:64]
+
+
+def _clean_cfg_valid_ip_rule(s: str) -> bool:
+    try:
+        if "/" in s:
+            ipaddress.ip_network(s, strict=False)
+        else:
+            ipaddress.ip_address(s)
+        return True
+    except ValueError:
+        return False
+
+
+def _clean_cfg_ip_rules(value: object) -> list[str]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip()
+        if not s or s in out or not _clean_cfg_valid_ip_rule(s):
+            continue
+        out.append(s)
+    return out[:64]
+
+
+def _clean_cfg_congestion(value: object) -> str:
+    s = str(value or "").strip().lower()
+    return s if _CFG_CONGESTION_RE.fullmatch(s) else ""
+
+
+def _clean_cfg_xmux_range(value: object, fallback: str) -> str:
+    s = str(value or "").strip()
+    return s if _CFG_XMUX_RANGE_RE.fullmatch(s) else fallback
+
+
+def _clean_cfg_core_fields(r: dict, transport: str, proto: str) -> dict[str, Any]:
+    allocate = _clean_cfg_allocate_strategy(r.get("allocateStrategy"))
+    mux_mode = "default" if transport == "xhttp" else _clean_cfg_toggle(r.get("muxMode"))
+    xmux_on = transport == "xhttp" and proto != "vmess" and _clean_cfg_toggle(r.get("xmuxMode")) == "on"
+    keep_alive = _clean_cfg_opt_int(r.get("xmuxHKeepAlivePeriod"), -1, 86400)
+    return {
+        "sniffingMode": _clean_cfg_toggle(r.get("sniffingMode")),
+        "sniffingDestOverride": _clean_cfg_sniff_dest(r.get("sniffingDestOverride")),
+        "sniffingMetadataOnly": _clean_cfg_toggle(r.get("sniffingMetadataOnly")),
+        "sniffingRouteOnly": _clean_cfg_toggle(r.get("sniffingRouteOnly")),
+        "sniffingDomainsExcluded": _clean_cfg_domain_rules(r.get("sniffingDomainsExcluded")),
+        "sniffingIpsExcluded": _clean_cfg_ip_rules(r.get("sniffingIpsExcluded")),
+        "sockoptMode": _clean_cfg_sockopt_mode(r.get("sockoptMode")),
+        "sockoptTcpFastOpen": _clean_cfg_toggle(r.get("sockoptTcpFastOpen")),
+        "sockoptTcpCongestion": _clean_cfg_congestion(r.get("sockoptTcpCongestion")),
+        "sockoptTcpKeepAliveIdle": _clean_cfg_opt_int(r.get("sockoptTcpKeepAliveIdle"), -1, 86400),
+        "sockoptTcpKeepAliveInterval": _clean_cfg_opt_int(r.get("sockoptTcpKeepAliveInterval"), -1, 86400),
+        "sockoptAcceptProxyProtocol": _clean_cfg_toggle(r.get("sockoptAcceptProxyProtocol")),
+        "sockoptTcpWindowClamp": _clean_cfg_opt_int(r.get("sockoptTcpWindowClamp"), 0, 1048576),
+        "sockoptTcpUserTimeout": _clean_cfg_opt_int(r.get("sockoptTcpUserTimeout"), 0, 3600000),
+        "allocateStrategy": allocate,
+        "allocateRefresh": _clean_cfg_opt_int(r.get("allocateRefresh"), 1, 1440) if allocate != "default" else None,
+        "allocateConcurrency": _clean_cfg_opt_int(r.get("allocateConcurrency"), 1, 1024) if allocate != "default" else None,
+        "muxMode": mux_mode,
+        "muxConcurrency": _clean_cfg_opt_int(r.get("muxConcurrency"), 1, 128) if mux_mode == "on" else None,
+        "xmuxMode": "on" if xmux_on else "default",
+        "xmuxMaxConcurrency": _clean_cfg_xmux_range(r.get("xmuxMaxConcurrency"), _CFG_XMUX_DEFAULTS["maxConcurrency"]) if xmux_on else _CFG_XMUX_DEFAULTS["maxConcurrency"],
+        "xmuxMaxConnections": _clean_cfg_xmux_range(r.get("xmuxMaxConnections"), _CFG_XMUX_DEFAULTS["maxConnections"]) if xmux_on else _CFG_XMUX_DEFAULTS["maxConnections"],
+        "xmuxCMaxReuseTimes": _clean_cfg_xmux_range(r.get("xmuxCMaxReuseTimes"), _CFG_XMUX_DEFAULTS["cMaxReuseTimes"]) if xmux_on else _CFG_XMUX_DEFAULTS["cMaxReuseTimes"],
+        "xmuxHMaxRequestTimes": _clean_cfg_xmux_range(r.get("xmuxHMaxRequestTimes"), _CFG_XMUX_DEFAULTS["hMaxRequestTimes"]) if xmux_on else _CFG_XMUX_DEFAULTS["hMaxRequestTimes"],
+        "xmuxHMaxReusableSecs": _clean_cfg_xmux_range(r.get("xmuxHMaxReusableSecs"), _CFG_XMUX_DEFAULTS["hMaxReusableSecs"]) if xmux_on else _CFG_XMUX_DEFAULTS["hMaxReusableSecs"],
+        "xmuxHKeepAlivePeriod": (keep_alive if keep_alive is not None else _CFG_XMUX_DEFAULTS["hKeepAlivePeriod"]) if xmux_on else _CFG_XMUX_DEFAULTS["hKeepAlivePeriod"],
+    }
 
 
 def _clean_fleet_configs(rows: list) -> list[dict[str, Any]]:
@@ -2911,6 +3086,13 @@ def _clean_fleet_configs(rows: list) -> list[dict[str, Any]]:
         for k in ("address", "host", "sni"):
             v = str(r.get(k) or "").strip().lower()
             hosts[k] = v if _CFG_HOST_RE.fullmatch(v or "x") else ""
+        xmode = str(r.get("xhttpMode") or "auto").strip().lower()
+        if transport != "xhttp" or xmode not in _CFG_XHTTP_MODES:
+            xmode = "auto"
+        enc = _clean_cfg_secret(r.get("vlessEncryption")) if proto == "vless" else ""
+        dec = _clean_cfg_secret(r.get("vlessDecryption")) if proto == "vless" else ""
+        if not (enc and dec):
+            enc = dec = ""
         out.append({
             "id": cid,
             "nodeId": str(r.get("nodeId") or "")[:64],
@@ -2920,10 +3102,17 @@ def _clean_fleet_configs(rows: list) -> list[dict[str, Any]]:
             "security": r.get("security") if r.get("security") in ("ntls", "reality") else "tls",
             "port": port,
             "path": str(r.get("path") or "")[:128],
+            "enabled": r.get("enabled") is not False,
             "allowInsecure": bool(r.get("allowInsecure")),
             "alpn": str(r.get("alpn") or "") if re.fullmatch(r"[a-z0-9/.,-]{0,32}", str(r.get("alpn") or "")) else "",
             "fingerprint": str(r.get("fingerprint") or "chrome") if re.fullmatch(r"[a-z0-9]{1,16}", str(r.get("fingerprint") or "chrome")) else "chrome",
             "flow": str(r.get("flow") or "") if r.get("flow") in ("xtls-rprx-vision", "xtls-rprx-vision-udp443") else "",
+            "xhttpMode": xmode,
+            "headerHost": "" if transport == "tcp" else _clean_cfg_header_host(r.get("headerHost")),
+            "grpcMultiMode": r.get("grpcMultiMode") is not False,
+            "vlessEncryption": enc,
+            "vlessDecryption": dec,
+            **_clean_cfg_core_fields(r, transport, proto),
             "realityServerNames": [str(x).lower() for x in (r.get("realityServerNames") or [])[:16] if _CFG_HOST_RE.fullmatch(str(x).lower())],
             "realitySpiderX": _tcp_spider_path(r.get("realitySpiderX")),
             "realityShortIds": [str(x).lower() for x in (r.get("realityShortIds") or [])[:16] if re.fullmatch(r"(?:[0-9a-f]{2}){4,8}", str(x).lower())],
@@ -2973,6 +3162,8 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
         path = c.get("path") or ""
         node_label = node.get("label") or node_display_label(root)
         remark = f"{node_label} · {c['name']}" if node_label else c["name"]
+        mux_mode = "default" if net == "xhttp" else _clean_cfg_toggle(c.get("muxMode"))
+        mux_concurrency = _clean_cfg_opt_int(c.get("muxConcurrency"), 1, 128) if mux_mode == "on" else None
         pbk = sid = ""
         if reality:
             node_id = str(node.get("id") or "")
@@ -2995,18 +3186,43 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
             "configId": cid,
             "network": net,
             "security": "reality" if reality else ("tls" if tls else "none"),
-            "mode": "",
+            "mode": str(c.get("xhttpMode") or "") if net == "xhttp" else "",
             "host": host,
             "address": dial,
             "sni": sni if (tls or reality) else "",
             "port": c["port"],
             "path": path,
             "allowInsecure": bool(c.get("allowInsecure")) if tls else False,
+            "muxMode": mux_mode,
+            "muxConcurrency": mux_concurrency,
             "remark": remark,
             "link": link,
             "text": link,
         })
     return out
+
+
+def _custom_xhttp_extra(proto: str, c: dict) -> dict[str, Any] | None:
+    if str(c.get("transport") or "").strip().lower() != "xhttp" or proto == "vmess":
+        return None
+    if _clean_cfg_toggle(c.get("xmuxMode")) != "on":
+        return None
+
+    def value(field: str, fallback: str) -> int | str:
+        cleaned = _clean_cfg_xmux_range(c.get(field), fallback)
+        return int(cleaned) if re.fullmatch(r"\d+", cleaned) else cleaned
+
+    keep_alive = _clean_cfg_opt_int(c.get("xmuxHKeepAlivePeriod"), -1, 86400)
+    return {
+        "xmux": {
+            "maxConcurrency": value("xmuxMaxConcurrency", _CFG_XMUX_DEFAULTS["maxConcurrency"]),
+            "maxConnections": value("xmuxMaxConnections", _CFG_XMUX_DEFAULTS["maxConnections"]),
+            "cMaxReuseTimes": value("xmuxCMaxReuseTimes", _CFG_XMUX_DEFAULTS["cMaxReuseTimes"]),
+            "hMaxRequestTimes": value("xmuxHMaxRequestTimes", _CFG_XMUX_DEFAULTS["hMaxRequestTimes"]),
+            "hMaxReusableSecs": value("xmuxHMaxReusableSecs", _CFG_XMUX_DEFAULTS["hMaxReusableSecs"]),
+            "hKeepAlivePeriod": keep_alive if keep_alive is not None else _CFG_XMUX_DEFAULTS["hKeepAlivePeriod"],
+        }
+    }
 
 
 def _custom_config_link(proto: str, c: dict, uid: str, password: str, dial: str, host: str,
@@ -3015,23 +3231,38 @@ def _custom_config_link(proto: str, c: dict, uid: str, password: str, dial: str,
     path = "" if net == "tcp" else (c.get("path") or "")
     insecure = tls and bool(c.get("allowInsecure"))
     fp = c.get("fingerprint") or "chrome"
+    hh = "" if net == "tcp" else _clean_cfg_header_host(c.get("headerHost"))
+    xmode = str(c.get("xhttpMode") or "auto")
+    if xmode not in _CFG_XHTTP_MODES:
+        xmode = "auto"
+    enc = _clean_cfg_secret(c.get("vlessEncryption")) if proto == "vless" else ""
+    dec = _clean_cfg_secret(c.get("vlessDecryption")) if proto == "vless" else ""
+    vless_enc = enc if enc and dec else "none"
+    xhttp_extra = _custom_xhttp_extra(proto, c)
+    xhttp_extra_json = json.dumps(xhttp_extra, separators=(",", ":")) if xhttp_extra else ""
     if c.get("security") == "reality":
-        q = [("encryption", "none"), ("type", net), ("security", "reality"), ("sni", sni), ("fp", fp), ("pbk", pbk), ("sid", sid)]
+        q = [("encryption", vless_enc if proto == "vless" else "none"), ("type", net), ("security", "reality"), ("sni", sni), ("fp", fp), ("pbk", pbk), ("sid", sid)]
         if net == "tcp":
             q += [("headerType", "none"), ("spx", _tcp_spider_path(c.get("realitySpiderX")))]
             if c.get("flow"):
                 q.append(("flow", c["flow"]))
         elif net == "grpc":
             q += [("serviceName", path), ("mode", "gun")]
+            if hh:
+                q.append(("authority", hh))
         else:
-            q += [("path", path or "/"), ("mode", "auto")]
+            q += [("path", path or "/"), ("mode", xmode)]
+            if hh:
+                q.append(("host", hh))
+            if xhttp_extra_json:
+                q.append(("extra", xhttp_extra_json))
         query = "&".join(f"{k}={quote(v, safe='')}" for k, v in q)
         return f"vless://{uid}@{dial}:{c['port']}?{query}#{quote(remark, safe='')}"
     if proto == "vmess":
         cfg = {
             "v": "2", "ps": remark, "add": dial, "port": str(c["port"]), "id": uid,
             "aid": "0", "scy": "auto", "net": net, "type": "gun" if net == "grpc" else "none",
-            "host": host, "tls": "tls" if tls else "", "sni": sni if tls else "",
+            "host": hh or host, "tls": "tls" if tls else "", "sni": sni if tls else "",
         }
         if path:
             cfg["path"] = path
@@ -3046,10 +3277,10 @@ def _custom_config_link(proto: str, c: dict, uid: str, password: str, dial: str,
             if insecure:
                 cfg["allowInsecure"] = "1"
         return "vmess://" + base64.b64encode(json.dumps(cfg, separators=(",", ":")).encode()).decode()
-    q: list[tuple[str, str]] = []
+    q = []
     if proto == "vless":
-        q.append(("encryption", "none"))
-    q += [("type", net), ("security", "tls" if tls else "none"), ("host", host)]
+        q.append(("encryption", vless_enc))
+    q += [("type", net), ("security", "tls" if tls else "none"), ("host", hh or host)]
     if tls:
         q.append(("sni", sni))
         alpn = c.get("alpn") or ("h2" if net == "grpc" else ("http/1.1" if net in ("ws", "httpupgrade") else ""))
@@ -3059,11 +3290,15 @@ def _custom_config_link(proto: str, c: dict, uid: str, password: str, dial: str,
         if insecure:
             q.append(("allowInsecure", "1"))
     if net == "grpc":
-        q += [("serviceName", path), ("mode", "gun"), ("authority", host)]
+        q += [("serviceName", path), ("mode", "gun"), ("authority", hh or host)]
     elif path:
         q.append(("path", path))
     if net == "xhttp":
-        q.append(("mode", "auto"))
+        q.append(("mode", xmode))
+        if xhttp_extra_json:
+            q.append(("extra", xhttp_extra_json))
+    if proto == "vless" and tls and net == "tcp" and c.get("flow"):
+        q.append(("flow", c["flow"]))
     query = "&".join(f"{k}={quote(v, safe='')}" for k, v in q)
     ident = uid if proto == "vless" else password
     return f"{proto}://{ident}@{dial}:{c['port']}?{query}#{quote(remark, safe='')}"
@@ -5758,12 +5993,12 @@ def _ipt_chain_bytes(chain: str) -> int:
 def _ssh_ensure_accounting(username: str) -> None:
     """Ensure iptables AS_/ASI_ chains and OUTPUT/INPUT jumps exist for an SSH
     panel user. Safe to call on every tick — all commands are idempotent.
-    Handles both the primary `grvpn-<user>` account and the legacy `<user>`
-    alias, feeding both UIDs into the same per-user counting chain."""
+    Handles the canonical login, legacy prefixed logins and the legacy plain
+    `<user>` alias, feeding every UID into the same per-user counting chain."""
     key = username[:20]
     chain_out = f"AS_{key}"
     chain_in = f"ASI_{key}"
-    candidates = [ssh_login_username(username), f"grvpn-{username}", username]
+    candidates = list(dict.fromkeys([*ssh_login_names(username), username]))
     uids: list[int] = []
     for u in candidates:
         try:
@@ -9871,6 +10106,14 @@ def accounts_list(
         a = {
             "id": r["id"], "protocol": r["protocol"] or "ssh",
             "username": uname,
+            # Login handle the client types. SSH accounts log in with the
+            # prefixed Linux name, not the panel username — the accounts page
+            # matches presence/sessions and traffic by this handle.
+            "loginUsername": (
+                ssh_login_username(uname)
+                if (r["protocol"] or "ssh") == "ssh"
+                else uname
+            ),
             "password": r["password"], "uuid": r["uuid"],
             "accountUuid": r["account_uuid"] or r["uuid"],
             "createdAt": r["created_at"] or "", "expiresAt": r["expires_at"] or "",
@@ -13401,6 +13644,14 @@ def _links_with_unique_names(profiles: list[dict]) -> list[str]:
 
 
 
+def _profile_mux_mode(p: dict) -> tuple[str, int | None]:
+    mode = _clean_cfg_toggle(p.get("muxMode"))
+    if mode != "on":
+        return mode, None
+    concurrency = _clean_cfg_opt_int(p.get("muxConcurrency"), 1, 128)
+    return "on", concurrency if concurrency is not None else _CFG_DEFAULT_MUX_CONCURRENCY
+
+
 def _clash_scalar(value) -> str:
     """Serialize a Python value into a Clash (YAML flow) scalar."""
     if isinstance(value, bool):
@@ -13582,6 +13833,15 @@ def _sub_clash_yaml(profiles: list[dict], title: str) -> str:
                 _clash_security(proxy, q, server)
             else:
                 continue
+            mux_mode, mux_concurrency = _profile_mux_mode(p)
+            if mux_mode == "on":
+                proxy["smux"] = {
+                    "enabled": True,
+                    "protocol": "smux",
+                    "max-streams": mux_concurrency,
+                }
+            elif mux_mode == "off":
+                proxy["smux"] = {"enabled": False}
             if not proxy.get("server"):
                 continue
             proxies.append("  - " + _clash_scalar(proxy))
@@ -13636,7 +13896,21 @@ def _sub_singbox_json(profiles: list[dict], title: str) -> str:
         if not link:
             continue
         name = _unique_proxy_name(_profile_proxy_name(p), used)
-        outs.append({"tag": name, "type": "shadowsocks" if link.startswith("ss://") else link.split("://",1)[0], "raw": link})
+        outbound: dict[str, Any] = {
+            "tag": name,
+            "type": "shadowsocks" if link.startswith("ss://") else link.split("://", 1)[0],
+            "raw": link,
+        }
+        mux_mode, mux_concurrency = _profile_mux_mode(p)
+        if mux_mode == "on":
+            outbound["multiplex"] = {
+                "enabled": True,
+                "protocol": "smux",
+                "max_streams": mux_concurrency,
+            }
+        elif mux_mode == "off":
+            outbound["multiplex"] = {"enabled": False}
+        outs.append(outbound)
     return json.dumps({"title": title, "outbounds": outs}, indent=2)
 
 
@@ -21579,7 +21853,7 @@ def _reset_account_traffic(aid: str) -> Optional[str]:
     """Reset the counter and update last_reset_at. Preserves account_traffic
     and account_rate_samples so historical charts/stats stay intact."""
     with db() as c:
-        r = c.execute("SELECT username FROM accounts WHERE id = ?", (aid,)).fetchone()
+        r = c.execute("SELECT username, protocol FROM accounts WHERE id = ?", (aid,)).fetchone()
         if not r:
             return None
         # Reset counter, refresh reset timestamp, and lift any quota-triggered
@@ -21594,6 +21868,7 @@ def _reset_account_traffic(aid: str) -> Optional[str]:
             (datetime.now(timezone.utc).isoformat(), aid),
         )
         name = r["username"]
+        protocol = (r["protocol"] or "").lower()
     # Reset means "from now on": re-pin the Xray counter baseline so the next
     # tick does not immediately re-credit pre-reset bytes.
     try: _xray_baseline_rebase([name, str(aid)])
@@ -21603,7 +21878,10 @@ def _reset_account_traffic(aid: str) -> Optional[str]:
     # pre-reset total until the user burns through it again.
     try:
         _load_node_usage_state()
-        _rebase_node_user_totals({name, ssh_login_username(name), f"grvpn-{name}"})
+        names = {name, str(aid)}
+        if protocol == "ssh":
+            names.update(ssh_login_names(name, aid))
+        _rebase_node_user_totals(names)
     except Exception as _e:
         print(f"node-ledger-rebase-reset-failed: {_e}", flush=True)
     return name
@@ -26644,6 +26922,106 @@ def xray_install(body: XrayInstall, user: str = Depends(require_auth)):
     if not ok:
         raise HTTPException(500, f"install failed: {p.stderr[-400:]}")
     return {"ok": True, "version": _xray_bin_version()}
+
+
+def _xray_norm(v: str) -> str:
+    return str(v or "").strip().lstrip("v")
+
+
+def _xray_restart_and_wait(timeout: float = 20.0) -> bool:
+    try:
+        r = subprocess.run(["systemctl", "restart", "xray"], capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            return False
+    except Exception:
+        return False
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            st = subprocess.run(["systemctl", "is-active", "xray"], capture_output=True, text=True, timeout=5).stdout.strip()
+        except Exception:
+            st = ""
+        if st == "active":
+            return True
+        time.sleep(0.5)
+    return False
+
+
+@app.post("/xray/upgrade")
+def xray_upgrade(body: XrayInstall, user: str = Depends(require_auth)):
+    """Swap only the master Xray binary (config untouched), validating the
+    config and service health, and restoring the previous binary on failure."""
+    raw = body.version.strip()
+    if not _re_xray.match(r"^(latest|v?\d+\.\d+\.\d+)$", raw):
+        raise HTTPException(400, "invalid version tag")
+    want = raw.lstrip("v") if raw != "latest" else "latest"
+    binary = Path("/usr/local/bin/xray")
+    cfg = Path("/usr/local/etc/xray/config.json")
+    backup = Path(tempfile.gettempdir()) / ("xray-backup-%d" % os.getpid())
+    before = _xray_bin_version()
+    with _XRAY_ADMIN_LOCK:
+        had_binary = binary.exists()
+        if had_binary:
+            try:
+                shutil.copy2(binary, backup)
+            except OSError as exc:
+                raise HTTPException(500, f"cannot back up current xray: {exc}") from exc
+        script = (
+            "set -o pipefail; "
+            "curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh "
+            "| bash -s -- install --version %s" % shlex.quote(want)
+        )
+        try:
+            p = subprocess.run(["bash", "-lc", script], capture_output=True, text=True, timeout=600)
+            out = (p.stdout or "") + (p.stderr or "")
+        except subprocess.TimeoutExpired as exc:
+            out = "installer timed out"
+            log("system", "xray.upgrade", out, actor=user, target=want, level="error")
+            if had_binary and backup.exists():
+                try:
+                    shutil.copy2(backup, binary)
+                    binary.chmod(0o755)
+                    _xray_restart_and_wait(10.0)
+                except Exception:
+                    pass
+            backup.unlink(missing_ok=True)
+            raise HTTPException(504, "Xray installer timed out") from exc
+        after = _xray_bin_version()
+        problems: list[str] = []
+        if p.returncode != 0:
+            problems.append("installer exited with code %d" % p.returncode)
+        if want != "latest" and _xray_norm(after) != want:
+            problems.append("installer finished but version is %s" % (after or "unknown"))
+        if cfg.exists():
+            try:
+                t = subprocess.run(["/usr/local/bin/xray", "run", "-test", "-config", str(cfg)],
+                                   capture_output=True, text=True, timeout=30)
+                if t.returncode != 0:
+                    problems.append("config check failed: %s" % ((t.stderr or t.stdout or "").strip()[-600:] or "unknown"))
+            except Exception as exc:
+                problems.append("config check failed: %s" % exc)
+        if not problems and not _xray_restart_and_wait(20.0):
+            problems.append("xray did not come back up after restart")
+        if problems:
+            err = "; ".join(problems)
+            rolled = False
+            if had_binary and backup.exists():
+                try:
+                    shutil.copy2(backup, binary)
+                    binary.chmod(0o755)
+                    _xray_restart_and_wait(15.0)
+                    rolled = _xray_norm(_xray_bin_version()) == _xray_norm(before)
+                except Exception as exc:
+                    err += "; rollback failed: %s" % exc
+            backup.unlink(missing_ok=True)
+            if rolled:
+                err += " (rolled back to %s)" % before
+            log("system", "xray.upgrade", (err + "\n" + out)[-4000:], actor=user, target=want, level="error")
+            raise HTTPException(500, err)
+        backup.unlink(missing_ok=True)
+    log("audit", "xray.upgrade", out[-4000:] or "Xray upgraded",
+        actor=user, target=want, level="info")
+    return {"ok": True, "before": before, "after": after, "log": "\n".join(out.strip().splitlines()[-25:])}
 
 
 @app.get("/xray/logs")

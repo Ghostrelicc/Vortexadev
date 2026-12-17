@@ -23,7 +23,7 @@ reports **cumulative** per-user totals instead of deltas:
 from __future__ import annotations
 
 import asyncio
-from .ssh_namespace import LOGIN_PREFIX, PREVIOUS_LOGIN_PREFIX
+from .ssh_namespace import ALL_LOGIN_PREFIXES
 import hashlib
 import hmac
 import json
@@ -124,12 +124,11 @@ def _name_variants(name: str) -> set[str]:
     if not n:
         return out
     out.add(n)
-    # `vortexa-` is the only login prefix this agent creates.
-    prefix = next((pre for pre in (LOGIN_PREFIX, PREVIOUS_LOGIN_PREFIX) if n.startswith(pre)), "")
-    stem = n[len(prefix):]
+    prefix = next((pre for pre in ALL_LOGIN_PREFIXES if n.lower().startswith(pre)), "")
+    stem = n[len(prefix):] if prefix else n
     out.add(stem)
-    out.add(f"{LOGIN_PREFIX}{stem}")
-    out.add(f"{PREVIOUS_LOGIN_PREFIX}{stem}")
+    for pre in ALL_LOGIN_PREFIXES:
+        out.add(f"{pre}{stem}")
     return out
 
 

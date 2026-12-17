@@ -474,7 +474,8 @@ function AccountsPage() {
   const onlineCount = useMemo(() => {
     let n = 0;
     for (const a of filtered) {
-      const loginUsername = (a as { loginUsername?: string }).loginUsername;
+      const loginUsername =
+        a.loginUsername ?? (a.protocol === "ssh" ? sshLoginName(a.username, a.id) : undefined);
       if (
         onlineSessionsForUser(
           presence,
@@ -722,7 +723,9 @@ function AccountsPage() {
           ) : (
             <ul className="divide-y divide-border/40">
               {filtered.map((a) => {
-                const loginUsername = (a as { loginUsername?: string }).loginUsername;
+                const loginUsername =
+                  a.loginUsername ??
+                  (a.protocol === "ssh" ? sshLoginName(a.username, a.id) : undefined);
                 const usedBytes = usedByAccount.get(String(a.id)) ?? 0;
                 const hasEverConnected = usedBytes > 0;
                 // The connections table collapses an account to ONE row per node,
@@ -756,7 +759,7 @@ function AccountsPage() {
                 // the panel's own connection table lags by a poll and used to keep
                 // this card red while the detail header was already green.
                 const online = nodeOnline;
-                const neverConnected = !online && !hasEverConnected;
+                const neverConnected = !online && !hasEverConnected && !pres?.lastSeenAt;
                 const quotaBytes = (a.quotaGb ?? 0) * 1024 ** 3;
                 const overQuota = quotaBytes > 0 && usedBytes >= quotaBytes;
                 const quotaPct =
@@ -895,8 +898,12 @@ function AccountsPage() {
                             {nodeLabel(pres.nodeId)}
                           </div>
                         </div>
-                      ) : (
+                      ) : neverConnected ? (
                         <div className="text-muted-foreground/50">Never connected</div>
+                      ) : (
+                        <div className="text-destructive font-semibold whitespace-nowrap">
+                          Offline
+                        </div>
                       )}
                     </div>
                   </li>
@@ -946,7 +953,9 @@ function AccountsPage() {
             </TableHeader>
             <TableBody>
               {filtered.map((a) => {
-                const loginUsername = (a as { loginUsername?: string }).loginUsername;
+                const loginUsername =
+                  a.loginUsername ??
+                  (a.protocol === "ssh" ? sshLoginName(a.username, a.id) : undefined);
                 const usedBytes = usedByAccount.get(String(a.id)) ?? 0;
                 const hasEverConnected = usedBytes > 0;
                 // Strict per-account lookup — never fall back to `${protocol}:${username}` because
@@ -982,7 +991,7 @@ function AccountsPage() {
                 // detail page: presence only, so all three flip on one tick.
                 const online = nodeOnline;
 
-                const neverConnected = !online && !hasEverConnected;
+                const neverConnected = !online && !hasEverConnected && !pres0?.lastSeenAt;
                 const quotaBytes = (a.quotaGb ?? 0) * 1024 ** 3;
                 const overQuota = quotaBytes > 0 && usedBytes >= quotaBytes;
                 const quotaPct =
@@ -1963,7 +1972,7 @@ export function zivpnUsername(username: string): string {
 }
 
 /** The spelling an account is SAVED under for a given plane. SSH logins are
- *  namespaced `vortexa-<name>` and ZIVPN `zv-<name>`, both idempotent, so the
+ *  namespaced `reignovax-<name>` and ZIVPN `zv-<name>`, both idempotent, so the
  *  stored username is exactly the credential the client types — nothing has to
  *  re-derive it at login or lookup time. */
 export function storedUsername(kind: "ssh" | "zivpn" | "xray", username: string): string {
