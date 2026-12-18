@@ -3,6 +3,8 @@ import { z } from "zod";
 import { requireAdmin } from "@/lib/panel-security";
 import { agentCallFrom, agentFetch } from "@/lib/fleet.server";
 import { kvGet } from "@/lib/panel-store.server";
+import { advancedGrpcMode, buildClientFinalMask, buildXhttpExtra, managedReverse, GLOBAL_CONFIG_SCOPE, PROFILE_SECRET_STORED } from "@/lib/node-configs";
+import { transportObjects } from "@/lib/xray-transport-options";
 import { nodeCustomConfigs } from "@/lib/node-configs.server";
 
 /**
@@ -36,13 +38,48 @@ export const Route = createFileRoute("/api/fleet/sub-nodes")({
           return Response.json({ ok: false, error: "invalid fleet payload" }, { status: 400 });
         }
         const savedAccountConfigs = kvGet("panel:kv:accountConfigs.v1");
-        const nodes = parsed.data.nodes;
+        const domains = kvGet("panel:kv:nodeSlotDomains.v1") as Record<string, Record<string, string>> | undefined;
+        const options = kvGet("panel:kv:nodeSlotOpts.v1") as Record<string, Record<string, { host?: string; sni?: string; allowInsecure?: boolean }>> | undefined;
+        const nodes = parsed.data.nodes?.map((node) => {
+          if (typeof node.id !== "string") return node;
+          const uuid = Array.isArray(node.aliases) ? node.aliases.find((alias) => typeof alias === "string" && alias !== node.id) : undefined;
+          const localDomains = { ...(uuid ? domains?.[uuid] : undefined), ...domains?.[node.id] };
+          const localOptions = { ...(uuid ? options?.[uuid] : undefined), ...options?.[node.id] };
+          const defaults = domains?.[GLOBAL_CONFIG_SCOPE] ?? {};
+          const defaultOptions = options?.[GLOBAL_CONFIG_SCOPE] ?? {};
+          const keys = new Set([...Object.keys(defaults), ...Object.keys(defaultOptions), ...Object.keys(localDomains), ...Object.keys(localOptions)]);
+          return {
+            ...node,
+            builtins: Object.fromEntries([...keys].map((key) => {
+              const base = key.split("|").slice(0, 3).join("|");
+              return [key, { ...defaultOptions[base], ...defaultOptions[key], ...localOptions[base], ...localOptions[key],
+                address: localDomains[key] || localDomains[base] || defaults[key] || defaults[base] || "" }];
+            })),
+          };
+        });
         const configs = nodes?.flatMap((node) =>
           typeof node.id === "string"
             ? nodeCustomConfigs({
                 id: node.id,
                 uuid: Array.isArray(node.aliases) ? node.aliases.find((ref) => typeof ref === "string" && ref !== node.id) : undefined,
-              }).filter((config) => config.enabled)
+              }).filter((config) => config.enabled && !managedReverse(config)).map((config) => {
+                const { echServerKey: _echKey, realityMldsaSeed: _seed, vlessDecryption, advancedTransport, ...publicConfig } = config;
+                const options = transportObjects(advancedTransport ?? {}, config.transport);
+                const rawHeader = options.shared?.header as { type?: string; request?: { path?: string[]; headers?: { Host?: string[] } } } | undefined;
+                return {
+                  ...publicConfig,
+                  vlessDecryption: vlessDecryption ? PROFILE_SECRET_STORED : "",
+                  xhttpClientExtra: buildXhttpExtra(config),
+                  rawHttpHeader: rawHeader?.type === "http",
+                  finalmask: buildClientFinalMask(config),
+                  rawHttpPath: rawHeader?.request?.path?.[0],
+                  rawHttpHost: rawHeader?.request?.headers?.Host?.[0],
+                  upgradeEarlyData: options.outbound?.earlyData,
+                  grpcAuthority: options.outbound?.authority,
+                  verifyPeerCertByName: (options.outbound?.tlsSettings as { verifyPeerCertByName?: string } | undefined)?.verifyPeerCertByName,
+                  grpcClientMulti: advancedGrpcMode(config) ? "on" : "off",
+                };
+              })
             : [],
         );
         const result = await agentFetch<Record<string, unknown>>(
@@ -52,6 +89,7 @@ export const Route = createFileRoute("/api/fleet/sub-nodes")({
             method: "POST",
             body: JSON.stringify({
               ...parsed.data,
+              nodes,
               configs,
               accountConfigs: savedAccountConfigs ?? undefined,
               replaceAccountConfigs: savedAccountConfigs != null,

@@ -299,11 +299,18 @@ function ConnectionRow({ profile, username, onQr }: { profile: ConnectionProfile
             {profile.path ? <span> · {profile.path}</span> : null}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        {profile.reverseListenPort && (
+          <p className="text-xs text-muted-foreground">Node loopback · 127.0.0.1:{profile.reverseListenPort}</p>
+        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {profile.xrayOutbound && (
+            <CopyButton variant="outline" size="sm" className="h-8"
+              text={JSON.stringify(profile.xrayClientConfig || profile.xrayOutbound, null, 2)} label={profile.xrayClientConfig ? "Reverse client JSON" : "Xray JSON"} copiedLabel={profile.xrayClientConfig ? "Client configuration copied" : "Outbound copied"} />
+          )}
           <Button type="button" variant="outline" size="sm" className="h-8 gap-1" onClick={onQr} disabled={!profile.link}>
             <QrCode className="h-3.5 w-3.5" /> QR
           </Button>
-          <CopyButton variant="default" size="sm" className="h-8" text={profile.link} />
+          {profile.link && <CopyButton variant="default" size="sm" className="h-8" text={profile.link} />}
         </div>
       </div>
       {profile.link ? (

@@ -153,51 +153,21 @@ let lastPayload = "";
  */
 export async function syncFleetToAgent(
   accounts?: readonly FleetAccount[],
-  opts: { merge?: boolean } = {},
+  opts: { merge?: boolean; force?: boolean } = {},
 ): Promise<void> {
   if (typeof window === "undefined" || IS_PREVIEW) return;
   if (accounts?.length && !scopesHydrated()) await refreshScopesFromServer();
   const { allNodeConfigs, accountConfigMap } = await import("@/lib/node-configs-store");
   const nodes = nodesHydrated() ? fleetSubNodes() : undefined;
-  const live = new Set(nodes?.map((n) => n.id));
-  const configs = Object.values(allNodeConfigs())
-    .flat()
-    .filter((c) => c.enabled && live.has(c.nodeId))
-    .map((c) => ({
-      id: c.id, nodeId: c.nodeId, name: c.name, protocol: c.protocol, transport: c.transport,
-      security: c.security, address: c.address, host: c.host, sni: c.sni, port: c.port,
-      path: c.path, allowInsecure: c.allowInsecure, alpn: c.alpn ?? "", fingerprint: c.fingerprint ?? "chrome",
-      flow: c.flow ?? "", xhttpMode: c.xhttpMode ?? "auto", headerHost: c.headerHost ?? "",
-      grpcMultiMode: c.grpcMultiMode !== false, vlessEncryption: c.vlessEncryption ?? "",
-      vlessDecryption: c.vlessDecryption ?? "", realityServerNames: c.realityServerNames ?? [],
-      realityShortIds: c.realityShortIds ?? [], realitySpiderX: c.realitySpiderX ?? "",
-      sniffingMode: c.sniffingMode ?? "default", sniffingDestOverride: c.sniffingDestOverride ?? ["http", "tls", "quic"],
-      sniffingMetadataOnly: c.sniffingMetadataOnly ?? "default", sniffingRouteOnly: c.sniffingRouteOnly ?? "default",
-      sniffingDomainsExcluded: c.sniffingDomainsExcluded ?? [], sniffingIpsExcluded: c.sniffingIpsExcluded ?? [],
-      sockoptMode: c.sockoptMode ?? "default", sockoptTcpFastOpen: c.sockoptTcpFastOpen ?? "default",
-      sockoptTcpCongestion: c.sockoptTcpCongestion ?? "",
-      sockoptTcpKeepAliveIdle: c.sockoptTcpKeepAliveIdle ?? null,
-      sockoptTcpKeepAliveInterval: c.sockoptTcpKeepAliveInterval ?? null,
-      sockoptAcceptProxyProtocol: c.sockoptAcceptProxyProtocol ?? "default",
-      sockoptTcpWindowClamp: c.sockoptTcpWindowClamp ?? null,
-      sockoptTcpUserTimeout: c.sockoptTcpUserTimeout ?? null,
-      allocateStrategy: c.allocateStrategy ?? "default", allocateRefresh: c.allocateRefresh ?? null,
-      allocateConcurrency: c.allocateConcurrency ?? null,
-      muxMode: c.muxMode ?? "default", muxConcurrency: c.muxConcurrency ?? null,
-      xmuxMode: c.xmuxMode ?? "default", xmuxMaxConcurrency: c.xmuxMaxConcurrency ?? "16-32",
-      xmuxMaxConnections: c.xmuxMaxConnections ?? "0", xmuxCMaxReuseTimes: c.xmuxCMaxReuseTimes ?? "0",
-      xmuxHMaxRequestTimes: c.xmuxHMaxRequestTimes ?? "600-900", xmuxHMaxReusableSecs: c.xmuxHMaxReusableSecs ?? "1800-3000",
-      xmuxHKeepAlivePeriod: c.xmuxHKeepAlivePeriod ?? 0,
-    }));
+  const configRevision = Object.values(allNodeConfigs()).flat()
+    .map(({ id, nodeId, updatedAt }) => [nodeId, id, updatedAt]);
   const payload: {
     nodes?: FleetSubNode[];
     scopes?: Record<string, string[]>;
     scopesMerge?: boolean;
-    configs?: typeof configs;
     accountConfigs: Record<string, string[]>;
   } = {
     nodes,
-    configs: nodes ? configs : undefined,
     accountConfigs: accountConfigMap(),
   };
   if (accounts?.length && scopesHydrated()) {
@@ -205,7 +175,8 @@ export async function syncFleetToAgent(
     if (opts.merge) payload.scopesMerge = true;
   }
   const body = JSON.stringify(payload);
-  if (body === lastPayload) return;
+  const revision = JSON.stringify([body, configRevision]);
+  if (!opts.force && revision === lastPayload) return;
   try {
     const response = await fetch("/api/fleet/sub-nodes", {
       method: "POST",
@@ -214,7 +185,7 @@ export async function syncFleetToAgent(
       body,
     });
     if (!response.ok) throw new Error("Subscription assignments could not be saved");
-    lastPayload = body;
+    lastPayload = revision;
   } catch {
     lastPayload = ""; // retry on the next call
   }

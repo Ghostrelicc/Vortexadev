@@ -1,4 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
+import { redactProfileSecrets } from "@/lib/node-configs";
+import { redactNodeSecrets } from "@/lib/node-secret-vault.server";
 import { requireAdmin } from '@/lib/panel-security';
 import { kvGet } from '@/lib/panel-store.server';
 import { recordTiming } from '@/lib/panel-timing.server';
@@ -35,6 +37,8 @@ export const Route = createFileRoute('/api/panel/kv-batch')({
         const values: Record<string, unknown> = {};
         for (const key of keys) values[key] = kvGet(`panel:kv:${key}`) ?? null;
 
+        if (keys.includes("nodes.v1")) values["nodes.v1"] = redactNodeSecrets(values["nodes.v1"]);
+        if (keys.includes("nodeConfigs.v1")) values["nodeConfigs.v1"] = redactProfileSecrets(values["nodeConfigs.v1"]);
         const body = JSON.stringify({ ok: true, values });
         const etag = `W/"${hash(body)}"`;
         const headers = {

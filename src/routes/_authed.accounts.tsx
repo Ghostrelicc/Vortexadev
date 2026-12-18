@@ -133,6 +133,8 @@ import { getSvc } from "@/lib/node-services-store";
 import { onScopesChanged, saveScope } from "@/lib/account-node-scope-store";
 import { MultiNodePicker } from "@/components/accounts/multi-node-picker";
 import { matchesConfigTransport } from "@/lib/node-configs";
+import { listNodeConfigs } from "@/lib/node-configs-store";
+import { DIRECT_NODE_OUTBOUND, saveAccountRouting } from "@/lib/account-outbound-store";
 import { NodeConfigPicker } from "@/components/accounts/node-config-picker";
 import { BulkCreateDialog } from "@/components/accounts/bulk-create-dialog";
 import { WgClientOptionsFields } from "@/components/accounts/wg-client-options";
@@ -1878,8 +1880,7 @@ function FlowPicker({ value, onChange }: { value: string; onChange: (v: string) 
       <div>
         <Label className="text-sm">VLESS flow</Label>
         <p className="text-xs text-muted-foreground">
-          XTLS Vision only applies to raw TCP + TLS / REALITY inbounds. Choose None for WS,
-          HTTPUpgrade, gRPC or xHTTP.
+          Applies to this account’s VLESS TCP TLS and custom TCP REALITY profiles. Built-in TCP REALITY uses Vision automatically. Other transports ignore this setting.
         </p>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -2049,6 +2050,10 @@ function CreateDialog({
   const [sshNodeIds, setSshNodeIds] = useState<string[]>([]);
   const [xrayNodeIds, setXrayNodeIds] = useState<string[]>([]);
   const [xrayConfigIds, setXrayConfigIds] = useState<string[]>([]);
+  const [routeChoices, setRouteChoices] = useState<Record<string, { outbound?: string; bypassSites?: boolean }>>({});
+  const { data: routingOutbounds = [] } = useQuery({
+    queryKey: ["outbounds"], queryFn: () => api.outbounds.list(), enabled: open && (kind === "ssh" || kind === "xray"),
+  });
   const [zivpnNodeIds, setZivpnNodeIds] = useState<string[]>([]);
   const [wgNodeIds, setWgNodeIds] = useState<string[]>([]);
   const [wgOpts, setWgOpts] = useState<WgClientOptions>({});
@@ -2111,6 +2116,10 @@ function CreateDialog({
   }, [open, kind]);
   const pickedNodeIds =
     kind === "ssh" ? sshNodeIds : kind === "xray" ? xrayNodeIds : usesTunnelNodes(kind) ? wgNodeIds : zivpnNodeIds;
+  const configsOnSelectedNodes = kind === "xray" && xrayConfigIds.length > 0 ? pickedNodeIds.flatMap(listNodeConfigs) : [];
+  const unavailableConfigIds = kind === "xray" ? xrayConfigIds.filter((id) => !configsOnSelectedNodes.some((profile) =>
+    profile.id === id && profile.enabled && xrayProtos.includes(profile.protocol) &&
+    matchesConfigTransport(profile, protoTransports[profile.protocol]))) : [];
   // Errors disappear the moment the admin fixes the field.
   useEffect(() => {
     setErrors((e) => {
@@ -2132,6 +2141,7 @@ function CreateDialog({
       next.protocols = "Pick at least one Xray protocol (VLESS, VMess or Trojan).";
     if (pickedNodeIds.length === 0)
       next.nodes = "Select at least one node for this user.";
+    else if (unavailableConfigIds.length) next.configs = "Some custom profiles are unavailable on the selected nodes.";
     if (!f.expiresAt) next.expiresAt = "Expiry date is required.";
     setErrors(next);
     const missing = Object.values(next).filter(Boolean);
@@ -2315,17 +2325,26 @@ function CreateDialog({
           });
           return;
         }
+        if (kind === "xray" || kind === "ssh") {
+          const outbound = Object.fromEntries(scopeIds.flatMap((id) => routeChoices[id]?.outbound ? [[id, routeChoices[id].outbound!]] : []));
+          const exempt = Object.fromEntries(scopeIds.flatMap((id) => kind === "xray" && routeChoices[id]?.bypassSites ? [[id, true]] : []));
+          if (Object.keys(outbound).length || Object.keys(exempt).length) {
+            const saved = await saveAccountRouting(accs.filter((account) => account?.id).map((account) => account.id), outbound, exempt);
+            if (!saved) {
+              toast.warning("Account created. Its routing could not be saved, so delivery stopped.");
+              return;
+            }
+          }
+        }
         if (kind === "xray" && xrayConfigIds.length) {
-          const { setAccountConfigIds, findNodeConfig } = await import("@/lib/node-configs-store");
+          const { setAccountConfigIds, listNodeConfigs } = await import("@/lib/node-configs-store");
+          const available = scopeIds.flatMap(listNodeConfigs);
           const okAll = await Promise.all(
             (accs ?? []).filter((a) => a?.id).map((a) =>
               setAccountConfigIds(
                 a,
-                xrayConfigIds.filter((id) => {
-                  const c = findNodeConfig(id);
-                  return !!c && c.enabled && c.protocol === a.protocol && xrayNodeIds.includes(c.nodeId) &&
-                    matchesConfigTransport(c, protoTransports[c.protocol]);
-                }),
+                xrayConfigIds.filter((id) => available.some((c) => c.id === id && c.enabled &&
+                  c.protocol === a.protocol && matchesConfigTransport(c, protoTransports[c.protocol]))),
               ),
             ),
           );
@@ -2488,20 +2507,11 @@ function CreateDialog({
           : xrayNodeIds.length;
 
   // ---- Wizard ----------------------------------------------------------
-  const stepKeys = (
-    kind === "xray"
-      ? ["type", "identity", "protocols", "delivery", "limits"]
-      : isWgKind(kind)
-        ? ["type", "identity", "delivery", "connection", "limits"]
-        : ["type", "identity", "delivery", "limits"]
-  ) as StepKey[];
+  const stepKeys: StepKey[] = ["details", "connection", "delivery"];
   const stepTitles: Record<StepKey, string> = {
-    type: "Account type",
-    identity: "Credentials",
-    protocols: "Connections",
-    delivery: "Nodes",
-    connection: "Connection settings",
-    limits: "Limits & expiry",
+    details: "Account & limits",
+    connection: "Connection profiles",
+    delivery: "Nodes & routing",
   };
   const [stepIdx, setStepIdx] = useState(0);
   useEffect(() => {
@@ -2520,17 +2530,17 @@ function CreateDialog({
   const isLast = stepIdx === stepKeys.length - 1;
 
   const stepValid = (k: StepKey): Record<string, string> | null => {
-    if (k === "identity") {
+    if (k === "details") {
       const u = (f.username ?? "").trim();
       if (!u) return { username: "Username is required." };
       if (usernameError) return { username: usernameError };
+      if (!f.expiresAt) return { expiresAt: "Expiry date is required." };
     }
-    if (k === "protocols" && xrayProtos.length === 0)
+    if (k === "connection" && kind === "xray" && (!xrayProtos.length || xrayProtos.some((proto) => !protoTransports[proto]?.length)))
       return { protocols: "Pick at least one Xray protocol (VLESS, VMess or Trojan)." };
     if (k === "delivery" && pickedNodeIds.length === 0)
       return { nodes: "Select at least one node for this user." };
-    if (k === "connection" && wgOptionsError(wgOpts)) return { wg: wgOptionsError(wgOpts) };
-    if (k === "limits" && !f.expiresAt) return { expiresAt: "Expiry date is required." };
+    if (k === "connection" && isWgKind(kind) && wgOptionsError(wgOpts)) return { wg: wgOptionsError(wgOpts) };
     return null;
   };
   const goNext = () => {
@@ -2567,6 +2577,7 @@ function CreateDialog({
                 variant="ghost"
                 aria-current={active ? "step" : undefined}
                 aria-label={`${i + 1}. ${stepTitles[k]}`}
+                disabled={i > stepIdx || create.isPending}
                 onClick={() => setStepIdx(i)}
                 className={
                   "h-16 min-w-0 flex-col gap-1 rounded-none border-b-2 px-1 text-[10px] sm:h-14 sm:flex-row sm:gap-2 sm:text-xs " +
@@ -2602,7 +2613,7 @@ function CreateDialog({
             </div>
           </div>
           {/* Step — account type */}
-          {step === "type" && (
+          {step === "details" && (
             <div role="group" aria-label="Account type" className="grid gap-2 sm:grid-cols-3">
               {(["ssh", "xray", "zivpn", "wireguard", "amneziawg", "mtproto"] as CreateKind[]).map((k) => {
                 const active = kind === k;
@@ -2633,7 +2644,7 @@ function CreateDialog({
           )}
 
           {/* Step — identity */}
-          {step === "identity" && (
+          {step === "details" && (
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div className="space-y-1.5">
                   <Label htmlFor="create-account-username">Username</Label>
@@ -2762,7 +2773,7 @@ function CreateDialog({
           )}
 
           {/* Step — protocols (xray only) */}
-          {step === "protocols" && (
+          {step === "connection" && kind === "xray" && (
             <div className="space-y-4">
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -2830,17 +2841,30 @@ function CreateDialog({
                           locked={hasPinnedCombos && planMaxPick === 0}
                           protocol={proto}
                         />
-                        {TP.showFlow({ transports: protoTransports[proto] ?? [], modes: [] }, proto) && (
-                          <div className="mt-3">
-                            <FlowPicker value={vlessFlow} onChange={setVlessFlow} />
-                          </div>
-                        )}
                       </TabsContent>
                     ))}
                   </Tabs>
                 </div>
               )}
             </div>
+          )}
+
+          {step === "connection" && kind === "xray" && (
+            <div className="mt-4 space-y-4">
+              <NodeConfigPicker
+                nodeIds={listNodes().filter((node) => node.status !== "disabled" && node.protocols.includes("xray")).map((node) => node.id)}
+                protocols={xrayProtos}
+                transports={protoTransports}
+                value={xrayConfigIds}
+                onChange={setXrayConfigIds}
+              />
+              {xrayProtos.includes("vless") && TP.showFlow({ transports: protoTransports.vless ?? [], modes: [] }, "vless") && (
+                <FlowPicker value={vlessFlow} onChange={setVlessFlow} />
+              )}
+            </div>
+          )}
+          {step === "connection" && !isWgKind(kind) && kind !== "xray" && (
+            <p className="text-sm text-muted-foreground">This account uses the connection settings of its selected nodes.</p>
           )}
 
           {/* Step — WireGuard / AmneziaWG connection settings */}
@@ -2892,16 +2916,48 @@ function CreateDialog({
                     </p>
                   </>
                 )}
-                {kind === "xray" && (
-                  <NodeConfigPicker
-                    nodeIds={xrayNodeIds}
-                    protocols={xrayProtos}
-                    transports={protoTransports}
-                    value={xrayConfigIds}
-                    onChange={setXrayConfigIds}
-                  />
-                )}
                 <FieldError message={errors.nodes} />
+                {pickedNodeIds.length > 0 && unavailableConfigIds.length > 0 && (
+                  <div className="rounded-lg border border-destructive/40 p-3 text-sm" role="alert">
+                    <p>{unavailableConfigIds.length} chosen {unavailableConfigIds.length === 1 ? "profile is" : "profiles are"} unavailable on these nodes.</p>
+                    <Button type="button" size="sm" variant="link" className="px-0" onClick={() =>
+                      setXrayConfigIds((ids) => ids.filter((id) => !unavailableConfigIds.includes(id)))}>
+                      Remove unavailable profiles
+                    </Button>
+                  </div>
+                )}
+                {(kind === "xray" || kind === "ssh") && pickedNodeIds.length > 0 && (
+                  <div className="space-y-3 rounded-lg border p-3">
+                    <h3 className="text-sm font-semibold">Routing by node</h3>
+                    {pickedNodeIds.map((nodeId) => {
+                      const chosen = routeChoices[nodeId] ?? {};
+                      const available = routingOutbounds.filter((outbound) => {
+                        const owner = String(outbound.config?.nodeId ?? "");
+                        return outbound.status === "active" && (!owner || owner === nodeId) &&
+                          (kind === "xray" || String(outbound.kind).toLowerCase() === "warp");
+                      });
+                      return <div key={nodeId} className="grid gap-3 rounded-md border p-3 sm:grid-cols-2">
+                        <Label className="space-y-2"><span>{listNodes().find((node) => node.id === nodeId)?.tag || nodeId}</span>
+                          <Select value={chosen.outbound || "inherit"} onValueChange={(value) =>
+                            setRouteChoices((current) => ({ ...current, [nodeId]: { ...chosen, outbound: value === "inherit" ? "" : value } }))}>
+                            <SelectTrigger><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="inherit">Follow node routing</SelectItem>
+                              {kind === "xray" && <SelectItem value={DIRECT_NODE_OUTBOUND}>Direct connection</SelectItem>}
+                              {available.map((outbound) => <SelectItem value={outbound.id} key={outbound.id}>{outbound.name}</SelectItem>)}
+                            </SelectContent>
+                          </Select>
+                        </Label>
+                        {kind === "xray" && <Label className="flex items-center justify-between gap-3">
+                          <span>Skip the panel site blocklist</span>
+                          <Switch checked={chosen.bypassSites === true} onCheckedChange={(bypassSites) =>
+                            setRouteChoices((current) => ({ ...current, [nodeId]: { ...chosen, bypassSites } }))} />
+                        </Label>}
+                      </div>;
+                    })}
+                    {kind === "xray" && <p className="text-xs text-muted-foreground">GeoIP and GeoSite rule files still apply to every account.</p>}
+                  </div>
+                )}
 
                 {kind !== "zivpn" && !usesTunnelNodes(kind) && (
                   <CdnAccessPicker
@@ -2929,7 +2985,7 @@ function CreateDialog({
           )}
 
           {/* Step — limits & expiry */}
-          {step === "limits" && (
+          {step === "details" && (
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div className="space-y-1.5 sm:col-span-2">
                 <Label>Expires</Label>
@@ -3060,7 +3116,7 @@ function CreateDialog({
   );
 }
 
-type StepKey = "type" | "identity" | "protocols" | "delivery" | "connection" | "limits";
+type StepKey = "details" | "connection" | "delivery";
 
 function genUser(prefix = "trial") {
   const s = Math.random().toString(36).slice(2, 8);

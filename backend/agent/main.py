@@ -2808,7 +2808,7 @@ def _reality_uri(username: str, dial: str, uid: str, network: str, params: dict,
         vision = flow if flow in ("xtls-rprx-vision", "xtls-rprx-vision-udp443") else "xtls-rprx-vision"
         q += f"&flow={quote(vision, safe='')}&headerType=none"
     else:
-        q += f"&path={quote(_xray_path('vless', 'xhttp', 'stream-one'), safe='')}&mode=stream-one&host={quote(sni)}"
+        q += f"&path={quote(_xray_path('vless', 'xhttp', 'stream-one'), safe='')}&mode=stream-one&host={quote(params.get('host') or sni)}"
     return f"vless://{uid}@{dial}:{params.get('port') or 443}?{q}#{quote(remark or username, safe='')}"
 
 
@@ -3066,9 +3066,37 @@ def _clean_cfg_core_fields(r: dict, transport: str, proto: str) -> dict[str, Any
     }
 
 
+def _custom_public_ech(c: dict) -> str:
+    if c.get("security") in ("ntls", "reality") or c.get("echMode") not in ("edge", "node"):
+        return ""
+    value = str(c.get("echConfigList") or "").strip()
+    if not (8 <= len(value) <= 2048 and len(value) % 4 == 0 and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", value)):
+        return ""
+    return value
+
+
+def _clean_custom_tls_pins(value: object) -> str:
+    if not isinstance(value, str) or len(value) > 800:
+        return ""
+    entries = value.split(",")
+    if len(entries) > 8:
+        return ""
+    pins = []
+    for entry in entries:
+        text = entry.strip()
+        normalized = text.replace(":", "").lower()
+        if re.fullmatch(r"[0-9a-f]{64}", normalized):
+            pins.append(normalized)
+        elif re.fullmatch(r"[A-Za-z0-9+/]{43}=", text):
+            pins.append(base64.b64decode(text, validate=True).hex())
+        else:
+            return ""
+    return ",".join(dict.fromkeys(pins))
+
+
 def _clean_fleet_configs(rows: list) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for r in rows[:500]:
+    for r in rows[:5000]:
         if not isinstance(r, dict):
             continue
         cid = str(r.get("id") or "")
@@ -3103,10 +3131,27 @@ def _clean_fleet_configs(rows: list) -> list[dict[str, Any]]:
             "port": port,
             "path": str(r.get("path") or "")[:128],
             "enabled": r.get("enabled") is not False,
-            "allowInsecure": bool(r.get("allowInsecure")),
+            "fleetGlobal": r.get("fleetGlobal") is True,
+            "echMode": r.get("echMode") if r.get("echMode") in ("edge", "node", "off") else "default",
+            "echConfigList": _custom_public_ech(r),
+            "realityMldsaVerify": str(r.get("realityMldsaVerify") or "") if re.fullmatch(r"[A-Za-z0-9_-]{2603}", str(r.get("realityMldsaVerify") or "")) else "",
+            "tlsCertificatePin": _clean_custom_tls_pins(r.get("tlsCertificatePin")),
+            "xhttpClientExtra": r.get("xhttpClientExtra") if isinstance(r.get("xhttpClientExtra"), dict) and len(json.dumps(r["xhttpClientExtra"])) <= 6000 else None,
+            "rawHttpHeader": r.get("rawHttpHeader") is True,
+            "finalmask": r.get("finalmask") if transport == "tcp" and isinstance(r.get("finalmask"), dict)
+            and len(json.dumps(r["finalmask"])) <= 1600 else None,
+            "rawHttpPath": str(r.get("rawHttpPath") or "") if re.fullmatch(r"/[!-~]{0,255}", str(r.get("rawHttpPath") or "")) else "",
+            "rawHttpHost": _clean_cfg_header_host(r.get("rawHttpHost")),
+            "upgradeEarlyData": _clean_cfg_opt_int(r.get("upgradeEarlyData"), 0, 8192),
+            "grpcAuthority": _clean_cfg_header_host(r.get("grpcAuthority")),
+            "verifyPeerCertByName": str(r.get("verifyPeerCertByName") or "") if _CFG_HOST_RE.fullmatch(str(r.get("verifyPeerCertByName") or "")) else "",
+            "wsEarlyData": _clean_cfg_opt_int(r.get("wsEarlyData"), 0, 8192),
+            "grpcClientMulti": _clean_cfg_toggle(r.get("grpcClientMulti")),
+            "vmessCipher": r.get("vmessCipher") if r.get("vmessCipher") in ("aes-128-gcm", "chacha20-poly1305") else "auto",
+            "publishInSubscription": r.get("publishInSubscription") is not False,
+            "allowInsecure": False,
             "alpn": str(r.get("alpn") or "") if re.fullmatch(r"[a-z0-9/.,-]{0,32}", str(r.get("alpn") or "")) else "",
             "fingerprint": str(r.get("fingerprint") or "chrome") if re.fullmatch(r"[a-z0-9]{1,16}", str(r.get("fingerprint") or "chrome")) else "chrome",
-            "flow": str(r.get("flow") or "") if r.get("flow") in ("xtls-rprx-vision", "xtls-rprx-vision-udp443") else "",
             "xhttpMode": xmode,
             "headerHost": "" if transport == "tcp" else _clean_cfg_header_host(r.get("headerHost")),
             "grpcMultiMode": r.get("grpcMultiMode") is not False,
@@ -3142,15 +3187,23 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
     proto = str(a.get("protocol") or "").lower()
     uid = a.get("uuid") or ""
     out: list[dict[str, Any]] = []
-    for cid in dict.fromkeys(picked):
-        c = next((x for x in cfgs if isinstance(x, dict) and x.get("id") == cid), None)
+    selected_ids = {cid for cid in picked if isinstance(cid, str)}
+    scoped_nodes = _fleet_scope_for_account(a) if any(isinstance(cfg, dict) and cfg.get("fleetGlobal") and cfg.get("id") in selected_ids for cfg in cfgs) else None
+    for c in cfgs:
+        if not isinstance(c, dict) or c.get("id") not in selected_ids:
+            continue
+        cid = c["id"]
         # A ticked config explicitly selects its node, but its protocol must
         # match the client the node actually installs in that inbound.
-        if not c or c.get("protocol") != proto or c.get("enabled") is False:
+        if c.get("protocol") != proto or c.get("enabled") is False or c.get("publishInSubscription") is False:
             continue
         cproto = str(c.get("protocol"))
         node = node_by_id.get(str(c.get("nodeId") or ""))
         if not node:
+            continue
+        if c.get("fleetGlobal") and not (scoped_nodes and any(
+            ref in scoped_nodes for ref in [node.get("id"), *(node.get("aliases") or [])]
+        )):
             continue
         root = str(node.get("host") or "")
         host = c.get("host") or c.get("address") or root
@@ -3178,7 +3231,8 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
             sni = c.get("sni") if c.get("sni") in names else (names[0] if names else "")
             if not pbk or not sid or not sni:
                 continue
-        link = _custom_config_link(cproto, c, uid, a.get("password") or uid, dial, host, sni, tls, remark, pbk, sid)
+        link = _custom_config_link(cproto, {**c, "flow": _norm_flow(a.get("flow"), cproto)},
+                                   uid, a.get("password") or uid, dial, host, sni, tls, remark, pbk, sid)
         out.append({
             "label": f"{cproto.upper()} · {c['name']}",
             "node": node_label,
@@ -3192,7 +3246,7 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
             "sni": sni if (tls or reality) else "",
             "port": c["port"],
             "path": path,
-            "allowInsecure": bool(c.get("allowInsecure")) if tls else False,
+            "allowInsecure": False,
             "muxMode": mux_mode,
             "muxConcurrency": mux_concurrency,
             "remark": remark,
@@ -3203,9 +3257,12 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
 
 
 def _custom_xhttp_extra(proto: str, c: dict) -> dict[str, Any] | None:
-    if str(c.get("transport") or "").strip().lower() != "xhttp" or proto == "vmess":
+    if str(c.get("transport") or "").strip().lower() != "xhttp":
         return None
-    if _clean_cfg_toggle(c.get("xmuxMode")) != "on":
+    projected = c.get("xhttpClientExtra")
+    if isinstance(projected, dict):
+        return projected or None
+    if proto == "vmess" or _clean_cfg_toggle(c.get("xmuxMode")) != "on":
         return None
 
     def value(field: str, fallback: str) -> int | str:
@@ -3229,7 +3286,15 @@ def _custom_config_link(proto: str, c: dict, uid: str, password: str, dial: str,
                         sni: str, tls: bool, remark: str, pbk: str = "", sid: str = "") -> str:
     net = c["transport"]
     path = "" if net == "tcp" else (c.get("path") or "")
-    insecure = tls and bool(c.get("allowInsecure"))
+    raw_http = net == "tcp" and c.get("rawHttpHeader") is True
+    early_field = {"ws": "wsEarlyData", "httpupgrade": "upgradeEarlyData"}.get(net)
+    early_data = _clean_cfg_opt_int(c.get(early_field), 1, 8192) if early_field else None
+    if early_data:
+        path += f"?ed={early_data}"
+    grpc_mode = "multi" if c.get("grpcClientMulti") == "on" else "gun"
+    grpc_authority = c.get("grpcAuthority") or ""
+    ech = _custom_public_ech(c) if tls else ""
+    pin = _clean_custom_tls_pins(c.get("tlsCertificatePin")) if tls else ""
     fp = c.get("fingerprint") or "chrome"
     hh = "" if net == "tcp" else _clean_cfg_header_host(c.get("headerHost"))
     xmode = str(c.get("xhttpMode") or "auto")
@@ -3240,68 +3305,132 @@ def _custom_config_link(proto: str, c: dict, uid: str, password: str, dial: str,
     vless_enc = enc if enc and dec else "none"
     xhttp_extra = _custom_xhttp_extra(proto, c)
     xhttp_extra_json = json.dumps(xhttp_extra, separators=(",", ":")) if xhttp_extra else ""
+    finalmask = c.get("finalmask")
+    mask_json = json.dumps(finalmask, separators=(",", ":")) if isinstance(finalmask, dict) and net == "tcp" else ""
     if c.get("security") == "reality":
-        q = [("encryption", vless_enc if proto == "vless" else "none"), ("type", net), ("security", "reality"), ("sni", sni), ("fp", fp), ("pbk", pbk), ("sid", sid)]
+        q = [("type", net), ("security", "reality"), ("sni", sni), ("fp", fp), ("pbk", pbk), ("sid", sid)]
+        if proto == "vless":
+            q.insert(0, ("encryption", vless_enc))
+        if mask_json:
+            q.append(("fm", mask_json))
+        if re.fullmatch(r"[A-Za-z0-9_-]{2603}", str(c.get("realityMldsaVerify") or "")):
+            q.append(("pqv", c["realityMldsaVerify"]))
         if net == "tcp":
             q += [("headerType", "none"), ("spx", _tcp_spider_path(c.get("realitySpiderX")))]
-            if c.get("flow"):
+            if proto == "vless" and c.get("flow"):
                 q.append(("flow", c["flow"]))
         elif net == "grpc":
-            q += [("serviceName", path), ("mode", "gun")]
-            if hh:
-                q.append(("authority", hh))
+            q += [("serviceName", path), ("mode", grpc_mode)]
+            if grpc_authority or hh:
+                q.append(("authority", grpc_authority or hh))
         else:
             q += [("path", path or "/"), ("mode", xmode)]
             if hh:
                 q.append(("host", hh))
             if xhttp_extra_json:
                 q.append(("extra", xhttp_extra_json))
+        if proto == "vmess":
+            cfg = dict(q)
+            cfg.pop("security")
+            cfg.update(v="2", ps=remark, add=dial, port=str(c["port"]), id=uid, aid="0",
+                       scy=c.get("vmessCipher") or "auto", net=net, tls="reality",
+                       type=grpc_mode if net == "grpc" else "none")
+            if net == "grpc":
+                cfg.update(path=path, host=grpc_authority or hh or host)
+            return "vmess://" + base64.b64encode(json.dumps(cfg, separators=(",", ":")).encode()).decode()
         query = "&".join(f"{k}={quote(v, safe='')}" for k, v in q)
-        return f"vless://{uid}@{dial}:{c['port']}?{query}#{quote(remark, safe='')}"
+        ident = uid if proto == "vless" else quote(password, safe="")
+        return f"{proto}://{ident}@{dial}:{c['port']}?{query}#{quote(remark, safe='')}"
     if proto == "vmess":
         cfg = {
             "v": "2", "ps": remark, "add": dial, "port": str(c["port"]), "id": uid,
-            "aid": "0", "scy": "auto", "net": net, "type": "gun" if net == "grpc" else "none",
-            "host": hh or host, "tls": "tls" if tls else "", "sni": sni if tls else "",
+            "aid": "0", "scy": c.get("vmessCipher") or "auto", "net": net, "type": grpc_mode if net == "grpc" else ("http" if raw_http else "none"),
+            "host": (c.get("rawHttpHost") if raw_http else "") or hh or host, "tls": "tls" if tls else "", "sni": sni if tls else "",
         }
-        if path:
-            cfg["path"] = path
+        if mask_json:
+            cfg["fm"] = mask_json
+        if path or (raw_http and c.get("rawHttpPath")):
+            cfg["path"] = path or c["rawHttpPath"]
+        if net == "xhttp":
+            cfg["mode"] = xmode
+            if xhttp_extra_json:
+                cfg["extra"] = xhttp_extra_json
         if tls:
             cfg["fp"] = fp
-            if net in ("ws", "httpupgrade"):
+            if ech:
+                cfg["ech"] = ech
+            if pin:
+                cfg["pcs"] = pin
+            if c.get("verifyPeerCertByName"):
+                cfg["vcn"] = c["verifyPeerCertByName"]
+            if net in ("tcp", "ws", "httpupgrade"):
                 cfg["alpn"] = "http/1.1"
             if net == "grpc":
                 cfg["alpn"] = "h2"
             if c.get("alpn"):
                 cfg["alpn"] = c["alpn"]
-            if insecure:
-                cfg["allowInsecure"] = "1"
         return "vmess://" + base64.b64encode(json.dumps(cfg, separators=(",", ":")).encode()).decode()
     q = []
     if proto == "vless":
         q.append(("encryption", vless_enc))
-    q += [("type", net), ("security", "tls" if tls else "none"), ("host", hh or host)]
+    q += [("type", net), ("security", "tls" if tls else "none"), ("host", (c.get("rawHttpHost") if raw_http else "") or hh or host)]
+    if mask_json:
+        q.append(("fm", mask_json))
     if tls:
         q.append(("sni", sni))
-        alpn = c.get("alpn") or ("h2" if net == "grpc" else ("http/1.1" if net in ("ws", "httpupgrade") else ""))
+        alpn = c.get("alpn") or ("h2" if net == "grpc" else ("http/1.1" if net in ("tcp", "ws", "httpupgrade") else ""))
         if alpn:
             q.append(("alpn", alpn))
         q.append(("fp", fp))
-        if insecure:
-            q.append(("allowInsecure", "1"))
+        if ech:
+            q.append(("ech", ech))
+        if pin:
+            q.append(("pcs", pin))
+        if c.get("verifyPeerCertByName"):
+            q.append(("vcn", c["verifyPeerCertByName"]))
     if net == "grpc":
-        q += [("serviceName", path), ("mode", "gun"), ("authority", hh or host)]
+        q += [("serviceName", path), ("mode", grpc_mode), ("authority", grpc_authority or hh or host)]
     elif path:
         q.append(("path", path))
     if net == "xhttp":
         q.append(("mode", xmode))
         if xhttp_extra_json:
             q.append(("extra", xhttp_extra_json))
-    if proto == "vless" and tls and net == "tcp" and c.get("flow"):
+    if raw_http:
+        q.append(("headerType", "http"))
+        if c.get("rawHttpPath"):
+            q.append(("path", c["rawHttpPath"]))
+    if not raw_http and proto == "vless" and tls and net == "tcp" and c.get("flow"):
         q.append(("flow", c["flow"]))
     query = "&".join(f"{k}={quote(v, safe='')}" for k, v in q)
     ident = uid if proto == "vless" else password
     return f"{proto}://{ident}@{dial}:{c['port']}?{query}#{quote(remark, safe='')}"
+
+
+def _clean_builtin_slots(raw: Any) -> dict[str, dict]:
+    if not isinstance(raw, dict):
+        return {}
+    slots = {}
+    for key, value in list(raw.items())[:96]:
+        if not isinstance(value, dict) or not re.fullmatch(
+            r"(?:vless|vmess|trojan|ssh)\|(?:tcp|ws|xhttp|httpupgrade|grpc|reality-tcp|reality-xhttp)\|(?:tls|ntls)(?:\|(?:auto|packet-up|stream-up|stream-one))?", key,
+        ):
+            continue
+        slot = {}
+        for field in ("address", "host", "sni"):
+            host = str(value.get(field) or "").strip().lower()
+            if _CFG_HOST_RE.fullmatch(host) and not _is_private_host(host):
+                slot[field] = host
+        if value.get("allowInsecure") is True:
+            slot["allowInsecure"] = True
+        slots[key] = slot
+    return slots
+
+
+def _builtin_slot(node: dict, protocol: str, network: str, tls: bool, mode: str = "") -> dict:
+    slots = node.get("builtins") or {}
+    base = f"{protocol}|{network}|{'tls' if tls else 'ntls'}"
+    return slots.get(f"{base}|{mode}", slots.get(base, {})) if mode else slots.get(base, {})
 
 
 def _fleet_nodes_all() -> list[dict[str, Any]]:
@@ -3328,6 +3457,7 @@ def _fleet_nodes_all() -> list[dict[str, Any]]:
         out.append({
             "id": str(n.get("id") or host),
             "host": host,
+            "builtins": _clean_builtin_slots(n.get("builtins")),
             "label": str(n.get("label") or "").strip(),
             "country": str(n.get("country") or "").strip(),
             "master": bool(n.get("master")),
@@ -3485,17 +3615,21 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
         def emit(net: str, sec: str, port: int, mode: str = "", *, label: str = "",
                  remark: str = "", link: str = "", reality_sni: str = "") -> None:
             tls = sec == "tls"
+            slot = _builtin_slot(n, proto, net, tls, mode)
+            slot_host = slot.get("host") or host
+            sni = slot.get("sni") or slot_host
             dial = (reality.get("directAddress") or host) if net == "tcp" or net in _REALITY_TRANSPORTS else host
+            dial = slot.get("address") or dial
             if not link:
                 tag = remark or _profile_remark(proto, username, net, tls=tls, port=port,
                                                 mode=mode, host=host, node=node_label)
                 if proto == "vmess":
-                    link = _vmess_link_tcp(username, host, port, uid, tls=tls, network=net,
-                                           mode=mode, address=dial, sni=host if tls else "",
+                    link = _vmess_link_tcp(username, slot_host, port, uid, tls=tls, network=net,
+                                           mode=mode, address=dial, sni=sni if tls else "",
                                            remark=tag, flow=(a.get("flow") or ""))
                 else:
-                    link = _xray_uri(proto, username, host, port, uid, tls=tls, network=net,
-                                     mode=mode, address=dial, sni=host if tls else "",
+                    link = _xray_uri(proto, username, slot_host, port, uid, tls=tls, network=net,
+                                     mode=mode, address=dial, sni=sni if tls else "",
                                      remark=tag, flow=(a.get("flow") or ""))
             transport_label = {"ws": "WS", "xhttp": "xHTTP", "httpupgrade": "HTTPUpgrade",
                                "tcp": "TCP", "grpc": "gRPC",
@@ -3512,9 +3646,9 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                 "network": net,
                 "security": "reality" if net.startswith("reality") else ("tls" if tls else "none"),
                 "mode": mode,
-                "host": host,
+                "host": slot_host,
                 "address": dial,
-                "sni": reality_sni or (host if tls else ""),
+                "sni": reality_sni or (sni if tls else ""),
                 "port": port,
                 "path": _xray_path(proto, "xhttp", "stream-one") if net == "reality-xhttp" else _xray_path(proto, net, mode),
                 "link": link,
@@ -3536,7 +3670,9 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                 kind = "TCP" if net == "reality-tcp" else "XHTTP - stream-one"
                 label = f"{node_label} - VLESS - {kind} - REALITY - {username}".strip()
                 try:
-                    link = _reality_uri(username, reality.get("directAddress") or host, uid, net, hop,
+                    slot = _builtin_slot(n, proto, net, True, "stream-one" if net == "reality-xhttp" else "")
+                    link = _reality_uri(username, slot.get("address") or reality.get("directAddress") or host, uid, net,
+                                        {**hop, "host": slot.get("host")},
                                         flow=str(a.get("flow") or ""), remark=label)
                 except Exception:
                     continue
@@ -3691,8 +3827,13 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
     proto = a["protocol"]
 
 
+    local_profiles = next((node for node in _fleet_nodes_all() if node.get("master") or node.get("id") == LOCAL_NODE_ID), {})
+
     def _mk(port: int, tls: bool, network: str, mode: str = ""):
         dial_host, origin_host = _xray_dial_and_origin(proto, network, tls)
+        slot = _builtin_slot(local_profiles, proto, network, tls, mode)
+        origin_host = slot.get("host") or origin_host
+        sni = slot.get("sni") or origin_host
         remark = _profile_remark(proto, a["username"], network, tls=tls, port=port,
                                  mode=mode, host=origin_host)
         link_dial_host = _xray_link_dial(dial_host, origin_host, network, tls)
@@ -3700,13 +3841,15 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
             direct = _reality_for_node(LOCAL_NODE_ID).get("directAddress")
             if direct:
                 link_dial_host = dial_host = direct
+        if slot.get("address"):
+            link_dial_host = dial_host = slot["address"]
         if proto == "vmess":
             link = _vmess_link_tcp(a["username"], origin_host, port, uid, tls=tls, network=network,
-                                   mode=mode, address=link_dial_host, sni=origin_host, remark=remark,
+                                   mode=mode, address=link_dial_host, sni=sni, remark=remark,
                              flow=(a.get("flow") or ""))
         else:
             link = _xray_uri(proto, a["username"], origin_host, port, uid, tls=tls, network=network,
-                             mode=mode, address=link_dial_host, sni=origin_host, remark=remark,
+                             mode=mode, address=link_dial_host, sni=sni, remark=remark,
                              flow=(a.get("flow") or ""))
         transport_label = {"ws": "WS", "xhttp": "xHTTP", "httpupgrade": "HTTPUpgrade", "tcp": "TCP", "grpc": "gRPC", "reality-tcp": "REALITY (TCP)", "reality-xhttp": "REALITY (xHTTP)"}[network]
         sec = "TLS" if tls else "nTLS"
@@ -3719,7 +3862,7 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
             "node": node_display_label(origin_host),
             "network": network, "security": "tls" if tls else "none",
             "mode": mode,
-            "host": origin_host, "address": dial_host, "sni": origin_host if tls else "",
+            "host": origin_host, "address": dial_host, "sni": sni if tls else "",
             "port": port, "path": _xray_path(proto, network, mode),
             "link": link, "text": link,
         }
@@ -3885,16 +4028,20 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         if network == "tcp" and not a.get("cdnOnly"):
             facts = _reality_for_node(fnode["id"], tuple(fnode.get("aliases") or ()))
             dial = facts.get("directAddress") or nhost
+        slot = _builtin_slot(fnode, proto, network, tls, mode)
+        dial = slot.get("address") or dial
+        endpoint_host = slot.get("host") or nhost
+        sni = slot.get("sni") or endpoint_host
         nlabel = fnode["label"] or node_display_label(nhost)
         remark = _profile_remark(proto, a["username"], network, tls=tls, port=port,
                                  mode=mode, host=nhost, node=nlabel)
         if proto == "vmess":
-            link = _vmess_link_tcp(a["username"], nhost, port, uid, tls=tls, network=network,
-                                   mode=mode, address=dial, sni=nhost, remark=remark,
+            link = _vmess_link_tcp(a["username"], endpoint_host, port, uid, tls=tls, network=network,
+                                   mode=mode, address=dial, sni=sni, remark=remark,
                              flow=(a.get("flow") or ""))
         else:
-            link = _xray_uri(proto, a["username"], nhost, port, uid, tls=tls, network=network,
-                             mode=mode, address=dial, sni=nhost, remark=remark,
+            link = _xray_uri(proto, a["username"], endpoint_host, port, uid, tls=tls, network=network,
+                             mode=mode, address=dial, sni=sni, remark=remark,
                              flow=(a.get("flow") or ""))
         label = f"{proto.upper()} · {_TP_LABEL.get(network, network.upper())}"
         if mode:
@@ -3903,7 +4050,7 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         return {
             "label": label, "node": nlabel, "nodeId": fnode["id"],
             "network": network, "security": "tls" if tls else "none", "mode": mode,
-            "host": nhost, "address": dial, "sni": nhost if tls else "",
+            "host": endpoint_host, "address": dial, "sni": sni if tls else "",
             "port": port, "path": _xray_path(proto, network, mode),
             "link": link, "text": link,
         }
@@ -3979,13 +4126,13 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
 
     # ---- REALITY (VLESS only, :443, only for nodes that reported keys) ------
     if proto == "vless" and not cdn_only and (allowed & set(_REALITY_TRANSPORTS)):
-        _r_targets: list[tuple[str, str, str, tuple[str, ...]]] = []
+        _r_targets: list[tuple[str, str, str, tuple[str, ...], dict]] = []
         if _fleet_local_allowed(a):
             _lh = _xray_origin_host(proto) or host
-            _r_targets.append((LOCAL_NODE_ID, _lh, node_display_label(_lh), ()))
+            _r_targets.append((LOCAL_NODE_ID, _lh, node_display_label(_lh), (), local_profiles))
         for fnode in _fleet_nodes_for_account(a, _local_hosts):
-            _r_targets.append((fnode["id"], fnode["host"], fnode["label"] or node_display_label(fnode["host"]), tuple(fnode.get("aliases") or ())))
-        for _nid, _nhost, _nlabel, _aliases in _r_targets:
+            _r_targets.append((fnode["id"], fnode["host"], fnode["label"] or node_display_label(fnode["host"]), tuple(fnode.get("aliases") or ()), fnode))
+        for _nid, _nhost, _nlabel, _aliases, _rnode in _r_targets:
             _rp = _reality_for_node(_nid, _aliases)
             dial = (_rp.get("directAddress") if not a.get("cdnOnly") else None) or _nhost
             for network in _REALITY_TRANSPORTS:
@@ -3994,14 +4141,16 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
                     continue
                 kind = "TCP" if network == "reality-tcp" else "xHTTP · stream-one"
                 remark = f"{_nlabel} - VLESS - {kind} - REALITY - {a['username']}"
-                link = _reality_uri(a["username"], dial, uid, network, hop,
+                slot = _builtin_slot(_rnode, proto, network, True, "stream-one" if network == "reality-xhttp" else "")
+                endpoint = slot.get("address") or dial
+                link = _reality_uri(a["username"], endpoint, uid, network, {**hop, "host": slot.get("host")},
                                     flow=(a.get("flow") or ""), remark=remark)
                 port = hop.get("port") or 443
                 out.append({
                     "label": f"VLESS · {kind} · REALITY :{port}", "node": _nlabel, "nodeId": _nid,
                     "network": network, "security": "reality",
                     "mode": "stream-one" if network == "reality-xhttp" else "",
-                    "host": _nhost, "address": dial, "sni": hop["serverName"], "port": port,
+                    "host": slot.get("host") or _nhost, "address": endpoint, "sni": hop["serverName"], "port": port,
                     "path": _xray_path("vless", "xhttp", "stream-one") if network == "reality-xhttp" else "",
                     "link": link, "text": link,
                 })
@@ -25122,6 +25271,10 @@ async def node_local_apply(request: Request, _: str = Depends(require_auth)):
     if _local_agent_active():
         _set_node_user_set(LOCAL_NODE_ID, body, str(body.get("usersRev") or ""))
         return {"ok": True, "queued": True}
+    policy = body.get("policy")
+    if isinstance(policy, dict) and policy.get("xrayRuleSet"):
+        _set_node_user_set(LOCAL_NODE_ID, body, str(body.get("usersRev") or ""))
+        return {"ok": False, "error": "The local node agent must be online to apply Xray rule sets"}
     if any(u.get("outboundId") for group in ("xray", "ssh") for u in (body.get(group) or []) if isinstance(u, dict)):
         _set_node_user_set(LOCAL_NODE_ID, body, str(body.get("usersRev") or ""))
         return {"ok": False, "error": "The local node agent must be online to apply account routing"}
@@ -25242,6 +25395,7 @@ async def fleet_sub_nodes(request: Request, _: str = Depends(require_auth)):
                 "country": str(n.get("country") or "")[:8],
                 "master": bool(n.get("master")),
                 "aliases": [str(x)[:128] for x in (n.get("aliases") or []) if str(x).strip()][:8],
+                "builtins": _clean_builtin_slots(n.get("builtins")),
                 "countryName": str(n.get("countryName") or "")[:64],
                 "flag": str(n.get("flag") or "")[:16],
                 "city": str(n.get("city") or "")[:64],

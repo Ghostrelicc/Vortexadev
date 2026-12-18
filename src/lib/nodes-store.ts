@@ -1785,18 +1785,36 @@ export function syncAccountToNodes(
 const policyTargets = new Set<string>();
 let policyTimer: ReturnType<typeof setTimeout> | undefined;
 let syncAllPolicies = false;
+let policyPushRunning = false;
+
+async function drainPolicyPushes() {
+  if (policyPushRunning) return;
+  policyPushRunning = true;
+  try {
+    while (syncAllPolicies || policyTargets.size) {
+      const targets = listNodes().filter(
+        (node) => node.status !== "disabled" && (syncAllPolicies || policyTargets.has(node.id)),
+      );
+      policyTargets.clear();
+      syncAllPolicies = false;
+      let next = 0;
+      await Promise.allSettled(Array.from({ length: Math.min(targets.length, 4) }, async () => {
+        for (let node = targets[next++]; node; node = targets[next++]) {
+          await pushNodeUsers(node, { freshOutbounds: true }).catch(() => {});
+        }
+      }));
+    }
+  } finally {
+    policyPushRunning = false;
+  }
+}
 export function syncPolicyToNodes(nodeId?: string) {
   if (nodeId) policyTargets.add(nodeId);
   else syncAllPolicies = true;
-  if (policyTimer) return;
+  if (policyTimer || policyPushRunning) return;
   policyTimer = setTimeout(() => {
-    const targets = listNodes().filter(
-      (node) => node.status !== "disabled" && (syncAllPolicies || policyTargets.has(node.id)),
-    );
-    policyTargets.clear();
-    syncAllPolicies = false;
     policyTimer = undefined;
-    for (const node of targets) void pushNodeUsers(node, { freshOutbounds: true });
+    void drainPolicyPushes();
   }, 0);
 }
 

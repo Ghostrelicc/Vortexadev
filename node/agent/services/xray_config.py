@@ -13,15 +13,25 @@ Local inbound map (127.0.0.1):
 """
 from __future__ import annotations
 
+import base64
 import copy
+import hashlib
+import os
+import stat
 import ipaddress
 import json
 import pathlib
 import re
+import socket
+import tempfile
+from collections.abc import Callable
 
+
+from ..xray_transport_options import validated_transport_options
 
 CFG = pathlib.Path("/usr/local/etc/xray/config.json")
 REALITY_TCP_USER_LEVEL = 2
+ECH_KEY_DIR = pathlib.Path("/etc/autoscript/xray-ech")
 
 PROTOS = ("vmess", "vless", "trojan")
 # transport suffix -> base port.
@@ -800,7 +810,8 @@ def _user_rule_index(rules: list[dict]) -> int:
     assignment but never override a block.
     """
     for i, r in enumerate(rules):
-        if r.get("outboundTag") in (None, "blocked", "api"):
+        tag = r.get("outboundTag")
+        if tag in (None, "blocked", "api") or (isinstance(tag, str) and tag.startswith("reverse-out-")):
             continue
         return i
     return len(rules)
@@ -892,6 +903,18 @@ def _ports_csv(values) -> str:
     return ",".join(out)
 
 
+def _geo_rule_tags(policy: dict, field: str) -> list[str]:
+    sets = policy.get("xrayRuleSet")
+    values = sets.get(field) if isinstance(sets, dict) else None
+    if not isinstance(values, list):
+        return []
+    prefix = "geosite" if field == "domains" else "geoip"
+    allowed = rf"(?:{prefix}:|ext:[a-z0-9][a-z0-9_-]{{0,63}}\.dat:)[a-z0-9][a-z0-9_-]{{0,63}}"
+    if field == "domains":
+        allowed += r"(?:@[a-z0-9_-]{1,32})?"
+    return list(dict.fromkeys(tag for tag in values[:64] if isinstance(tag, str) and re.fullmatch(allowed, tag)))
+
+
 def _routing(users: list[dict], policy: dict) -> dict:
     rules: list[dict] = [{"type": "field", "inboundTag": ["api-in"], "outboundTag": "api"}]
     # Tags that actually exist in this config. Routing a user to a tag that was
@@ -915,7 +938,19 @@ def _routing(users: list[dict], policy: dict) -> dict:
     # 2. Blocked domains (global blocklist).
     domains = [str(d).strip() for d in (policy.get("blockedDomains") or []) if str(d).strip()]
     if domains:
-        rules.append({"type": "field", "domain": domains, "outboundTag": "blocked"})
+        exempt = {_identity(u) for u in users if u.get("bypassSiteBlocks") is True and _identity(u)}
+        restricted = sorted({_identity(u) for u in users if _identity(u)} - exempt)
+        if not exempt or restricted:
+            rule = {"type": "field", "domain": domains, "outboundTag": "blocked"}
+            if exempt:
+                rule["user"] = restricted
+            rules.append(rule)
+    geo_domains = _geo_rule_tags(policy, "domains")
+    if geo_domains:
+        rules.append({"type": "field", "domain": geo_domains, "outboundTag": "blocked"})
+    ips = _geo_rule_tags(policy, "ips")
+    if ips:
+        rules.append({"type": "field", "ip": ips, "outboundTag": "blocked"})
 
     # 3. DoH blocking — force clients onto the node resolver.
     if (policy.get("dns") or {}).get("blockDoh"):
@@ -961,7 +996,7 @@ def _routing(users: list[dict], policy: dict) -> dict:
         if identities:
             rules.append({"type": "field", "user": identities, "outboundTag": ob_tag(oid)})
 
-    return {"domainStrategy": "AsIs", "rules": rules}
+    return {"domainStrategy": "IPOnDemand" if ips else "AsIs", "rules": rules}
 
 
 def _needs_sniffing(users: list[dict], policy: dict) -> bool:
@@ -972,7 +1007,7 @@ def _needs_sniffing(users: list[dict], policy: dict) -> bool:
     outbounds and default routing do not require sniffing. Domain blocking, DoH
     domain blocking and bittorrent protocol detection do.
     """
-    if (policy.get("blockedDomains") or []):
+    if (policy.get("blockedDomains") or []) or _geo_rule_tags(policy, "domains"):
         return True
     if (policy.get("dns") or {}).get("blockDoh"):
         return True
@@ -988,10 +1023,12 @@ def _dns(policy: dict) -> dict | None:
     return {"servers": servers, "queryStrategy": "UseIPv4"}
 
 
-def build(users: list[dict] | None, policy: dict | None = None) -> dict:
+def build(users: list[dict] | None, policy: dict | None = None, *, build_errors: dict | None = None) -> dict:
     """Full config with every managed inbound; users are placed only on the
     protocol + transports the panel granted them."""
-    LAST_BUILD_ERRORS.clear()
+    if build_errors is None:
+        build_errors = LAST_BUILD_ERRORS
+        build_errors.clear()
     buckets: dict[tuple[str, str], list[dict]] = {
         (p, k): [] for p in PROTOS for k in KINDS
     }
@@ -1068,11 +1105,16 @@ def build(users: list[dict] | None, policy: dict | None = None) -> dict:
     # Public raw-TCP fronts (443 / 80 / dedicated VMess ports). Appended last so
     # the loopback map above stays byte-stable for the path audit.
     inbounds.extend(_front_inbounds(buckets, sniff))
-    inbounds.extend(custom_inbounds(users or [], policy, sniff, LAST_BUILD_ERRORS))
-    inbounds[:] = attach_shared_fallbacks(inbounds, LAST_BUILD_ERRORS)
+    inbounds.extend(custom_inbounds(users or [], policy, sniff, build_errors))
+    inbounds[:] = attach_shared_fallbacks(inbounds, build_errors)
 
 
     routing = _routing(list(users or []), policy)
+    routing["rules"][:0] = [
+        {"type": "field", "inboundTag": [entry["tag"]],
+         "outboundTag": entry["tag"].replace("reverse-entry-", "reverse-out-", 1)}
+        for entry in inbounds if entry["tag"].startswith("reverse-entry-")
+    ]
     cfg_outbounds = _outbounds(policy)
     if default_ob:
         _tags = {o.get("tag") for o in cfg_outbounds}
@@ -1119,6 +1161,18 @@ def build(users: list[dict] | None, policy: dict | None = None) -> dict:
         "outbounds": cfg_outbounds,
         "routing": routing,
     }
+    rule_set = policy.get("xrayRuleSet")
+    if isinstance(rule_set, dict) and rule_set.get("autoRefresh") is True:
+        minute = hashlib.sha256(socket.gethostname().encode()).digest()[0] % 60
+        base = "https://github.com/XTLS/Xray-rules-dat/releases/latest/download/"
+        cfg["geodata"] = {
+            "cron": f"{minute} 4 * * 0",
+            "outbound": "direct",
+            "assets": [
+                {"url": base + "geoip-lite.dat.gz", "file": "geoip.dat"},
+                {"url": base + "geosite.dat.gz", "file": "geosite.dat"},
+            ],
+        }
     if any(client.get("level") == REALITY_TCP_USER_LEVEL
            for inbound in inbounds for client in inbound.get("settings", {}).get("clients", [])):
         cfg["policy"]["levels"][str(REALITY_TCP_USER_LEVEL)] = {
@@ -1357,6 +1411,11 @@ def _shared_front(c: dict, fp: dict) -> bool:
 
 def custom_configs_detailed(policy: dict | None, env: dict | None = None) -> tuple[list[dict], dict[str, str]]:
     reserved = reserved_ports(env)
+    front_env = _env_values() if env is None else env
+    nginx_ports = {
+        key: {int(token) for token in str(front_env.get(variable) or "").replace(",", " ").split() if token.isdecimal()}
+        for key, variable in (("tls", "NGINX_TLS_PORTS"), ("ntls", "NGINX_PLAIN_PORTS"))
+    }
     try:
         fp = front_ports(env)
     except Exception:
@@ -1393,6 +1452,13 @@ def custom_configs_detailed(policy: dict | None, env: dict | None = None) -> tup
         xmode = str(c.get("xhttpMode") or "auto").strip().lower()
         entry["xhttpMode"] = xmode if transport == "xhttp" and xmode in CUSTOM_XHTTP_MODES else "auto"
         entry["headerHost"] = "" if transport == "tcp" else _clean_header_host(c.get("headerHost"))
+        try:
+            entry["advancedTransport"] = validated_transport_options(
+                transport, c.get("advancedTransport") or {}, entry["xhttpMode"], security,
+            )
+        except ValueError as exc:
+            errors[cid] = str(exc)
+            continue
         entry["grpcMultiMode"] = c.get("grpcMultiMode") is not False
         if proto == "vless":
             enc = _clean_secret(c.get("vlessEncryption"))
@@ -1404,8 +1470,8 @@ def custom_configs_detailed(policy: dict | None, env: dict | None = None) -> tup
             entry["vlessDecryption"] = ""
         entry.update(_custom_core_fields(c, transport, proto))
         if security == "reality":
-            if proto != "vless" or transport not in REALITY_TRANSPORTS:
-                errors[cid] = f"config {name!r}: REALITY needs VLESS over TCP, xHTTP or gRPC"
+            if transport not in REALITY_TRANSPORTS:
+                errors[cid] = f"config {name!r}: REALITY requires TCP, xHTTP or gRPC"
                 continue
             dest = str(c.get("realityDest") or "").strip().lower()
             names = [str(x).strip().lower() for x in c.get("realityServerNames") or [] if _SNI_RE.match(str(x).strip().lower())]
@@ -1418,13 +1484,33 @@ def custom_configs_detailed(policy: dict | None, env: dict | None = None) -> tup
                 errors[cid] = f"config {name!r}: invalid shortId {bad[0]!r}"
                 continue
             entry.update(realityDest=dest, realityServerNames=names, realityShortIds=sids)
-        shared = security != "reality" and _shared_front(entry, fp)
+        direct_frontend = entry.get("directFrontend") is True
+        if direct_frontend and not any(port in ports for ports in nginx_ports.values()):
+            errors[cid] = f"Port {port} is not exclusively managed by the node's Nginx frontend"
+            continue
+        nginx_shared = not direct_frontend and port in nginx_ports.get(security, set())
+        shared = not direct_frontend and (nginx_shared or (security != "reality" and _shared_front(entry, fp)))
+        tls_override = entry["advancedTransport"].get("inbound", {}).get("tlsSettings", {})
+        if shared and tls_override:
+            errors[cid] = "Inbound TLS settings require a dedicated TLS listener"
+            continue
+        if tls_override.get("maxVersion") == "1.2" and (c.get("echMode") == "node" or tls_override.get("minVersion", c.get("tlsMinVersion")) == "1.3"):
+            errors[cid] = "This listener requires TLS 1.3"
+            continue
         if shared:
             path = str(c.get("path") or "").strip()
+            if port in dedicated:
+                errors[cid] = f"Port {port} is reserved by an exclusive Xray profile"
+                continue
             if transport not in SHARED_TRANSPORTS:
                 errors[cid] = f"config {name!r}: port {port} is shared with the built-in front; only WS, HTTPUpgrade or xHTTP can share it by path"
                 continue
-            if not path.startswith("/") or path in builtin:
+            if not path.startswith("/") or path in builtin or (nginx_shared and (
+                not re.fullmatch(r"/[a-zA-Z0-9._/-]{1,200}", path) or "//" in path or
+                any(part in (".", "..") for part in path.split("/")) or
+                any(path.startswith(existing + "/") for existing in builtin) or
+                path.startswith(("/.well-known/", "/cdn/", "/rpc/", "/static/")) or path == "/health"
+            )):
                 errors[cid] = f"config {name!r}: path {path or '(empty)'} is used by the built-in front on port {port}"
                 continue
             other = shared_keys.get((port, path))
@@ -1433,12 +1519,16 @@ def custom_configs_detailed(policy: dict | None, env: dict | None = None) -> tup
                 continue
             shared_keys[(port, path)] = name
             entry["shared"] = True
+            entry["nginxShared"] = nginx_shared
         else:
-            if port in reserved:
+            if port in reserved and not direct_frontend:
                 errors[cid] = f"config {name!r}: port {port} is used by the node's built-in services"
                 continue
             if port in dedicated:
                 errors[cid] = f"config {name!r}: port {port} already used by config {dedicated[port]!r}"
+                continue
+            if any(shared_port == port for shared_port, _ in shared_keys):
+                errors[cid] = f"Port {port} is already used by shared profiles"
                 continue
             dedicated[port] = name
             entry["shared"] = False
@@ -1522,12 +1612,15 @@ def _custom_allocate(c: dict) -> dict | None:
     return out
 
 
-def _custom_stream(c: dict, tls: tuple[str, str] | None, reality_key: str = "") -> dict:
+def _custom_stream(c: dict, tls: tuple[str, str] | None, reality_key: str = "", ech_server_keys: str = "") -> dict:
     transport = c["transport"]
     path = str(c.get("path") or "").strip()
     hh = _clean_header_host(c.get("headerHost"))
     if transport == "ws":
         ws: dict = {"path": path or "/", "headers": {}}
+        heartbeat = c.get("wsHeartbeatPeriod")
+        if type(heartbeat) is int and 0 <= heartbeat <= 600:
+            ws["heartbeatPeriod"] = heartbeat
         if hh:
             ws["host"] = hh
         stream = {"network": "ws", "wsSettings": ws}
@@ -1548,12 +1641,38 @@ def _custom_stream(c: dict, tls: tuple[str, str] | None, reality_key: str = "") 
         xh: dict = {"path": path or "/", "mode": c.get("xhttpMode") if c.get("xhttpMode") in CUSTOM_XHTTP_MODES else "auto"}
         if hh:
             xh["host"] = hh
+        extra = {}
+        buffered = c.get("xhttpBufferedPosts")
+        header_limit = c.get("xhttpHeaderBytes")
+        if type(buffered) is int and 1 <= buffered <= 512 and xh["mode"] in ("auto", "packet-up"):
+            extra["scMaxBufferedPosts"] = buffered
+        if type(header_limit) is int and 1024 <= header_limit <= 1048576:
+            extra["serverMaxHeaderBytes"] = header_limit
+        if c.get("xhttpSseHeader") in ("on", "off"):
+            extra["noSSEHeader"] = c["xhttpSseHeader"] == "off"
+        if extra:
+            xh["extra"] = extra
         stream = {"network": "xhttp", "xhttpSettings": xh}
     else:
         stream = {"network": "tcp", "tcpSettings": {"header": {"type": "none"}}}
+    options = c.get("advancedTransport") or {}
+    settings = stream[f"{transport}Settings"]
+    inbound = {**options.get("shared", {}), **options.get("inbound", {})}
+    inbound.pop("fallbacks", None)
+    inbound.pop("reverseProxy", None)
+    finalmask = inbound.pop("finalmask", None)
+    if finalmask:
+        stream["finalmask"] = finalmask
+    socket_override = inbound.pop("sockopt", {})
+    tls_override = inbound.pop("tlsSettings", {})
+    reality_override = inbound.pop("realitySettings", {})
+    if transport == "xhttp" and inbound:
+        settings["extra"] = {**settings.get("extra", {}), **inbound}
+    else:
+        settings.update(inbound)
     sockopt = _custom_sockopt(c)
-    if sockopt is not None:
-        stream["sockopt"] = sockopt
+    if sockopt is not None or socket_override:
+        stream["sockopt"] = {**(sockopt or {}), **socket_override}
     if c.get("shared"):
         return stream
     if c.get("security") == "reality" and reality_key:
@@ -1561,11 +1680,27 @@ def _custom_stream(c: dict, tls: tuple[str, str] | None, reality_key: str = "") 
         stream["realitySettings"] = {
             "show": False,
             "dest": c["realityDest"],
-            "xver": 0,
+            "xver": reality_override.get("xver", 0),
             "serverNames": c["realityServerNames"],
             "privateKey": reality_key,
             "shortIds": c.get("realityShortIds") or [],
         }
+        versions = {}
+        for option, field in (("realityMinClientVersion", "minClientVer"), ("realityMaxClientVersion", "maxClientVer")):
+            version = str(c.get(option) or "")
+            if re.fullmatch(r"\d{1,3}\.\d{1,3}\.\d{1,3}", version):
+                values = tuple(map(int, version.split(".")))
+                if max(values) <= 255:
+                    versions[field] = values
+        if versions.get("minClientVer", (0, 0, 0)) <= versions.get("maxClientVer", (255, 255, 255)):
+            stream["realitySettings"].update({key: ".".join(map(str, parts)) for key, parts in versions.items()})
+        seed = str(c.get("realityMldsaSeed") or "")
+        verify = str(c.get("realityMldsaVerify") or "")
+        if re.fullmatch(r"[A-Za-z0-9_-]{43}", seed) and re.fullmatch(r"[A-Za-z0-9_-]{2603}", verify):
+            stream["realitySettings"]["mldsa65Seed"] = seed
+        tolerance = c.get("realityMaxTimeDiff")
+        if type(tolerance) is int and 0 <= tolerance <= 300000:
+            stream["realitySettings"]["maxTimeDiff"] = tolerance
         return stream
     if c.get("security") == "tls" and tls and tls[0] and tls[1]:
         alpn = ["h2"] if transport == "grpc" else (["http/1.1"] if transport in ("ws", "httpupgrade") else ["h2", "http/1.1"])
@@ -1576,6 +1711,15 @@ def _custom_stream(c: dict, tls: tuple[str, str] | None, reality_key: str = "") 
             "cipherSuites": TLS12_256_SUITES,
             "certificates": [{"certificateFile": tls[0], "keyFile": tls[1]}],
         }
+        if c.get("tlsMinVersion") == "1.3":
+            stream["tlsSettings"]["minVersion"] = "1.3"
+        if c.get("tlsRejectUnknownSni") in ("on", "off"):
+            stream["tlsSettings"]["rejectUnknownSni"] = c["tlsRejectUnknownSni"] == "on"
+        if c.get("tlsSessionResumption") in ("on", "off"):
+            stream["tlsSettings"]["enableSessionResumption"] = c["tlsSessionResumption"] == "on"
+        stream["tlsSettings"].update(tls_override)
+        if ech_server_keys:
+            stream["tlsSettings"].update(minVersion="1.3", echServerKeys=ech_server_keys)
     return stream
 
 
@@ -1589,8 +1733,49 @@ def _reality_private(env: dict | None = None) -> tuple[str, list[str]]:
     return hops["tcp"]["privateKey"], list(hops["tcp"]["shortIds"])
 
 
+def _local_ech_key(config_id: str, public_config: str) -> str:
+    if not hasattr(os, "O_NOFOLLOW"):
+        return ""
+    try:
+        fd = os.open(ECH_KEY_DIR / f"{config_id}.key", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as key_file:
+            info = os.fstat(key_file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+                return ""
+            value = key_file.read(4097).decode("ascii").strip()
+    except (OSError, ValueError):
+        return ""
+    return _matching_ech_key(value, public_config)
+
+
+def _matching_ech_key(value: str, public_config: str) -> str:
+    if len(value) > 4096 or len(public_config) > 2048:
+        return ""
+    try:
+        key_data = base64.b64decode(value, validate=True)
+        public_data = base64.b64decode(public_config, validate=True)
+    except ValueError:
+        return ""
+    public_records = bytearray()
+    cursor = 0
+    while cursor < len(key_data):
+        key_size = int.from_bytes(key_data[cursor:cursor + 2], "big")
+        cursor += 2 + key_size
+        if not key_size or cursor + 2 > len(key_data):
+            return ""
+        config_size = int.from_bytes(key_data[cursor:cursor + 2], "big")
+        start = cursor + 2
+        cursor = start + config_size
+        if not config_size or cursor > len(key_data):
+            return ""
+        public_records.extend(key_data[start:cursor])
+    return value if public_records and public_data == len(public_records).to_bytes(2, "big") + public_records else ""
+
+
 def custom_inbounds(users: list[dict], policy: dict | None, sniff: bool = False, errors: dict | None = None) -> list[dict]:
-    cfgs, _ = custom_configs_detailed(policy)
+    cfgs, validation_errors = custom_configs_detailed(policy)
+    if errors is not None:
+        errors.update(validation_errors)
     if not cfgs:
         return []
     tls = cert_paths()
@@ -1598,6 +1783,8 @@ def custom_inbounds(users: list[dict], policy: dict | None, sniff: bool = False,
     if any(c["security"] == "reality" for c in cfgs):
         rkey, rsids = _reality_private()
     out: list[dict] = []
+    by_profile = {config["id"]: config for config in cfgs}
+    occupied_ports = {config.get("listenPort", config["port"]) for config in cfgs}
     for c in cfgs:
         if c["security"] == "reality":
             if not rkey:
@@ -1610,6 +1797,16 @@ def custom_inbounds(users: list[dict], policy: dict | None, sniff: bool = False,
             if errors is not None:
                 errors[c["id"]] = f"config {c.get('name')!r}: the node has no TLS certificate yet"
             continue
+        ech_server_keys = ""
+        if c["security"] == "tls" and c.get("echMode") == "node":
+            if not c.get("shared"):
+                public = str(c.get("echConfigList") or "")
+                managed = str(c.get("echServerKey") or "")
+                ech_server_keys = _matching_ech_key(managed, public) if managed else _local_ech_key(c["id"], public)
+            if not ech_server_keys:
+                if errors is not None:
+                    errors[c["id"]] = "Node ECH requires a dedicated TLS port and a matching root-only ECH key for this profile"
+                continue
         clients: list[dict] = []
         for u in users:
             if str(u.get("protocol") or "").lower() != c["protocol"]:
@@ -1622,19 +1819,62 @@ def custom_inbounds(users: list[dict], policy: dict | None, sniff: bool = False,
             entry = dict(entry)
             entry["level"] = _user_level(u)
             if c["protocol"] == "vless":
-                flow = str(c.get("flow") or "")
+                flow = _wanted_flow(u, c["protocol"])
                 entry["flow"] = ""
-                if c["transport"] == "tcp" and c["security"] in ("reality", "tls"):
+                raw_http = ((c.get("advancedTransport") or {}).get("shared", {}).get("header") or {}).get("type") == "http"
+                if not raw_http and c["transport"] == "tcp" and c["security"] in ("reality", "tls"):
                     if c["security"] == "reality":
                         entry["level"] = REALITY_TCP_USER_LEVEL
                     if flow in ("xtls-rprx-vision", "xtls-rprx-vision-udp443"):
                         entry["flow"] = "xtls-rprx-vision"
             clients.append(entry)
+        options = c.get("advancedTransport") or {}
+        reverse = options.get("inbound", {}).get("reverseProxy")
+        if reverse:
+            listen_port = reverse["listenPort"]
+            if (c["protocol"] != "vless" or c["transport"] not in ("tcp", "ws", "xhttp") or c["security"] == "ntls"
+                    or c.get("shared") or len(clients) != 1 or listen_port in occupied_ports):
+                if errors is not None:
+                    errors[c["id"]] = "Reverse proxy requires one assigned VLESS account, dedicated TLS or REALITY, and a free loopback port"
+                continue
+            occupied_ports.add(listen_port)
+            clients[0]["reverse"] = {"tag": f"reverse-out-{c['id']}"}
+            out.append({
+                "tag": f"reverse-entry-{c['id']}", "listen": "127.0.0.1", "port": listen_port,
+                "protocol": "dokodemo-door",
+                "settings": {"address": reverse["targetHost"], "port": reverse["targetPort"], "network": "tcp"},
+            })
         settings: dict = {"clients": clients}
         if c["protocol"] == "vless":
             settings["decryption"] = _clean_secret(c.get("vlessDecryption")) or "none"
         elif c["protocol"] == "vmess":
             settings["disableInsecureEncryption"] = False
+        fallback_rules = options.get("inbound", {}).get("fallbacks") or []
+        if fallback_rules:
+            raw_header = options.get("shared", {}).get("header", {}).get("type")
+            if (c["protocol"] not in ("vless", "trojan") or c["transport"] != "tcp" or c["security"] == "ntls"
+                    or _clean_secret(c.get("vlessDecryption")) or raw_header == "http"):
+                if errors is not None:
+                    errors[c["id"]] = "Fallbacks require VLESS or Trojan on raw TCP with TLS or REALITY and VLESS encryption off"
+            else:
+                routes = {}
+                for rule in fallback_rules:
+                    target = by_profile.get(rule.get("profile"))
+                    port = rule.get("port")
+                    match = (rule.get("name", "").lower(), rule.get("alpn", ""), rule.get("path", ""))
+                    if port is not None:
+                        valid = port != c["port"] and port not in occupied_ports
+                    else:
+                        valid = bool(target and target["security"] == "ntls" and not target.get("shared"))
+                        port = target["port"] if valid else None
+                    if not valid or match in routes:
+                        if errors is not None:
+                            errors[c["id"]] = "Fallback target is unavailable, loops to an Xray listener, or has a duplicate match"
+                        continue
+                    routes[match] = {"name": match[0], "alpn": match[1], "path": match[2],
+                                     "dest": "127.0.0.1:" + str(port), "xver": 0}
+                if routes:
+                    settings["fallbacks"] = list(routes.values())
         shared = bool(c.get("shared"))
         inbound = {
             "tag": f"cfg-{c['id']}",
@@ -1642,9 +1882,9 @@ def custom_inbounds(users: list[dict], policy: dict | None, sniff: bool = False,
             "port": c["listenPort"] if shared else c["port"],
             "protocol": c["protocol"],
             "settings": settings,
-            "streamSettings": _custom_stream(c, tls, rkey),
+            "streamSettings": _custom_stream(c, tls, rkey, ech_server_keys),
             "sniffing": _custom_sniffing(c, sniff),
-            "_shared": {"port": c["port"], "path": c.get("path"), "security": c["security"]} if shared else None,
+            "_shared": {"port": c["port"], "path": c.get("path"), "security": c["security"], "nginx": c.get("nginxShared")} if shared else None,
         }
         allocate = _custom_allocate(c)
         if allocate is not None:
@@ -1667,6 +1907,10 @@ def attach_shared_fallbacks(inbounds: list[dict], errors: dict | None = None) ->
         if not meta:
             keep.append(i)
             continue
+        if meta.get("nginx"):
+            i["streamSettings"].setdefault("sockopt", {})["trustedXForwardedFor"] = [TRUSTED_PROXY_HEADER]
+            keep.append(i)
+            continue
         front = fronts.get((meta["security"], meta["port"]))
         if not front:
             if errors is not None:
@@ -1679,15 +1923,29 @@ def attach_shared_fallbacks(inbounds: list[dict], errors: dict | None = None) ->
     return keep
 
 
-def write(users: list[dict] | None, policy: dict | None = None) -> bool:
+def write(users: list[dict] | None, policy: dict | None = None, *,
+          validate: Callable[[pathlib.Path], tuple[bool, str]] | None = None) -> bool:
     """Render the config to disk. Returns True when the file changed."""
     cfg = build(users, policy)
     CFG.parent.mkdir(parents=True, exist_ok=True)
     new = json.dumps(cfg, indent=2)
     try:
         if CFG.is_file() and CFG.read_text() == new:
+            CFG.chmod(0o600)
             return False
     except Exception:
         pass
-    CFG.write_text(new)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=CFG.parent, suffix=".json", mode="w", encoding="utf-8", delete=False) as handle:
+            temp = pathlib.Path(handle.name)
+            handle.write(new)
+        if validate is not None:
+            ok, detail = validate(temp)
+            if not ok:
+                raise ValueError(detail or "Xray rejected the generated configuration")
+        temp.replace(CFG)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
     return True

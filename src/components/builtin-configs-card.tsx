@@ -6,12 +6,13 @@ import { SectionCard } from "@/components/patterns/section-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { builtinSpiderPaths, nodeBuiltins, type BuiltinConfig } from "@/lib/node-builtins";
-import { realityTcpSpiderPath, FINGERPRINTS, SECURITY_LABEL, TRANSPORT_LABEL } from "@/lib/node-configs";
-import { getOwnSlotOpts, getSlotDomain, setSlotDomain, setSlotOpts, type Proto, type Transport } from "@/lib/node-proto-roots-store";
-import { syncPolicyToNodes, type NodeRow } from "@/lib/nodes-store";
+import { realityTcpSpiderPath, FINGERPRINTS, GLOBAL_CONFIG_SCOPE, SECURITY_LABEL, TRANSPORT_LABEL } from "@/lib/node-configs";
+import { getOwnSlotOpts, getSlotDomain, getSlotOpts, ownSlotDomain, saveBuiltinSlot, type Proto, type Transport } from "@/lib/node-proto-roots-store";
+import { syncPolicyToNodes, useNodes, type NodeRow } from "@/lib/nodes-store";
 import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
 import { req } from "@/lib/api";
 import { cleanNodeReality } from "@/lib/reality-link";
@@ -20,10 +21,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 type Slot = { proto: string; net: BuiltinConfig["net"]; sec: BuiltinConfig["sec"]; ports: number[] };
 
 let tick = 0;
-function bump() {
-  tick++;
-  window.dispatchEvent(new Event("grvpn:node-proto-roots"));
-}
 function subscribe(fn: () => void) {
   const h = () => { tick++; fn(); };
   window.addEventListener("grvpn:node-proto-roots", h);
@@ -44,7 +41,7 @@ export function groupSlots(list: BuiltinConfig[]): Slot[] {
 const slotSec = (s: Slot) => (s.sec === "ntls" ? "ntls" : "tls") as "tls" | "ntls";
 const slotNet = (s: Slot) => (s.sec === "reality" ? `reality-${s.net}` : s.net) as Transport;
 
-export function BuiltinConfigsCard({ row }: { row: NodeRow }) {
+export function BuiltinConfigsCard({ row, global = false }: { row: NodeRow; global?: boolean }) {
   useSyncExternalStore(subscribe, () => tick, () => 0);
   const [editing, setEditing] = useState<Slot | null>(null);
   const [realityEdit, setRealityEdit] = useState<Slot | null>(null);
@@ -54,27 +51,29 @@ export function BuiltinConfigsCard({ row }: { row: NodeRow }) {
     staleTime: 15_000,
   });
   const facts = cleanNodeReality(data?.[row.uuid] ?? data?.[row.id]);
-  const slots = groupSlots(nodeBuiltins(row, facts));
+  const fleet = useNodes();
+  const scope = global ? GLOBAL_CONFIG_SCOPE : row.id;
+  const slots = groupSlots(global ? fleet.flatMap((node) => nodeBuiltins(node, cleanNodeReality(data?.[node.uuid] ?? data?.[node.id]))) : nodeBuiltins(row, facts));
   if (!slots.length) return null;
   const protos = [...new Set(slots.map((s) => s.proto))];
 
   return (
-    <SectionCard icon={Layers} title="Main configs" meta={<Badge variant="outline">Address, host and SNI editable</Badge>}>
+    <SectionCard icon={Layers} title={global ? "Fleet built-in defaults" : "Built-in profiles"} meta={<Badge variant="outline">{global ? "Inherited by nodes" : "Node overrides"}</Badge>}>
       <div className="space-y-4">
         {protos.map((p) => (
           <div key={p} className="space-y-1.5">
             <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{p.toUpperCase()}</div>
             <div className="divide-y divide-border/60 rounded-lg border border-border/60">
               {slots.filter((s) => s.proto === p).map((s) => {
-                const address = getSlotDomain(row.id, s.proto as Proto, slotNet(s), slotSec(s));
-                const own = getOwnSlotOpts(row.id, s.proto as Proto, slotNet(s), slotSec(s));
-                const directAddress = s.net === "tcp" && !own.host ? facts?.directAddress : undefined;
+                const address = getSlotDomain(scope, s.proto as Proto, slotNet(s), slotSec(s));
+                const own = getSlotOpts(scope, s.proto as Proto, slotNet(s), slotSec(s));
+                const directAddress = !global && s.net === "tcp" && !own.host ? facts?.directAddress : undefined;
                 return (
                   <div key={`${s.proto}-${s.net}-${s.sec}`} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm font-semibold">{`${s.proto.toUpperCase()} - ${TRANSPORT_LABEL[s.net]} - ${SECURITY_LABEL[s.sec]}`}</div>
                       <div className="truncate font-mono text-xs text-muted-foreground">
-                        {address || directAddress || row.vpnDomain || row.ip} · :{s.ports.join(", ")}
+                        {address || (global ? "Each node’s VPN domain" : directAddress || row.vpnDomain || row.ip)} · :{s.ports.join(", ")}
                         {own.host ? ` · host ${own.host}` : ""}
                         {own.sni ? ` · SNI ${own.sni}` : ""}
                       </div>
@@ -90,28 +89,35 @@ export function BuiltinConfigsCard({ row }: { row: NodeRow }) {
           </div>
         ))}
       </div>
-      {realityEdit && <RealityDialog row={row} slot={realityEdit} onClose={() => setRealityEdit(null)} />}
-      {editing && <BuiltinDialog row={row} slot={editing} onClose={() => setEditing(null)} />}
+      {realityEdit && <RealityDialog row={row} global={global} slot={realityEdit} onClose={() => setRealityEdit(null)} />}
+      {editing && <BuiltinDialog row={row} global={global} slot={editing} onClose={() => setEditing(null)} />}
     </SectionCard>
   );
 }
 
-function BuiltinDialog({ row, slot, onClose }: { row: NodeRow; slot: Slot; onClose: () => void }) {
+function BuiltinDialog({ row, slot, global, onClose }: { row: NodeRow; slot: Slot; global: boolean; onClose: () => void }) {
+  const scope = global ? GLOBAL_CONFIG_SCOPE : row.id;
   const proto = slot.proto as Proto;
   const net = slotNet(slot);
   const sec = slotSec(slot);
-  const own = getOwnSlotOpts(row.id, proto, net, sec);
-  const [address, setAddress] = useState(getSlotDomain(row.id, proto, net, sec));
+  const own = getOwnSlotOpts(scope, proto, net, sec);
+  const inherited = getOwnSlotOpts(GLOBAL_CONFIG_SCOPE, proto, net, sec);
+  const [address, setAddress] = useState(ownSlotDomain(scope, proto, net, sec));
   const [host, setHost] = useState(own.host ?? "");
   const [sni, setSni] = useState(own.sni ?? "");
   const tls = slot.sec === "tls";
-  const save = () => {
-    setSlotDomain(row.id, proto, net, sec, address);
-    setSlotOpts(row.id, proto, net, sec, { sni: tls ? sni : "", host, allowInsecure: own.allowInsecure });
-    bump();
-    syncPolicyToNodes(row.id);
-    void syncFleetToAgent();
-    toast.success("Main config updated");
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    const ok = await saveBuiltinSlot(scope, proto, net, sec, address, { ...own, sni: tls ? sni : "", host });
+    setSaving(false);
+    if (!ok) {
+      toast.error("Could not save all changes. Try again.");
+      return;
+    }
+    syncPolicyToNodes(global ? undefined : row.id);
+    void syncFleetToAgent(undefined, { force: true });
+    toast.success(global ? "Fleet defaults saved" : "Node overrides saved");
     onClose();
   };
   return (
@@ -123,16 +129,16 @@ function BuiltinDialog({ row, slot, onClose }: { row: NodeRow; slot: Slot; onClo
         <div className="space-y-3">
           <div className="space-y-1.5">
             <Label>Dial address</Label>
-            <Input aria-label="Dial address" value={address} onChange={(e) => setAddress(e.target.value.trim())} placeholder={row.vpnDomain || row.ip} />
+            <Input aria-label="Dial address" value={address} onChange={(e) => setAddress(e.target.value.trim())} placeholder={global ? "Each node’s VPN domain" : getSlotDomain(GLOBAL_CONFIG_SCOPE, proto, net, sec) || row.vpnDomain || row.ip} />
           </div>
           <div className="space-y-1.5">
             <Label>Host</Label>
-            <Input aria-label="Host" value={host} onChange={(e) => setHost(e.target.value.trim())} placeholder={address || row.vpnDomain} />
+            <Input aria-label="Host" value={host} onChange={(e) => setHost(e.target.value.trim())} placeholder={(!global && inherited.host) || address || "Default host"} />
           </div>
           {tls && (
             <div className="space-y-1.5">
               <Label>SNI</Label>
-              <Input aria-label="SNI" value={sni} onChange={(e) => setSni(e.target.value.trim())} placeholder={host || address || row.vpnDomain} />
+              <Input aria-label="SNI" value={sni} onChange={(e) => setSni(e.target.value.trim())} placeholder={(!global && inherited.sni) || host || address || "Default server name"} />
             </div>
           )}
           {builtinSpiderPaths(slot.proto, slot.net).map(({ mode, path }) => (
@@ -144,19 +150,21 @@ function BuiltinDialog({ row, slot, onClose }: { row: NodeRow; slot: Slot; onClo
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={save}>Save</Button>
+          <Button onClick={() => void save()} disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
 
-type RealityState = { dests?: { port: number; dest: string; serverNames: string[] }[]; fingerprint?: string; spiderX?: string; xver?: number; maxTimeDiff?: number; forwardToDest?: boolean };
+type RealityState = { dests?: { port: number; dest: string; serverNames: string[] }[]; fingerprint?: string; spiderX?: string; xver?: number; maxTimeDiff?: number; forwardToDest?: boolean; overrideFields?: string[] };
 
-function RealityDialog({ row, slot, onClose }: { row: NodeRow; slot: Slot; onClose: () => void }) {
+function RealityDialog({ row, slot, global, onClose }: { row: NodeRow; slot: Slot; global: boolean; onClose: () => void }) {
+  const scope = global ? GLOBAL_CONFIG_SCOPE : row.id;
+  const endpoint = "/api/panel/reality" + (global ? "" : "?node=" + encodeURIComponent(row.id));
   const net = slotNet(slot);
-  const own = getOwnSlotOpts(row.id, "vless", net, "tls");
-  const [address, setAddress] = useState(getSlotDomain(row.id, "vless", net, "tls"));
+  const own = getOwnSlotOpts(scope, "vless", net, "tls");
+  const [address, setAddress] = useState(ownSlotDomain(scope, "vless", net, "tls"));
   const [host, setHost] = useState(own.host ?? "");
   const [fingerprint, setFingerprint] = useState("chrome");
   const [spiderX, setSpiderX] = useState("");
@@ -164,15 +172,18 @@ function RealityDialog({ row, slot, onClose }: { row: NodeRow; slot: Slot; onClo
   const [maxTimeDiff, setMaxTimeDiff] = useState(0);
   const [dest, setDest] = useState("");
   const [names, setNames] = useState("");
-  const [loaded, setLoaded] = useState(false);
+  const [initial, setInitial] = useState<RealityState | null>(null);
+  const [forward, setForward] = useState(false);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     let alive = true;
-    void fetch("/api/panel/reality", { credentials: "include" })
-      .then((r) => r.json())
+    void fetch(endpoint, { credentials: "include" })
+      .then((r) => { if (!r.ok) throw new Error("load failed"); return r.json(); })
       .then((j: { keys?: RealityState }) => {
         if (!alive) return;
-        setLoaded(true);
+        if (!j.keys) throw new Error("settings missing");
+        setInitial(j.keys);
+        setForward(j.keys.forwardToDest === true);
         setFingerprint(j.keys?.fingerprint || "chrome");
         setSpiderX(j.keys?.spiderX || "");
         setXver(j.keys?.xver || 0);
@@ -182,23 +193,34 @@ function RealityDialog({ row, slot, onClose }: { row: NodeRow; slot: Slot; onClo
       })
       .catch(() => { if (alive) toast.error("REALITY settings could not be loaded. Close and reopen this editor before saving."); });
     return () => { alive = false; };
-  }, []);
-  const save = async () => {
+  }, [endpoint]);
+  const save = async (inherit = false) => {
     setSaving(true);
     const serverNames = names.split(/[,\s]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
-    const r = await fetch("/api/panel/reality", {
+    const old = initial?.dests?.find((entry) => entry.port === 443);
+    const update = {
+      ...(fingerprint !== initial?.fingerprint ? { fingerprint } : {}),
+      ...(xver !== (initial?.xver ?? 0) ? { xver } : {}),
+      ...(maxTimeDiff !== (initial?.maxTimeDiff ?? 0) ? { maxTimeDiff } : {}),
+      ...(dest.trim() !== (old?.dest ?? "") || JSON.stringify(serverNames) !== JSON.stringify(old?.serverNames ?? [])
+        ? { dests: [...(initial?.dests ?? []).filter((entry) => entry.port !== 443), ...(dest.trim() ? [{ port: 443, dest: dest.trim(), serverNames }] : [])] }
+        : {}),
+      ...(forward !== (initial?.forwardToDest === true) ? { forwardToDest: forward } : {}),
+    };
+    const r = await fetch(endpoint, {
       method: "POST",
       credentials: "include",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(dest.trim() ? { fingerprint, xver, maxTimeDiff, dests: [{ port: 443, dest: dest.trim(), serverNames }], forwardToDest: true, push: true } : { fingerprint, xver, maxTimeDiff, dests: [], forwardToDest: false, push: true }),
+      body: JSON.stringify(inherit ? { inherit: true } : update),
     }).then((x) => x.json()).catch(() => ({ ok: false })) as { ok?: boolean; error?: string };
     setSaving(false);
     if (!r.ok) { toast.error(r.error || "Save failed"); return; }
-    setSlotDomain(row.id, "vless", net, "tls", address);
-    setSlotOpts(row.id, "vless", net, "tls", { ...own, host });
-    bump();
-    syncPolicyToNodes(row.id);
-    void syncFleetToAgent();
+    if (!inherit && !(await saveBuiltinSlot(scope, "vless", net, "tls", address, { ...own, host }))) {
+      toast.error("REALITY settings saved, but the endpoint overrides could not be saved");
+      return;
+    }
+    syncPolicyToNodes(global ? undefined : row.id);
+    void syncFleetToAgent(undefined, { force: true });
     toast.success("REALITY settings saved");
     onClose();
   };
@@ -206,18 +228,18 @@ function RealityDialog({ row, slot, onClose }: { row: NodeRow; slot: Slot; onClo
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>REALITY · {row.id}</DialogTitle>
+          <DialogTitle>REALITY · {global ? "Fleet defaults" : row.id}</DialogTitle>
         </DialogHeader>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
-            <Label>Dial address · {row.id}</Label>
-            <Input aria-label="REALITY dial address" value={address} onChange={(e) => setAddress(e.target.value)} placeholder={row.vpnDomain || row.ip} />
+            <Label>Dial address</Label>
+            <Input aria-label="REALITY dial address" value={address} onChange={(e) => setAddress(e.target.value)} placeholder={global ? "Each node’s VPN domain" : getSlotDomain(GLOBAL_CONFIG_SCOPE, "vless", net, "tls") || row.vpnDomain || row.ip} />
           </div>
           <div className="space-y-1.5">
-            <Label>Host · {row.id}</Label>
-            <Input aria-label="REALITY host" value={host} onChange={(e) => setHost(e.target.value)} placeholder={row.vpnDomain} />
+            <Label>Host</Label>
+            <Input aria-label="REALITY host" value={host} onChange={(e) => setHost(e.target.value)} placeholder={global ? "Default REALITY server name" : getSlotOpts(GLOBAL_CONFIG_SCOPE, "vless", net, "tls").host || "Default REALITY server name"} />
           </div>
-          <h3 className="border-t border-border pt-4 text-sm font-semibold sm:col-span-2">Camouflage · all nodes</h3>
+          <h3 className="border-t border-border pt-4 text-sm font-semibold sm:col-span-2">Camouflage · {global ? "All inheriting nodes" : "This node"}</h3>
           <div className="space-y-1.5">
             <Label>Dest (host:port)</Label>
             <Input aria-label="REALITY dest" value={dest} onChange={(e) => setDest(e.target.value.trim())} placeholder="blank = node's own site" />
@@ -227,14 +249,19 @@ function RealityDialog({ row, slot, onClose }: { row: NodeRow; slot: Slot; onClo
             <Input aria-label="REALITY server names" value={names} onChange={(e) => setNames(e.target.value)} placeholder="www.cloudflare.com" />
           </div>
           <div className="space-y-1.5"><Label>Fingerprint</Label><Select value={fingerprint} onValueChange={setFingerprint}><SelectTrigger aria-label="REALITY fingerprint"><SelectValue /></SelectTrigger><SelectContent>{FINGERPRINTS.map((f) => <SelectItem key={f} value={f}>{f}</SelectItem>)}</SelectContent></Select></div>
-          <div className="space-y-1.5"><Label htmlFor="reality-spider-path">Spider path</Label><Input id="reality-spider-path" aria-label="REALITY spider path" className="font-mono bg-muted/40" value={net === "reality-tcp" ? realityTcpSpiderPath(spiderX) : spiderX} readOnly placeholder={loaded ? "Not set" : "Loading…"} /></div>
+          <div className="space-y-1.5"><Label htmlFor="reality-spider-path">Spider path</Label><Input id="reality-spider-path" aria-label="REALITY spider path" className="font-mono bg-muted/40" value={net === "reality-tcp" ? realityTcpSpiderPath(spiderX) : spiderX} readOnly placeholder={initial ? "Not set" : "Loading…"} /></div>
           <div className="space-y-1.5"><Label>PROXY protocol version</Label><Select value={String(xver)} onValueChange={(v) => setXver(Number(v))}><SelectTrigger aria-label="PROXY protocol version"><SelectValue /></SelectTrigger><SelectContent>{[0, 1, 2].map((v) => <SelectItem key={v} value={String(v)}>{v === 0 ? "Off" : `Version ${v}`}</SelectItem>)}</SelectContent></Select></div>
           <div className="space-y-1.5"><Label>Maximum time difference (ms)</Label><Input aria-label="Maximum time difference" type="number" min={0} value={maxTimeDiff} onChange={(e) => setMaxTimeDiff(Number(e.target.value))} /></div>
-          <p className="text-xs text-muted-foreground sm:col-span-2">Keys and short IDs are not changed here. The dest must support TLS 1.3. For a per-node REALITY setup, add a custom REALITY config on that node.</p>
+          <div className="flex items-center gap-3 sm:col-span-2">
+            <Switch aria-label="Forward other TLS traffic to the destination" checked={forward} onCheckedChange={setForward} />
+            <Label>Forward other TLS traffic to the destination</Label>
+          </div>
+          <p className="text-xs text-muted-foreground sm:col-span-2">The destination must support TLS 1.3. Changing these settings preserves the node’s REALITY key.</p>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => void save()} disabled={saving || !loaded}>{saving ? "Saving…" : "Save"}</Button>
+          {!global && initial?.overrideFields?.length ? <Button variant="outline" disabled={saving} onClick={() => void save(true)}>Restore fleet defaults</Button> : null}
+          <Button onClick={() => void save()} disabled={saving || !initial}>{saving ? "Saving…" : "Save"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

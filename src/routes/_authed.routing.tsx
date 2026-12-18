@@ -36,6 +36,7 @@ import {
   countryName,
   type NodeRow,
   syncPolicyToNodes,
+  nodeRpc,
 } from "@/lib/nodes-store";
 import {
   getNodeRouting,
@@ -56,6 +57,10 @@ import {
 import { PageBody, PageHeader } from "@/components/patterns/page";
 import { ScopeSelector } from "@/components/scope-pills";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { kvGet, kvPatch } from "@/lib/panel-kv";
+import { getPushStatus, onPushStatusChange } from "@/lib/node-push-status-store";
+import { effectiveXrayRuleSet, parseXrayRuleSet, XRAY_FLEET_SCOPE, XRAY_RULE_SETS_KEY, type XrayRuleSetScopes } from "@/lib/xray-rule-sets";
 
 export const Route = createFileRoute("/_authed/routing")({
   head: () => ({ meta: [
@@ -152,8 +157,183 @@ function RoutingPage() {
       {tab === "ports" && <PortsPanel node={scopedNode} />}
       {tab === "dns" && <DnsPanel node={scopedNode} />}
       {tab === "outbounds" && <OutboundsPanel node={scopedNode} />}
+      <XrayRuleSets key={scopedNode?.id ?? XRAY_FLEET_SCOPE} node={scopedNode} />
     </PageBody>
   );
+}
+
+function XrayRuleSets({ node }: { node: NodeRow | null }) {
+  const client = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [lastSync, setLastSync] = useState<{ at: number; nodes: NodeRow[] } | null>(null);
+  const [, updatePushStatus] = useState(0);
+  useEffect(() => open ? onPushStatusChange(() => updatePushStatus((version) => version + 1)) : undefined, [open]);
+  const queryKey = [XRAY_RULE_SETS_KEY];
+  const { data: scopes, isLoading } = useQuery({
+    queryKey,
+    queryFn: async () => await kvGet<XrayRuleSetScopes>(XRAY_RULE_SETS_KEY) ?? {},
+    enabled: open,
+  });
+  const id = node?.id ?? XRAY_FLEET_SCOPE;
+  const active = effectiveXrayRuleSet(scopes, id);
+  const inherited = Boolean(node && !Object.hasOwn(scopes ?? {}, id));
+  const [draft, setDraft] = useState<{ domains: string; ips: string; autoRefresh: boolean } | null>(null);
+  const values = draft ?? { domains: active.domains.join("\n"), ips: active.ips.join("\n"), autoRefresh: active.autoRefresh === true };
+  const tokens = (text: string) => text.trim().split(/[\s,]+/).filter(Boolean);
+  const parsed = parseXrayRuleSet({ domains: tokens(values.domains), ips: tokens(values.ips), autoRefresh: values.autoRefresh });
+  const save = useMutation({
+    mutationFn: async (inherit: boolean) => {
+      if (!inherit && !parsed) throw new Error("Check the rule set names.");
+      const next = await kvPatch<XrayRuleSetScopes>(XRAY_RULE_SETS_KEY, inherit ? {} : { [id]: parsed }, inherit ? [id] : []);
+      if (!next) throw new Error("The panel could not save the rule set.");
+      return next;
+    },
+    onSuccess: (next) => {
+      client.setQueryData(queryKey, next);
+      setDraft(null);
+      const targets = (node ? [node] : listNodes().filter((row) => !Object.hasOwn(next, row.id)))
+        .filter((row) => row.status !== "disabled");
+      setLastSync({ at: Date.now(), nodes: targets });
+      for (const target of targets) syncPolicyToNodes(target.id);
+      toast.success(targets.length ? "Rule set saved. Node sync queued." : "Rule set saved.");
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  return (
+    <details className="rounded-xl border bg-card p-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-sm font-semibold">Advanced Xray rule sets</summary>
+      {open && <div className="mt-4 space-y-4">
+        <p className="text-sm text-muted-foreground">
+          {inherited ? "This node inherits the global rule set. Saving here creates a node override." :
+            node ? "This node uses its own rule set." : "Nodes inherit these lists unless they have a node override."}
+          {" "}Matching destinations are blocked before account routing is applied.
+        </p>
+        <div className="grid gap-4 md:grid-cols-2">
+          <Label className="space-y-2">
+            <span>Domain categories</span>
+            <Textarea value={values.domains} placeholder="geosite:category-ads-all" maxLength={8192} spellCheck={false}
+              disabled={isLoading || save.isPending} onChange={(event) => setDraft({ ...values, domains: event.target.value })} />
+          </Label>
+          <Label className="space-y-2">
+            <span>IP categories</span>
+            <Textarea value={values.ips} placeholder="geoip:private" maxLength={8192} spellCheck={false}
+              disabled={isLoading || save.isPending} onChange={(event) => setDraft({ ...values, ips: event.target.value })} />
+          </Label>
+        </div>
+        <p className="text-xs text-muted-foreground">Enter one category per line. A custom entry such as ext:custom.dat:category requires that file on each serving node.</p>
+        <XrayRuleUpload node={node} />
+        <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+          <div>
+            <Label htmlFor="xray-geo-refresh">Refresh official rule files weekly</Label>
+            <p className="text-xs text-muted-foreground">Xray updates the installed GeoIP Lite and GeoSite files in the background. Leave off on low-memory nodes.</p>
+          </div>
+          <Switch id="xray-geo-refresh" checked={values.autoRefresh} disabled={isLoading || save.isPending}
+            onCheckedChange={(autoRefresh) => setDraft({ ...values, autoRefresh })} />
+        </div>
+        {!parsed && <p role="alert" className="text-sm text-destructive">Use valid category names and up to 64 entries per list.</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" disabled={!parsed || !draft || isLoading || save.isPending} onClick={() => save.mutate(false)}>
+            {save.isPending ? "Saving…" : node ? "Save node override" : "Save global rules"}
+          </Button>
+          {node && !inherited && <Button type="button" variant="outline" disabled={save.isPending} onClick={() => save.mutate(true)}>Use global rules</Button>}
+        </div>
+        {!!lastSync?.nodes.length && <ul aria-label="Latest node delivery" className="max-h-64 divide-y overflow-y-auto rounded-lg border">
+          {lastSync.nodes.map((target) => {
+            const status = getPushStatus(target.id);
+            const result = status && status.at >= lastSync.at ? status : null;
+            return <li key={target.id} className="flex flex-wrap items-center justify-between gap-2 p-2 text-sm">
+              <span>{target.tag || target.id}</span>
+              <span className="text-muted-foreground" title={result?.detail}>
+                {result?.applied ? "Applied" : result?.mirrored && result.ok ? "Awaiting node" : result ? result.detail || "Apply failed" : "Queued"}
+              </span>
+            </li>;
+          })}
+        </ul>}
+      </div>}
+    </details>
+  );
+}
+
+function XrayRuleUpload({ node }: { node: NodeRow | null }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [kind, setKind] = useState<"domain" | "ip">("domain");
+  const [tag, setTag] = useState("");
+  const [selected, setSelected] = useState<string[] | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [results, setResults] = useState<Record<string, string>>({});
+  const nodes = (node ? [node] : listNodes()).filter((row) => row.status !== "disabled" && row.protocols.includes("xray"));
+  const targets = nodes.filter((row) => selected === null || selected.includes(row.id));
+  const fileError = file && (!/^[a-z0-9][a-z0-9_-]{0,63}\.dat$/.test(file.name) || ["geoip.dat", "geosite.dat"].includes(file.name)
+    ? "Choose a custom lowercase .dat filename."
+    : !file.size || file.size > 32 * 1024 * 1024 ? "Choose a file up to 32 MiB." : "");
+  const upload = async () => {
+    if (!file || fileError || !targets.length || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(tag)) return;
+    setUploading(true);
+    setResults(Object.fromEntries(targets.map((target) => [target.id, "Queued"])));
+    try {
+      const checksum = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+      const sha256 = Array.from(new Uint8Array(checksum), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      let current = 0;
+      await Promise.all(Array.from({ length: Math.min(3, targets.length) }, async () => {
+        for (let target = targets[current++]; target; target = targets[current++]) {
+          const display = (status: string) => setResults((prior) => ({ ...prior, [target.id]: status }));
+          try {
+            for (let offset = 0; offset < file.size; offset += 192 * 1024) {
+              const bytes = new Uint8Array(await file.slice(offset, offset + 192 * 1024).arrayBuffer());
+              let binary = "";
+              for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+              const payload = { name: file.name, sha256, tag, kind, size: file.size, offset, data: btoa(binary) };
+              let result = await nodeRpc(target, "xray.asset_chunk", payload);
+              if (!result.ok && /timeout|unreachable|network/i.test(result.detail)) result = await nodeRpc(target, "xray.asset_chunk", payload);
+              if (!result.ok) throw new Error(result.detail);
+              const reply = result.data?.node ?? result.data;
+              const uploaded = offset + bytes.length;
+              if (reply?.uploaded !== uploaded || (uploaded === file.size && reply?.sha256 !== sha256)) throw new Error("The node did not confirm the file.");
+              display(uploaded === file.size ? "Installed and verified" : `Uploading ${Math.floor(uploaded * 100 / file.size)}%`);
+            }
+          } catch (error) {
+            display(error instanceof Error ? error.message : "File transfer failed");
+          }
+        }
+      }));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not read the file");
+    } finally {
+      setUploading(false);
+    }
+  };
+  return <div className="space-y-3 rounded-lg border p-3">
+    <h4 className="text-sm font-semibold">Upload a custom rule file</h4>
+    <div className="grid gap-3 md:grid-cols-3">
+      <Label className="space-y-2"><span>Rule file</span>
+        <Input type="file" accept=".dat" disabled={uploading} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+      </Label>
+      <Label className="space-y-2"><span>File type</span>
+        <select value={kind} disabled={uploading} onChange={(event) => setKind(event.target.value === "ip" ? "ip" : "domain")}
+          className="h-9 w-full rounded-md border bg-background px-2"><option value="domain">GeoSite</option><option value="ip">GeoIP</option></select>
+      </Label>
+      <Label className="space-y-2"><span>Category to verify</span>
+        <Input value={tag} disabled={uploading} maxLength={64} onChange={(event) => setTag(event.target.value.toLowerCase().trim())} placeholder="example-category" />
+      </Label>
+    </div>
+    {!node && <div className="flex flex-wrap gap-x-4 gap-y-2" aria-label="Upload target nodes">
+      {nodes.map((row) => <Label key={row.id} className="inline-flex gap-2">
+        <input type="checkbox" checked={selected === null || selected.includes(row.id)} disabled={uploading} onChange={(event) => {
+          const current = selected ?? nodes.map((item) => item.id);
+          setSelected(event.target.checked ? [...current, row.id] : current.filter((id) => id !== row.id));
+        }} />{row.tag || row.id}
+      </Label>)}
+    </div>}
+    {fileError && <p role="alert" className="text-xs text-destructive">{fileError}</p>}
+    <Button type="button" size="sm" variant="outline" disabled={uploading || !file || !!fileError || !targets.length || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(tag)}
+      onClick={() => void upload()}>{uploading ? "Uploading…" : `Upload to ${targets.length} ${targets.length === 1 ? "node" : "nodes"}`}</Button>
+    {!!Object.keys(results).length && <ul aria-live="polite" className="max-h-40 divide-y overflow-y-auto">
+      {Object.entries(results).map(([id, status]) => <li key={id} className="flex flex-wrap justify-between gap-2 py-2 text-xs">
+        <span>{nodes.find((row) => row.id === id)?.tag || id}</span><span>{status}</span>
+      </li>)}
+    </ul>}
+  </div>;
 }
 
 function ScopePill({

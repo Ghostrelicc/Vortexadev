@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { normalizeConfig, type NodeConfig } from "./node-configs";
+import { effectiveNodeConfigs, GLOBAL_CONFIG_SCOPE, normalizeConfig, redactProfileSecrets, type NodeConfig } from "./node-configs";
 import { scopeAccountKeys, type ScopeAccountRef } from "./account-scope-match";
 
 export const NODE_CONFIGS_KV = "nodeConfigs.v1";
@@ -52,11 +52,11 @@ function persistMap(localKey: string, remoteKey: string, patch: Record<string, u
       merged = await kvPatch(remoteKey, entries, removals);
     }
     if (!merged) return false;
-    const committed = withPending(localKey, merged);
     for (const [key, value] of attempted) {
       if (pending.get(key) === value) pending.delete(key);
     }
-    writeJson(localKey, committed, false);
+    const committed = withPending(localKey, merged);
+    writeJson(localKey, localKey === LOCAL_CFG ? redactProfileSecrets(committed) : committed, false);
     return true;
   };
   const next = (queues.get(localKey) ?? Promise.resolve(true)).then(run, run);
@@ -108,7 +108,7 @@ export function hydrateNodeConfigs(force = false) {
       const { kvGet } = await import("./panel-kv");
       const [c, a] = await Promise.all([kvGet<CfgStore>(NODE_CONFIGS_KV), kvGet<AccStore>(ACCOUNT_CONFIGS_KV)]);
       const unchanged = (key: string) => (localWrites.get(key) ?? 0) === (revisions.get(key) ?? 0);
-      if (c && typeof c === "object" && unchanged(LOCAL_CFG)) writeJson(LOCAL_CFG, withPending(LOCAL_CFG, cleanCfg(c)), false);
+      if (c && typeof c === "object" && unchanged(LOCAL_CFG)) writeJson(LOCAL_CFG, redactProfileSecrets(withPending(LOCAL_CFG, cleanCfg(c))), false);
       if (a && typeof a === "object" && unchanged(LOCAL_ACC)) writeJson(LOCAL_ACC, withPending(LOCAL_ACC, cleanAcc(a)), false);
       hydrated = Boolean(c && a);
     } catch {
@@ -129,7 +129,18 @@ export function allNodeConfigs(): CfgStore {
 }
 
 export function listNodeConfigs(nodeId: string): NodeConfig[] {
-  return allNodeConfigs()[nodeId] ?? [];
+  const all = allNodeConfigs();
+  return effectiveNodeConfigs(nodeId, all[nodeId] ?? [], all[GLOBAL_CONFIG_SCOPE] ?? []);
+}
+
+export function ownNodeConfigs(nodeId: string): NodeConfig[] {
+  return (allNodeConfigs()[nodeId] ?? []).filter((config) => !config.localOverrides?.length);
+}
+
+export async function resetNodeConfigOverrides(nodeId: string, id: string): Promise<boolean> {
+  const all = allNodeConfigs();
+  const rows = (all[nodeId] ?? []).filter((config) => config.id !== id || !config.localOverrides?.length);
+  return pushNode(nodeId, rows);
 }
 
 export function findNodeConfig(id: string): NodeConfig | undefined {
@@ -145,15 +156,23 @@ async function pushNode(nodeId: string, rows: NodeConfig[]) {
 }
 
 export async function saveNodeConfig(cfg: NodeConfig): Promise<boolean> {
+  return saveNodeConfigs([cfg]);
+}
+
+export async function saveNodeConfigs(configs: NodeConfig[]): Promise<boolean> {
   const all = allNodeConfigs();
-  const rows = (all[cfg.nodeId] ?? []).filter((r) => r.id !== cfg.id);
-  const existing = (all[cfg.nodeId] ?? []).findIndex((r) => r.id === cfg.id);
-  const next = { ...cfg, updatedAt: Date.now() };
-  if (existing >= 0) rows.splice(existing, 0, next);
-  else rows.push(next);
-  all[cfg.nodeId] = rows;
-  writeJson(LOCAL_CFG, all);
-  return pushNode(cfg.nodeId, rows);
+  const patch: CfgStore = {};
+  for (const cfg of configs) {
+    const prior = all[cfg.nodeId] ?? [];
+    const index = prior.findIndex((row) => row.id === cfg.id);
+    const rows = prior.slice();
+    const next = { ...cfg, updatedAt: Date.now() };
+    if (index >= 0) rows[index] = next;
+    else rows.push(next);
+    all[cfg.nodeId] = patch[cfg.nodeId] = rows;
+  }
+  writeJson(LOCAL_CFG, redactProfileSecrets(all));
+  return persistMap(LOCAL_CFG, NODE_CONFIGS_KV, patch);
 }
 
 export async function deleteNodeConfig(nodeId: string, id: string): Promise<boolean> {
@@ -168,7 +187,14 @@ export async function deleteNodeConfig(nodeId: string, id: string): Promise<bool
       patch[aid] = acc[aid];
     }
   }
-  const saved = await pushNode(nodeId, all[nodeId]);
+  const affected = nodeId === GLOBAL_CONFIG_SCOPE
+    ? Object.entries(all).filter(([scope, rows]) => scope !== nodeId && rows.some((row) => row.id === id && row.localOverrides?.length))
+    : [];
+  const configPatch = Object.fromEntries([
+    [nodeId, all[nodeId]],
+    ...affected.map(([scope, rows]) => [scope, rows.filter((row) => row.id !== id || !row.localOverrides?.length)]),
+  ]);
+  const saved = await persistMap(LOCAL_CFG, NODE_CONFIGS_KV, configPatch);
   if (!saved) return false;
   if (!Object.keys(patch).length) return true;
   writeJson(LOCAL_ACC, { ...accountConfigMap(), ...patch });

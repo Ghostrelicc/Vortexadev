@@ -8,6 +8,8 @@ import { requireAdmin } from "@/lib/panel-security";
 import { realityPublic, updateRealityKeys, type RealityUpdate } from "@/lib/reality-keys.server";
 
 const headers = { "cache-control": "no-store" };
+const nodeScope = (request: Request) => new URL(request.url).searchParams.get("node");
+const validScope = (scope: string | null) => scope === null || /^[A-Za-z0-9_.-]{1,64}$/.test(scope);
 
 export const Route = createFileRoute("/api/panel/reality")({
   server: {
@@ -15,12 +17,16 @@ export const Route = createFileRoute("/api/panel/reality")({
       GET: async ({ request }) => {
         const denied = requireAdmin(request);
         if (denied) return denied;
-        return Response.json({ ok: true, keys: realityPublic() }, { headers });
+        const scope = nodeScope(request);
+        if (!validScope(scope)) return Response.json({ ok: false, error: "invalid node" }, { status: 400, headers });
+        return Response.json({ ok: true, keys: realityPublic(scope ?? undefined) }, { headers });
       },
       POST: async ({ request }) => {
         const denied = requireAdmin(request);
         if (denied) return denied;
-        let body: RealityUpdate;
+        const scope = nodeScope(request);
+        if (!validScope(scope)) return Response.json({ ok: false, error: "invalid node" }, { status: 400, headers });
+        let body: RealityUpdate & { inherit?: boolean };
         try {
           body = (await request.json()) as RealityUpdate;
         } catch {
@@ -43,11 +49,11 @@ export const Route = createFileRoute("/api/panel/reality")({
             dests: body?.dests,
             forwardToDest: typeof body?.forwardToDest === "boolean" ? body.forwardToDest : undefined,
             push: body?.push === true,
-          });
+          }, scope ?? undefined, body?.inherit === true);
         } catch (e) {
           return Response.json({ ok: false, error: (e as Error).message }, { status: 400, headers });
         }
-        return Response.json({ ok: true, keys: realityPublic() }, { headers });
+        return Response.json({ ok: true, keys: realityPublic(scope ?? undefined) }, { headers });
       },
     },
   },

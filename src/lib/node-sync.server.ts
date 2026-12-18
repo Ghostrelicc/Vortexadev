@@ -68,6 +68,7 @@ interface Scope {
 interface OutboundScope {
   default?: string | null;
   byNode?: Record<string, string>;
+  siteExemptByNode?: Record<string, boolean>;
 }
 
 interface AgentAccount {
@@ -346,8 +347,9 @@ export async function buildNodeUserSet(
   // error, never "zero users".
   const accounts = await readAgentAccounts(call);
   const scopes = readScopes();
-  const { nodeCustomConfigs, assignedConfigsOnNode } = await import("@/lib/node-configs.server");
+  const { nodeCustomConfigs, accountConfigIndex, configIdsForNode } = await import("@/lib/node-configs.server");
   const customConfigs = nodeCustomConfigs(node);
+  const configSelections = accountConfigIndex();
   const outScopes = readOutboundScopes();
   const fleetUsed = readFleetUsage(accounts as any[]);
   // An empty/absent protocol list on a node row (common right after a node is
@@ -383,6 +385,7 @@ export async function buildNodeUserSet(
     unlockAll: !!a.unlockAll,
     telegramId: String(a.telegramId ?? "").trim() || null,
     outboundId: outboundForNode(outScopes[a.id], node.id),
+    bypassSiteBlocks: outScopes[a.id]?.siteExemptByNode?.[node.id] === true,
   });
 
   // Diagnostics for the "why is this set empty?" question. An empty set caused
@@ -395,8 +398,9 @@ export async function buildNodeUserSet(
   for (const a of Array.isArray(accounts) ? accounts : []) {
     const scope = scopeForAccount(scopes, a);
     if (!scope?.restricted || !scope.nodes?.length) unassigned.add(a.username);
-    const hasCfgHere = assignedConfigsOnNode(a, node).length > 0;
-    if (!scopeAllowsNode(scope, node) && !hasCfgHere) continue;
+    const inScope = scopeAllowsNode(scope, node);
+    const cfgHere = configIdsForNode(a, customConfigs, configSelections, inScope);
+    if (!inScope && !cfgHere.length) continue;
     scopedHere++;
     // Scope lists are mid-migration from label keys to uuid keys. An account
     // ticked for this node by uuid is just as explicit as one ticked by label;
@@ -480,7 +484,6 @@ export async function buildNodeUserSet(
     } else {
       // A named config on this node ticked for the account delivers it here
       // even when the account's node scope does not list the node.
-      const cfgHere = assignedConfigsOnNode(a, node);
       const wanted = explicit || cfgHere.length > 0;
       if (!protocols.includes("xray") && !wanted) continue;
       if (!wanted && !scopeAllowsProtocol(scope, node.id, "xray")) continue;
@@ -510,10 +513,13 @@ export async function buildNodeUserSet(
   } catch {
     policy = readNodeUserSet(node.id)?.users.policy ?? null;
   }
-  if (customConfigs.length || (policy && typeof policy === "object" && "customConfigs" in policy)) {
+  const previousPolicy = !customConfigs.length ? readNodeUserSet(node.id)?.users.policy : null;
+  if (customConfigs.length || (policy && typeof policy === "object" && "customConfigs" in policy) ||
+      (previousPolicy && Object.hasOwn(previousPolicy, "customConfigs"))) {
+    const selectedConfigs = new Set(xray.flatMap((account) => Array.isArray(account.configIds) ? account.configIds : []));
     policy = {
       ...((policy && typeof policy === "object" ? policy : {}) as Record<string, unknown>),
-      customConfigs: customConfigs.filter((c) => c.enabled),
+      customConfigs: customConfigs.filter((c) => c.enabled && (!c.fleetGlobal || c.directFrontend || selectedConfigs.has(c.id))),
     };
   }
   return {
