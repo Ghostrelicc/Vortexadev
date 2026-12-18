@@ -93,12 +93,13 @@ export function realityForNode(ids: Array<string | undefined>, _nodeHost?: strin
 export function realityLink(args: {
   uuid: string;
   host: string;
+  hostHeader?: string;
   net: "reality-tcp" | "reality-xhttp";
   hop: RealityHop;
   flow?: string;
   remark: string;
 }): string {
-  const { uuid, host, net, hop, flow, remark } = args;
+  const { uuid, host, hostHeader, net, hop, flow, remark } = args;
   // Built by hand (not URLSearchParams) so the order and encoding are identical
   // to the Python generator.
   const e = encodeURIComponent;
@@ -111,7 +112,7 @@ export function realityLink(args: {
   if (net === "reality-tcp") {
     q += `&flow=${e(flow === "xtls-rprx-vision-udp443" ? flow : "xtls-rprx-vision")}&headerType=none`;
   } else {
-    q += `&path=${e(XHTTP_MODE_PATHS["stream-one"].vless)}&mode=stream-one&host=${e(hop.serverName)}`;
+    q += `&path=${e(XHTTP_MODE_PATHS["stream-one"].vless)}&mode=stream-one&host=${e(hostHeader || hop.serverName)}`;
   }
   return `vless://${uuid}@${host}:${hop.port ?? 443}?${q}#${e(remark)}`;
 }

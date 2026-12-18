@@ -157,6 +157,8 @@ write_front_env() {
 # Written by render-config.sh — do not edit; ports Xray binds directly.
 XRAY_FRONT_TLS_PORTS="${XRAY_FRONT_TLS_PORTS}"
 XRAY_FRONT_PLAIN_PORTS="${XRAY_FRONT_PLAIN_PORTS}"
+NGINX_TLS_PORTS="${CF_TLS_PORTS}"
+NGINX_PLAIN_PORTS="${CF_PLAIN_PORTS}"
 XRAY_VMESS_TCP_TLS_PORT=${XRAY_VMESS_TCP_TLS_PORT}
 XRAY_DIRECT_TCP_TLS_PORT=${XRAY_DIRECT_TCP_TLS_PORT}
 XRAY_DIRECT_REALITY_TCP_PORT=${XRAY_DIRECT_REALITY_TCP_PORT}
@@ -261,14 +263,14 @@ if isinstance(users, list):
         policy = {}
     from agent.services import xray as xray_svc
     cfg_path = pathlib.Path("/usr/local/etc/xray/config.json")
-    previous = cfg_path.read_text() if cfg_path.is_file() else None
-    xray_config.write(users, policy if isinstance(policy, dict) else {})
-    ok, detail = xray_svc.config_valid(cfg_path)
+    try:
+        changed = xray_config.write(users, policy if isinstance(policy, dict) else {}, validate=xray_svc.config_valid)
+        ok = changed or xray_svc.config_valid(cfg_path)[0]
+    except ValueError as error:
+        print("render-config: Xray rejected the candidate: " + str(error)[-300:], file=sys.stderr)
+        ok = cfg_path.is_file() and xray_svc.config_valid(cfg_path)[0]
     if not ok:
-        print("render-config: Xray rejected the full config, using core inbounds: " + detail[-300:], file=sys.stderr)
         ok = xray_svc.write_safe(users)
-        if not ok and previous is not None:
-            cfg_path.write_text(previous)
     if ok:
         xray_svc.open_direct_ports(xray_config.front_ports())
 else:
@@ -278,6 +280,7 @@ PY
 }
 
 render_locations() {
+  echo "    include /etc/nginx/snippets/grvpn-custom-profiles.conf;"
   cat <<'LOC'
     # --- Real-looking front paths (CDN/API/media) ---------------------------
     # No rewrites: Xray listens on exactly these paths, and the panel puts the
@@ -456,6 +459,25 @@ SNIP
     echo "    error_log  /var/log/nginx/grvpn-node.error.log crit;"
     echo "}"
   } >/etc/nginx/conf.d/grvpn-node.conf
+  if [ -r /usr/local/etc/xray/policy.json ] && [ -f /opt/autoscript-node/agent/services/nginx.py ]; then
+    local python_bin=python3
+    [ -x /opt/autoscript-node/venv/bin/python ] && python_bin=/opt/autoscript-node/venv/bin/python
+    "$python_bin" - <<'PY'
+import json
+import sys
+sys.path.insert(0, "/opt/autoscript-node")
+from agent.services import nginx, xray_config
+from agent.services.xray import POLICY_SNAPSHOT
+
+policy = json.loads(POLICY_SNAPSHOT.read_text(encoding="utf-8"))
+profiles, _ = xray_config.custom_configs_detailed(policy)
+ports = {profile["port"] for profile in profiles if profile.get("directFrontend")}
+if ports:
+    existing = nginx.MANAGED_VHOST.read_text(encoding="utf-8")
+    nginx._write_routes(nginx.managed_port_text(existing, ports), nginx.MANAGED_VHOST)
+nginx._write_routes(nginx.profile_routes(profiles))
+PY
+  fi
 }
 
 NGINX_FALLBACK_PROXY="${NGINX_FALLBACK_PROXY:-1}"
@@ -485,6 +507,10 @@ sys.exit(0)
 PY
 }
 
+if [ ! -e /etc/nginx/snippets/grvpn-custom-profiles.conf ]; then
+  install -d -m 0755 /etc/nginx/snippets
+  install -m 0644 /dev/null /etc/nginx/snippets/grvpn-custom-profiles.conf
+fi
 render_nginx_config
 render_xray_config
 if [ "$NGINX_FALLBACK_PROXY" = 1 ] && ! xray_fallback_xver_matches 1; then

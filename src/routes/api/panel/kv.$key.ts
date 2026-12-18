@@ -1,4 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
+import { PROFILE_SECRET_FIELDS, PROFILE_SECRET_STORED, redactProfileSecrets } from "@/lib/node-configs";
 import { requireAdmin } from '@/lib/panel-security';
 import { kvGet, kvMergeEntries, kvPut } from '@/lib/panel-store.server';
 import { recordTiming, timed } from '@/lib/panel-timing.server';
@@ -8,6 +9,7 @@ import { redactNodeSecrets, stashNodeSecrets } from '@/lib/node-secret-vault.ser
 import { reapplyBeatFacts } from '@/lib/node-registry-sync.server';
 import { readFleetBeats as readBeats } from '@/lib/agent-beats.server';
 import { retainEarningsHistory, type EarningsScope } from '@/lib/node-earnings';
+import { parseXrayRuleSet, XRAY_FLEET_SCOPE, XRAY_RULE_SETS_KEY } from '@/lib/xray-rule-sets';
 
 /** Short read cache per key + in-flight dedupe.
  *
@@ -42,6 +44,7 @@ function readBody(key: string): Promise<string> {
       // visible in every admin browser (DevTools/localStorage). The real value
       // lives only in the server-side vault; the client sees a sentinel.
       if (key === 'nodes.v1') value = redactNodeSecrets(value) as typeof value;
+      if (key === 'nodeConfigs.v1') value = redactProfileSecrets(value) as typeof value;
       const body = JSON.stringify({ ok: true, value });
       recordTiming('panel.kv.build', Date.now() - t0);
       cache.bodies.set(key, { at: Date.now(), body });
@@ -87,6 +90,22 @@ export const Route = createFileRoute('/api/panel/kv/$key')({
         } catch {
           return Response.json({ ok: false, error: 'invalid_json' }, { status: 400 });
         }
+        if (params.key === XRAY_RULE_SETS_KEY) {
+          const patch = Object.entries(body?.patch ?? {});
+          const remove = body?.remove ?? [];
+          const validScope = (scope: unknown): scope is string => typeof scope === "string" &&
+            (scope === XRAY_FLEET_SCOPE || (/^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(scope) && scope !== "__proto__" && scope !== "constructor"));
+          if (!body?.patch || typeof body.patch !== "object" || Array.isArray(body.patch) ||
+              !Array.isArray(remove) || patch.length + remove.length !== 1 ||
+              remove.some((scope) => !validScope(scope)) ||
+              patch.some(([scope, value]) => !validScope(scope) || !parseXrayRuleSet(value))) {
+            return Response.json({ ok: false, error: "invalid_xray_rule_set" }, { status: 400 });
+          }
+          const value = await kvMergeEntries(`panel:kv:${params.key}`,
+            Object.fromEntries(patch.map(([scope, value]) => [scope, parseXrayRuleSet(value)])), remove);
+          cache.bodies.delete(params.key);
+          return Response.json({ ok: true, value });
+        }
         if (params.key === 'nodeConfigs.v1' || params.key === 'accountConfigs.v1') {
           const incoming = body?.patch ?? body?.value;
           if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming) ||
@@ -98,22 +117,49 @@ export const Route = createFileRoute('/api/panel/kv/$key')({
             `panel:kv:${params.key}`,
             incoming as Record<string, unknown>,
             removals,
-            (previous, next) => body.patch ? next : previous ?? next,
+            (previous, next) => {
+              if (!body.patch && previous) return previous;
+              if (params.key !== "nodeConfigs.v1" || !Array.isArray(next)) return next;
+              const stored = new Map((Array.isArray(previous) ? previous : []).filter((row) => row && typeof row === "object").map((row) => [row.id, row]));
+              return next.map((row) => {
+                if (!row || typeof row !== "object") return row;
+                const prior = stored.get(row.id);
+                const restored = { ...row };
+                for (const field of PROFILE_SECRET_FIELDS) {
+                  if (restored[field] === PROFILE_SECRET_STORED) restored[field] = prior?.[field] ?? "";
+                }
+                return restored;
+              });
+            },
           );
           cache.bodies.delete(params.key);
-          return Response.json({ ok: true, value });
+          return Response.json({ ok: true, value: params.key === "nodeConfigs.v1" ? redactProfileSecrets(value) : value });
         }
-        if (params.key === 'accountOutbounds.v1' && body?.patch && typeof body.patch === 'object') {
+        if ((params.key === 'nodeSlotDomains.v1' || params.key === 'nodeSlotOpts.v1') && body.patch) {
+          const merged = await kvMergeEntries("panel:kv:" + params.key, body.patch, [], (previous, next) => {
+            const row = { ...(previous as Record<string, unknown> ?? {}) };
+            for (const [slot, value] of Object.entries(next as Record<string, unknown> ?? {})) {
+              if (value === null) delete row[slot];
+              else row[slot] = value;
+            }
+            return row;
+          });
+          cache.bodies.delete(params.key);
+          return Response.json({ ok: true, value: merged });
+        }
+        if (params.key === 'accountOutbounds.v1'  && body?.patch && typeof body.patch === 'object') {
           const remove = Array.isArray(body.remove) ? body.remove.map(String) : [];
           const merged = await kvMergeEntries(`panel:kv:${params.key}`, body.patch, remove, (previous, next) => {
-            const scope = previous as { byNode?: Record<string, string> } | undefined;
-            const update = next as { byNode?: Record<string, string> };
+            const scope = previous as { byNode?: Record<string, string>; siteExemptByNode?: Record<string, boolean> } | undefined;
+            const update = next as { byNode?: Record<string, string>; siteExemptByNode?: Record<string, boolean> };
             const byNode = { ...scope?.byNode };
             for (const [nodeId, outboundId] of Object.entries(update.byNode ?? {})) {
               if (typeof outboundId === 'string') byNode[nodeId] = outboundId;
               else if (outboundId === null) delete byNode[nodeId];
             }
-            return { ...scope, byNode };
+            const siteExemptByNode = Object.fromEntries(Object.entries({ ...scope?.siteExemptByNode, ...update.siteExemptByNode })
+              .filter(([nodeId, exempt]) => nodeId !== "__proto__" && exempt === true));
+            return { ...scope, byNode, siteExemptByNode };
           });
           cache.bodies.delete(params.key);
           return Response.json({ ok: true, value: merged });

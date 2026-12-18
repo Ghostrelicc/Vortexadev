@@ -1,3 +1,4 @@
+import { GLOBAL_CONFIG_SCOPE } from "./node-configs";
 import { listNodeHosts } from "./node-host-entries-store";
 // Per-protocol / per-slot TLS domain overrides for a node.
 //
@@ -116,7 +117,8 @@ export function resolveRoot(nodeId: string, proto: Proto, fallback: string): str
 }
 
 export function getSlotDomains(nodeId: string): SlotRoots {
-  return readSlots()[nodeId] ?? {};
+  const all = readSlots();
+  return { ...all[GLOBAL_CONFIG_SCOPE], ...all[nodeId] };
 }
 export function setSlotDomain(
   nodeId: string, proto: Proto, transport: Transport, sec: Sec, value: string, mode?: string,
@@ -132,36 +134,38 @@ export function setSlotDomain(
 export function getSlotDomain(
   nodeId: string, proto: Proto, transport: Transport, sec: Sec, mode?: string,
 ): string {
-  const all = getSlotDomains(nodeId);
-  if (mode) {
-    const scoped = (all[slotKey(proto, transport, sec, mode)] ?? "").trim();
-    if (scoped) return scoped;
-  }
-  return (all[slotKey(proto, transport, sec)] ?? "").trim();
+  const all = readSlots();
+  const baseKey = slotKey(proto, transport, sec);
+  const modeKey = mode ? slotKey(proto, transport, sec, mode) : baseKey;
+  return (all[nodeId]?.[modeKey] || all[nodeId]?.[baseKey] || all[GLOBAL_CONFIG_SCOPE]?.[modeKey] || all[GLOBAL_CONFIG_SCOPE]?.[baseKey] || "").trim();
 }
 
 /* --------------------------- per-slot TLS options ------------------------ */
 
 export function getSlotOptsMap(nodeId: string): SlotOptsMap {
-  return readSlotOpts()[nodeId] ?? {};
+  const all = readSlotOpts();
+  const defaults = all[GLOBAL_CONFIG_SCOPE] ?? {};
+  const own = all[nodeId] ?? {};
+  return Object.fromEntries([...new Set([...Object.keys(defaults), ...Object.keys(own)])].map((key) => [key, { ...defaults[key], ...own[key] }]));
 }
 
 /** Most specific TLS options for a slot: mode-scoped first, then the transport. */
 export function getSlotOpts(
   nodeId: string, proto: Proto, transport: Transport, sec: Sec, mode?: string,
 ): SlotOpts {
-  const all = getSlotOptsMap(nodeId);
-  const base = all[slotKey(proto, transport, sec)] ?? {};
-  const scoped = mode ? (all[slotKey(proto, transport, sec, mode)] ?? {}) : {};
-  return { ...base, ...scoped };
+  const all = readSlotOpts();
+  const baseKey = slotKey(proto, transport, sec);
+  const modeKey = mode ? slotKey(proto, transport, sec, mode) : baseKey;
+  return { ...all[GLOBAL_CONFIG_SCOPE]?.[baseKey], ...all[GLOBAL_CONFIG_SCOPE]?.[modeKey], ...all[nodeId]?.[baseKey], ...all[nodeId]?.[modeKey] };
 }
 
 /** Raw (non-inherited) options stored for exactly this slot. */
 export function getOwnSlotOpts(
   nodeId: string, proto: Proto, transport: Transport, sec: Sec, mode?: string,
 ): SlotOpts {
-  return getSlotOptsMap(nodeId)[slotKey(proto, transport, sec, mode)] ?? {};
+  return readSlotOpts()[nodeId]?.[slotKey(proto, transport, sec, mode)] ?? {};
 }
+
 
 export function setSlotOpts(
   nodeId: string, proto: Proto, transport: Transport, sec: Sec, opts: SlotOpts, mode?: string,
@@ -211,4 +215,24 @@ export function listTlsDomains(nodeId: string, rootDomain: string): string[] {
     else if (a !== root) out.delete(a);
   }
   return [...out];
+}
+
+export function ownSlotDomain(nodeId: string, proto: Proto, transport: Transport, sec: Sec): string {
+  return readSlots()[nodeId]?.[slotKey(proto, transport, sec)] ?? "";
+}
+
+export async function saveBuiltinSlot(nodeId: string, proto: Proto, transport: Transport, sec: Sec, address: string, options: SlotOpts): Promise<boolean> {
+  const { kvPatch } = await import("./panel-kv");
+  const key = slotKey(proto, transport, sec);
+  const opts = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined && value !== ""));
+  const results = await Promise.all([
+    kvPatch(KV_SLOT_KEY, { [nodeId]: { [key]: address.trim() || null } }),
+    kvPatch(KV_SLOT_OPTS_KEY, { [nodeId]: { [key]: Object.keys(opts).length ? opts : null } }),
+  ]);
+  try {
+    if (results[0]) localStorage.setItem(SLOT_KEY, JSON.stringify(results[0]));
+    if (results[1]) localStorage.setItem(SLOT_OPTS_KEY, JSON.stringify(results[1]));
+    window.dispatchEvent(new Event("grvpn:node-proto-roots"));
+  } catch {}
+  return results.every(Boolean);
 }

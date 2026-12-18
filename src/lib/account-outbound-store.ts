@@ -16,6 +16,15 @@ export interface AccountOutboundScope {
   default: string | null;
   /** Node ID to outbound ID. An empty choice follows the node default. */
   byNode: Record<string, string>;
+  siteExemptByNode?: Record<string, boolean>;
+}
+export const DIRECT_NODE_OUTBOUND = "@direct";
+
+export async function saveAccountRouting(
+  accountIds: string[], byNode: Record<string, string>, siteExemptByNode: Record<string, boolean>,
+) {
+  const result = await patchScopes(Object.fromEntries(accountIds.map((id) => [id, { byNode, siteExemptByNode }])));
+  return result !== null;
 }
 
 const KEY = "grvpn.accountOutbound.v1";

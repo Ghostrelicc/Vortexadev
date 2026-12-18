@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CheckCircle2, Clock, Copy, Info, Layers, Pencil, Plus, RotateCcw, Trash2, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, Copy, Info, KeyRound, Layers, Pencil, Plus, RotateCcw, Trash2, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { SectionCard } from "@/components/patterns/section-card";
 import { Button } from "@/components/ui/button";
@@ -20,8 +20,10 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { DomainCombobox } from "@/components/domain-combobox";
 import { api } from "@/lib/api";
+import { scopeAllowsNode } from "@/lib/account-node-scope-store";
 import { liveStatus, nodeRpc, pushNodeUsers, syncPolicyToNodes, useNodes, type NodeRow } from "@/lib/nodes-store";
 import { Checkbox } from "@/components/ui/checkbox";
 import { getNodeBeats } from "@/lib/node-feed";
@@ -29,24 +31,47 @@ import { nodeDomainOptions, type NodeDomainOption } from "@/lib/node-host-entrie
 import { listTlsDomains } from "@/lib/node-proto-roots-store";
 import {
   ALPN_OPTIONS,
+  ALLOCATE_STRATEGIES,
+  ALLOCATE_STRATEGY_LABEL,
   CLOUDFLARE_REALITY,
   CONFIG_PROTOCOLS,
+  GLOBAL_CONFIG_SCOPE,
+  PROFILE_SECRET_STORED,
   CONFIG_TRANSPORTS,
+  DEFAULT_CONGESTION,
+  DEFAULT_MUX_CONCURRENCY,
+  DEFAULT_SNIFF_DEST,
+  FEATURE_TOGGLES,
+  FEATURE_TOGGLE_LABEL,
   FINGERPRINTS,
+  MUX_MAX_CONCURRENCY,
   REALITY_TRANSPORTS,
   SECURITY_LABEL,
+  SNIFF_PROTOCOLS,
+  SOCKOPT_MODES,
+  SOCKOPT_MODE_LABEL,
   TRANSPORT_LABEL,
+  XHTTP_MODES,
+  XHTTP_MODE_LABEL,
+  XMUX_DEFAULTS,
   configLabel,
+  changedConfigFields,
+  mergeGlobalProfile,
+  normalizeConfig,
   generatedConfigPath,
   realityTcpSpiderPath,
   effectiveSni,
   newConfigId,
   newShortId,
   portOptions,
+  isFrontendPort,
   sharesFront,
   validateConfig,
+  type ConfigAllocateStrategy,
   type ConfigErrors,
   type ConfigSecurity,
+  type ConfigSockoptMode,
+  type FeatureToggle,
   type NodeConfig,
 } from "@/lib/node-configs";
 import {
@@ -54,9 +79,13 @@ import {
   allNodeConfigs,
   deleteNodeConfig,
   listNodeConfigs,
+  ownNodeConfigs,
   saveNodeConfig,
+  saveNodeConfigs,
+  resetNodeConfigOverrides,
   useNodeConfigsVersion,
 } from "@/lib/node-configs-store";
+import { changedTransportPaths, parseTransportObjects, transportObjectLimit, transportSchema } from "@/lib/xray-transport-options";
 import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
 import { copyForNode } from "@/lib/config-sync";
 
@@ -96,7 +125,7 @@ function blank(row: NodeRow, existing: NodeConfig[]): NodeConfig {
     address: "",
     host: row.vpnDomain || "",
     sni: "",
-    port: row.isMaster || row.id === "local-01" ? freePort(existing) : 443,
+    port: freePort(existing),
     path: generatedConfigPath("ws"),
     realitySpiderX: "/" + newShortId(),
     allowInsecure: false,
@@ -105,18 +134,49 @@ function blank(row: NodeRow, existing: NodeConfig[]): NodeConfig {
     updatedAt: Date.now(),
     alpn: "",
     fingerprint: "chrome",
-    flow: "",
+    xhttpMode: "auto",
+    headerHost: "",
+    grpcMultiMode: true,
+    vlessEncryption: "",
+    vlessDecryption: "",
+    sniffingMode: "default",
+    sniffingDestOverride: [...DEFAULT_SNIFF_DEST],
+    sniffingMetadataOnly: "default",
+    sniffingRouteOnly: "default",
+    sniffingDomainsExcluded: [],
+    sniffingIpsExcluded: [],
+    sockoptMode: "default",
+    sockoptTcpFastOpen: "default",
+    sockoptTcpCongestion: "",
+    sockoptTcpKeepAliveIdle: null,
+    sockoptTcpKeepAliveInterval: null,
+    sockoptAcceptProxyProtocol: "default",
+    sockoptTcpWindowClamp: null,
+    sockoptTcpUserTimeout: null,
+    allocateStrategy: "default",
+    allocateRefresh: null,
+    allocateConcurrency: null,
+    muxMode: "default",
+    muxConcurrency: null,
+    xmuxMode: "default",
+    xmuxMaxConcurrency: XMUX_DEFAULTS.maxConcurrency,
+    xmuxMaxConnections: XMUX_DEFAULTS.maxConnections,
+    xmuxCMaxReuseTimes: XMUX_DEFAULTS.cMaxReuseTimes,
+    xmuxHMaxRequestTimes: XMUX_DEFAULTS.hMaxRequestTimes,
+    xmuxHMaxReusableSecs: XMUX_DEFAULTS.hMaxReusableSecs,
+    xmuxHKeepAlivePeriod: XMUX_DEFAULTS.hKeepAlivePeriod,
   };
 }
 
-function applyChange(row: NodeRow) {
-  syncPolicyToNodes(row.id);
+function applyChange(row: NodeRow, global = false) {
+  syncPolicyToNodes(global ? undefined : row.id);
   void syncFleetToAgent();
 }
 
-function useNodeBeat(nodeId: string) {
+function useNodeBeat(nodeId: string, enabled = true) {
   return useQuery({
     queryKey: ["node-beat-configs", nodeId],
+    enabled,
     queryFn: async () => {
       const beats = (await getNodeBeats(nodeId)) as Record<string, { configStatus?: StatusRow[] }>;
       return beats[nodeId] ?? null;
@@ -135,10 +195,11 @@ function ApplyBadge({ state }: { state: ApplyState }) {
   return <Badge variant="outline" className="gap-1"><Clock className="h-3 w-3" />Pending</Badge>;
 }
 
-export function NodeConfigsCard({ row }: { row: NodeRow }) {
+export function NodeConfigsCard({ row, global = false }: { row: NodeRow; global?: boolean }) {
   useNodeConfigsVersion();
-  const configs = listNodeConfigs(row.id);
-  const beatQ = useNodeBeat(row.id);
+  const scope = global ? GLOBAL_CONFIG_SCOPE : row.id;
+  const configs = global ? ownNodeConfigs(scope) : listNodeConfigs(row.id);
+  const beatQ = useNodeBeat(row.id, !global);
   const status = beatQ.data?.configStatus;
   const offline = ["offline", "disabled"].includes(liveStatus(row));
   const [retrying, setRetrying] = useState(false);
@@ -170,7 +231,7 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
     while (configs.some((x) => x.name.toLowerCase() === name.toLowerCase())) name = `${c.name} copy ${i++}`;
     const port = sharesFront(c) ? c.port : freePort(configs);
     const path = generatedConfigPath(c.transport);
-    setEditing({ ...c, id: newConfigId(), name, port, path, realitySpiderX: "/" + newShortId(), createdAt: Date.now(), updatedAt: Date.now() });
+    setEditing({ ...c, vlessEncryption: "", vlessDecryption: "", echMode: c.echMode === "node" ? "default" : c.echMode, echServerKey: "", realityMldsaSeed: "", realityMldsaVerify: "", id: newConfigId(), name, port, path, realitySpiderX: "/" + newShortId(), createdAt: Date.now(), updatedAt: Date.now() });
   };
 
   const toggle = async (c: NodeConfig, enabled: boolean) => {
@@ -178,7 +239,7 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
       toast.error("Could not save the configuration on the panel");
       return;
     }
-    applyChange(row);
+    applyChange(row, global);
     toast.success(`${c.name} ${enabled ? "enabled" : "disabled"}`);
   };
 
@@ -187,15 +248,15 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
   return (
     <SectionCard
       icon={Layers}
-      title="Custom configs"
+      title={global ? "Global profiles" : "Node profiles"}
       meta={
-        <Button size="sm" className="gap-1" onClick={() => setEditing(blank(row, configs))}>
+        <Button size="sm" className="gap-1" onClick={() => setEditing(global ? { ...blank(row, configs), nodeId: scope, host: "", port: 443 } : blank(row, listNodeConfigs(row.id)))}>
           <Plus className="h-3.5 w-3.5" /> Add config
         </Button>
       }
     >
       {configs.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No configs on this node yet.</p>
+        <p className="text-sm text-muted-foreground">{global ? "No global profiles yet." : "No custom profiles on this node yet."}</p>
       ) : (
         <div className="space-y-4">
         {CONFIG_PROTOCOLS.filter((p) => configs.some((c) => c.protocol === p)).map((proto) => (
@@ -203,30 +264,39 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
         <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{proto.toUpperCase()}</div>
         <div className="divide-y divide-border/60 rounded-lg border border-border/60">
           {configs.filter((c) => c.protocol === proto).map((c) => {
-            const users = accountsUsingConfig(c.id).length;
+            const assigned = accountsUsingConfig(c.id);
+            const users = c.fleetGlobal ? assigned.filter((id) => scopeAllowsNode(id, row.id, row)).length : assigned.length;
+            const waitingForAssignment = c.fleetGlobal && c.enabled && !users;
             const st = applyStateFor(c, status, offline);
             return (
               <div key={c.id} className="space-y-1.5 px-3 py-2.5" data-testid={`config-row-${c.name}`}>
                 <div className="flex flex-wrap items-center gap-3">
-                  <Switch checked={c.enabled} onCheckedChange={(v) => void toggle(c, v)} aria-label={`Enable ${c.name}`} />
+                  {!c.fleetGlobal && <Switch checked={c.enabled} onCheckedChange={(v) => void toggle(c, v)} aria-label={`Enable ${c.name}`} />}
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold">{c.name}</div>
                     <div className="truncate font-mono text-xs text-muted-foreground">
                       {configLabel(c)} · :{c.port}
                       {c.path ? ` · ${c.path}` : ""}
-                      {c.security === "tls" ? ` · SNI ${effectiveSni(c, row.vpnDomain || "")}` : ""}
+                      {c.security === "tls" ? ` · SNI ${effectiveSni(c, global ? "" : row.vpnDomain || "") || "Node VPN domain"}` : ""}
                       {c.security === "reality" ? ` · ${c.realityDest}` : ""}
                     </div>
                   </div>
+                  {c.fleetGlobal && <Badge variant="outline">Global</Badge>}
                   {c.groupId && <Badge variant="outline">Shared</Badge>}
                   <Badge variant="outline">{SECURITY_LABEL[c.security]}</Badge>
-                  <ApplyBadge state={st} />
-                  {(st.kind === "pending" || st.kind === "failed") && (
+                  {global ? <Badge variant="outline">{c.enabled ? "Fleet-wide" : "Disabled"}</Badge> : waitingForAssignment ? <Badge variant="outline">No assigned accounts</Badge> : <ApplyBadge state={st} />}
+                  {!global && !waitingForAssignment && (st.kind === "pending" || st.kind === "failed") && (
                     <Button size="icon" variant="ghost" aria-label={`Retry applying ${c.name}`} disabled={retrying} onClick={() => void retry()}>
                       <RotateCcw className={`h-3.5 w-3.5 ${retrying ? "animate-spin" : ""}`} />
                     </Button>
                   )}
                   <Badge variant="outline">{users} account{users === 1 ? "" : "s"}</Badge>
+                  {c.fleetGlobal && (
+                    <Button size="sm" variant="ghost" onClick={() => setEditing(c)}>
+                      <Pencil className="mr-1 h-3.5 w-3.5" /> {c.localOverrides?.length ? "Edit overrides" : "Override on node"}
+                    </Button>
+                  )}
+                  {!c.fleetGlobal && <>
                   <Button size="icon" variant="ghost" aria-label={`Edit ${c.name}`} onClick={() => setEditing(c)}>
                     <Pencil className="h-3.5 w-3.5" />
                   </Button>
@@ -236,13 +306,14 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
                   <Button size="icon" variant="ghost" aria-label={`Delete ${c.name}`} className="text-destructive" onClick={() => setDeleting(c)}>
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
+                  </>}
                 </div>
                 {c.groupId && (
                   <p className="pl-12 font-mono text-xs text-muted-foreground">
                     Configured on: {[row.id, ...Object.entries(allNodeConfigs()).filter(([nid, rows]) => nid !== row.id && rows.some((x) => x.groupId === c.groupId)).map(([nid]) => nid)].join(", ")}
                   </p>
                 )}
-                {st.kind === "failed" && st.error && <p className="pl-12 text-xs text-destructive">{st.error}</p>}
+                {!global && st.kind === "failed" && st.error && <p className="pl-12 text-xs text-destructive">{st.error}</p>}
               </div>
             );
           })}
@@ -256,7 +327,7 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
         <NodeConfigDialog
           row={row}
           initial={editing}
-          siblings={configs}
+          siblings={global ? configs : listNodeConfigs(row.id)}
           onClose={() => setEditing(null)}
           onSaved={() => setEditing(null)}
         />
@@ -284,11 +355,11 @@ export function NodeConfigsCard({ row }: { row: NodeRow }) {
             <AlertDialogAction
               onClick={async () => {
                 if (!deleting) return;
-                if (!(await deleteNodeConfig(row.id, deleting.id))) {
+                if (!(await deleteNodeConfig(scope, deleting.id))) {
                   toast.error("Could not finish deleting the configuration");
                   return;
                 }
-                applyChange(row);
+                applyChange(row, global);
                 toast.success(`${deleting.name} deleted`);
                 setDeleting(null);
               }}
@@ -312,6 +383,100 @@ function Field({ label, children, error }: { label: React.ReactNode; children: R
   );
 }
 
+function TriSelect({
+  label,
+  value,
+  onChange,
+  disabled,
+}: {
+  label: string;
+  value: FeatureToggle;
+  onChange: (v: FeatureToggle) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Select value={value} onValueChange={(v) => onChange(v as FeatureToggle)} disabled={disabled}>
+      <SelectTrigger aria-label={label} className="bg-background">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {FEATURE_TOGGLES.map((m) => (
+          <SelectItem key={m} value={m}>
+            {FEATURE_TOGGLE_LABEL[m]}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function SniffDestPicker({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: string[];
+  onChange: (v: string[]) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex flex-wrap gap-4 rounded-md border border-input bg-background px-3 py-2">
+      {SNIFF_PROTOCOLS.map((p) => (
+        <label key={p} className="flex items-center gap-1.5 text-xs">
+          <Checkbox
+            checked={value.includes(p)}
+            disabled={disabled}
+            onCheckedChange={() => onChange(value.includes(p) ? value.filter((x) => x !== p) : [...value, p])}
+            aria-label={`Sniff ${p}`}
+          />
+          <span className="font-mono">{p}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function ListTextarea({
+  label,
+  ariaLabel,
+  value,
+  onChange,
+  placeholder,
+  error,
+  disabled,
+}: {
+  label: string;
+  ariaLabel: string;
+  value: string[];
+  onChange: (v: string[]) => void;
+  placeholder?: string;
+  error?: React.ReactNode;
+  disabled?: boolean;
+}) {
+  const [text, setText] = useState(() => value.join("\n"));
+  return (
+    <Field label={label} error={error}>
+      <Textarea
+        aria-label={ariaLabel}
+        value={text}
+        rows={3}
+        disabled={disabled}
+        placeholder={placeholder}
+        className="min-h-[72px] bg-background font-mono text-xs"
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(
+            e.target.value
+              .split(/[\n,]+/)
+              .map((x) => x.trim())
+              .filter(Boolean),
+          );
+        }}
+      />
+    </Field>
+  );
+}
+
 function NodeConfigDialog({
   row,
   initial,
@@ -326,26 +491,150 @@ function NodeConfigDialog({
   onSaved: () => void;
 }) {
   const [c, setC] = useState<NodeConfig>(initial);
+  const [transportJson, setTransportJson] = useState(() => JSON.stringify(initial.advancedTransport ?? {}, null, 2));
+  const [transportJsonError, setTransportJsonError] = useState("");
+  const editTransportJson = (value: string) => {
+    setTransportJson(value);
+    try {
+      const parsed = parseTransportObjects(value.trim() ? JSON.parse(value) : {}, c.transport);
+      setC((profile) => ({ ...profile, advancedTransport: parsed }));
+      setTransportJsonError("");
+    } catch (error) {
+      setTransportJsonError(error instanceof SyntaxError ? "Enter valid JSON" : (error as Error).message);
+    }
+  };
+  const global = initial.nodeId === GLOBAL_CONFIG_SCOPE;
+  const localOverride = initial.fleetGlobal === true;
+  const globalProfiles = ownNodeConfigs(GLOBAL_CONFIG_SCOPE);
+  const template = localOverride ? globalProfiles.find((profile) => profile.id === initial.id) : undefined;
+  const fleet = useNodes();
+  const [generationNode, setGenerationNode] = useState("");
+  const [encOn, setEncOn] = useState(() => !!(initial.vlessEncryption || initial.vlessDecryption));
+  const [generatingEnc, setGeneratingEnc] = useState(false);
+  const [generatingKey, setGeneratingKey] = useState(false);
+  const [echPublicName, setEchPublicName] = useState("");
+  const generationSource = global ? fleet.find((node) => node.id === generationNode && liveStatus(node) === "online") : liveStatus(row) === "online" ? row : undefined;
+  const generationPicker = global && (
+    <Select value={generationNode} onValueChange={setGenerationNode}>
+      <SelectTrigger className="w-full sm:w-56" aria-label="Key generation node"><SelectValue placeholder="Choose an online node" /></SelectTrigger>
+      <SelectContent>{fleet.filter((node) => liveStatus(node) === "online").map((node) =>
+        <SelectItem key={node.id} value={node.id}>{node.id}</SelectItem>,
+      )}</SelectContent>
+    </Select>
+  );
+  const generateProfileKey = async (kind: "ech" | "mldsa65") => {
+    if (!generationSource) return;
+    setGeneratingKey(true);
+    try {
+      const res = await nodeRpc(generationSource, "xray.profile_keys", { kind, publicName: echPublicName }, { timeoutMs: 25_000 });
+      const pair = (res.data?.node ?? res.data ?? {}) as {
+        ok?: boolean; error?: string; publicConfig?: string; serverKey?: string; seed?: string; verify?: string;
+      };
+      if (!res.ok || pair.ok !== true) {
+        toast.error(pair.error || res.detail || "Key generation failed");
+        return;
+      }
+      if (kind === "ech" && pair.publicConfig && pair.serverKey) {
+        setC((draft) => ({ ...draft, echMode: "node", echConfigList: pair.publicConfig, echServerKey: pair.serverKey }));
+      } else if (kind === "mldsa65" && pair.seed && pair.verify) {
+        setC((draft) => ({ ...draft, realityMldsaSeed: pair.seed, realityMldsaVerify: pair.verify }));
+      } else {
+        toast.error("Xray returned an incomplete key pair");
+        return;
+      }
+      toast.success("Pair generated. Save the profile to apply it.");
+    } finally {
+      setGeneratingKey(false);
+    }
+  };
   const [saving, setSaving] = useState(false);
   const [touched, setTouched] = useState(false);
+  const generateEnc = async () => {
+    const source = generationSource;
+    if (!source) return;
+    setGeneratingEnc(true);
+    try {
+      const r = await nodeRpc(source, "xray.vlessenc", {}, { timeoutMs: 25_000 });
+      if (!r.ok) {
+        toast.error(r.detail || "Could not generate an encryption pair on this node");
+        return;
+      }
+      const body = (r.data?.node ?? r.data ?? {}) as {
+        ok?: boolean;
+        error?: string;
+        pair?: { encryption?: string; decryption?: string; label?: string };
+      };
+      const picked = body.pair;
+      if (body.ok === false || !picked?.encryption || !picked?.decryption) {
+        toast.error(body.error || "Xray on this node returned no encryption pair");
+        return;
+      }
+      const enc = String(picked.encryption);
+      const dec = String(picked.decryption);
+      setC((p) => ({ ...p, vlessEncryption: enc, vlessDecryption: dec }));
+      setEncOn(true);
+      toast.success(`Generated ${picked.label || "VLESS"} encryption on ${source.id}`);
+    } finally {
+      setGeneratingEnc(false);
+    }
+  };
   const [customPort, setCustomPort] = useState(() => !portOptions(initial.security).includes(initial.port));
+  const [confirmedFrontendPort, setConfirmedFrontendPort] = useState<number | null>(() => isFrontendPort(initial.port) && siblings.some((profile) => profile.id === initial.id) ? initial.port : null);
+  const [nodePortChoices, setNodePortChoices] = useState<Record<string, string>>({});
+  const [routeCheck, setRouteCheck] = useState<{ version: string; rows: Array<{ nodeId: string; port: number; direct: boolean; errors: string[]; routes: Array<{ match: string; target: string }> }> } | null>(null);
+  const [checkingRoutes, setCheckingRoutes] = useState(false);
+  const routeVersion = JSON.stringify([c, nodePortChoices, confirmedFrontendPort]);
   const [destError, setDestError] = useState("");
   const set = <K extends keyof NodeConfig>(k: K, v: NodeConfig[K]) => setC((p) => ({ ...p, [k]: v }));
   const errors: ConfigErrors = validateConfig(c, siblings);
-  const options = domainOptionsFor(row, c.security);
-  const root = row.vpnDomain || "";
+  if (transportJsonError) errors.advancedTransport = transportJsonError;
+  if (encOn && c.vlessDecryption === PROFILE_SECRET_STORED && c.vlessEncryption !== initial.vlessEncryption) {
+    errors.vlessDecryption = "Enter a matching server token or generate a new pair";
+  }
+  if (encOn && c.protocol === "vless" && !(c.vlessEncryption ?? "").trim() && !(c.vlessDecryption ?? "").trim()) {
+    errors.vlessEncryption = "Enter both encryption tokens or turn encryption off";
+  }
+  const fleetConfigRows = global ? allNodeConfigs() : {};
+  const fleetChanges: NodeConfig[] = [];
+  const conflicts = global ? fleet.filter((node) => node.status !== "disabled").flatMap((node) => {
+    const stored = fleetConfigRows[node.id]?.find((profile) => profile.id === c.id && profile.localOverrides?.length);
+    const effective = mergeGlobalProfile(node.id, c, stored);
+    const choice = nodePortChoices[node.id];
+    const local = listNodeConfigs(node.id);
+    const original = effective.enabled ? validateConfig(effective, local) : {};
+    const liveError = routeCheck?.rows.find((result) => result.nodeId === node.id && result.port === Number(choice || effective.port) &&
+      result.direct === (effective.directFrontend === true))
+      ?.errors.find((error) => /port \d+ is in use/i.test(error));
+    if (choice === "skip" || choice) {
+      const patched = { ...effective, ...(choice === "skip" ? { enabled: false } : { port: Number(choice) }) };
+      const next = choice === "skip" ? {} : validateConfig(patched, local);
+      if (choice !== "skip" && sharesFront(patched) && patched.port !== c.port) next.port = "Use a dedicated port for this override";
+      if (!Object.keys(next).length) fleetChanges.push({ ...patched, localOverrides: [
+        ...new Set<keyof NodeConfig>([...stored?.localOverrides ?? [], choice === "skip" ? "enabled" : "port"]),
+      ] });
+      return [{ node, message: Object.values(original)[0] || "Node port override", issue: Object.values(next)[0] || (choice !== "skip" ? liveError : undefined) }];
+    }
+    const issue = Object.values(original)[0] || liveError;
+    return issue ? [{ node, message: issue, issue }] : [];
+  }) : [];
+  if (conflicts.some((conflict) => conflict.issue)) errors.port = "Resolve or skip the affected nodes before saving.";
+  if (isFrontendPort(c.port) && confirmedFrontendPort !== c.port && !errors.port) errors.port = "Choose how this frontend port will be used.";
+  const options = global ? [] : domainOptionsFor(row, c.security);
+  const root = global ? "" : row.vpnDomain || "";
   const hostValue = c.host.trim().toLowerCase();
-  const customNoCert = c.security === "tls" && !!hostValue && !options.some((o) => o.domain === hostValue);
+  const customNoCert = !global && c.security === "tls" && !!hostValue && !options.some((o) => o.domain === hostValue);
   const isNew = !siblings.some((s) => s.id === c.id);
   const reality = c.security === "reality";
   const ports = portOptions(c.security);
-  const fleet = useNodes();
+  const sniffOff = (c.sniffingMode ?? "default") === "off";
+  const customSockopt = (c.sockoptMode ?? "default") === "custom";
+  const allocateOn = (c.allocateStrategy ?? "default") !== "default";
+  const xmuxAvailable = c.transport === "xhttp" && c.protocol !== "vmess";
+  const xmuxOn = xmuxAvailable && c.xmuxMode === "on";
   const [targets, setTargets] = useState<string[]>(() =>
-    initial.groupId
-      ? fleet.filter((n) => n.id !== row.id && listNodeConfigs(n.id).some((x) => x.groupId === initial.groupId)).map((n) => n.id)
-      : [],
+    [],
   );
-  const others = fleet.filter((n) => n.id !== row.id);
+  const others = global || localOverride ? [] : fleet.filter((n) => n.id !== row.id && !ownNodeConfigs(n.id).some((profile) => profile.groupId && profile.groupId === initial.groupId));
 
   useEffect(() => {
     if (reality && !(c.realityShortIds ?? []).length) set("realityShortIds", [newShortId(8), newShortId(4)]);
@@ -355,15 +644,18 @@ function NodeConfigDialog({
   }, [reality]);
 
   const changeSecurity = (sec: ConfigSecurity) => {
+    if (sec === "reality" && !REALITY_TRANSPORTS.includes(c.transport)) {
+      setTransportJson("{}");
+      setTransportJsonError("");
+    }
     setC((p) => {
       const next: NodeConfig = { ...p, security: sec };
       if (sec === "reality") {
-        next.protocol = "vless";
         if (!REALITY_TRANSPORTS.includes(p.transport)) {
           next.transport = "tcp";
+          next.advancedTransport = {};
           next.path = "";
         }
-        next.flow = next.transport === "tcp" ? "xtls-rprx-vision" : "";
         next.port = portOptions(p.security).includes(p.port) ? freePort(siblings) : p.port;
         setCustomPort(true);
       } else {
@@ -381,7 +673,7 @@ function NodeConfigDialog({
 
   const doSave = async () => {
     setSaving(true);
-    if (reality && (isNew || c.realityDest !== initial.realityDest) && !row.isMaster) {
+    if (!global && reality && (isNew || c.realityDest !== initial.realityDest) && !row.isMaster) {
       const r = await nodeRpc(row, "reality.check_dest", { dest: c.realityDest }, { timeoutMs: 15_000 });
       const body = (r.data?.node ?? r.data ?? {}) as { ok?: boolean; error?: string };
       if (!r.ok || body.ok === false) {
@@ -392,7 +684,22 @@ function NodeConfigDialog({
     }
     const groupId = targets.length ? c.groupId || newConfigId() : c.groupId;
     const base = { ...c, groupId, name: c.name.trim(), path: c.path.trim(), updatedAt: Date.now() };
-    const ok = await saveNodeConfig(base);
+    const normalized = normalizeConfig(base.nodeId, base) ?? base;
+    const edited = new Set([...initial.localOverrides ?? [], ...changedConfigFields(initial, normalized)]);
+    const mask = template ? changedConfigFields(template, normalized).filter((field) => edited.has(field)) : [];
+    const transportEdits = changedTransportPaths(initial.advancedTransport, normalized.advancedTransport);
+    const previousTransportEdits = initial.localTransportOverrides ??
+      (initial.localOverrides?.includes("advancedTransport") && template
+        ? changedTransportPaths(template.advancedTransport, initial.advancedTransport) : []);
+    const editedTransportPaths = new Set([...previousTransportEdits, ...transportEdits]);
+    const localTransportOverrides = template && template.transport === normalized.transport && mask.includes("advancedTransport")
+      ? changedTransportPaths(template.advancedTransport, normalized.advancedTransport).filter((path) => editedTransportPaths.has(path))
+      : undefined;
+    const ok = localOverride
+      ? template && (mask.length
+        ? await saveNodeConfig({ ...normalized, localOverrides: mask, localTransportOverrides })
+        : await resetNodeConfigOverrides(row.id, base.id))
+      : await saveNodeConfigs([base, ...fleetChanges]);
     // Apply the config on THIS node too. It used to be pushed only to the
     // additional target nodes, so a freshly added config sat "Pending" on its
     // own node until some unrelated account/policy push happened to run.
@@ -401,28 +708,23 @@ function NodeConfigDialog({
       setSaving(false);
       return;
     }
-    applyChange(row);
+    applyChange(row, global);
     const skipped: string[] = [];
     for (const nid of targets) {
       const node = fleet.find((n) => n.id === nid);
       if (!node) continue;
       const list = listNodeConfigs(nid);
       const prev = list.find((x) => x.groupId === groupId);
-      const copy = copyForNode(base, row, node, prev);
+      if (prev) continue;
+      if (base.vlessDecryption || base.echMode === "node" || base.realityMldsaSeed) { skipped.push(nid); continue; }
+      const copy = copyForNode(base, row, node);
       if (Object.keys(validateConfig(copy, list.filter((x) => x.id !== copy.id))).length) { skipped.push(nid); continue; }
       if (await saveNodeConfig(copy)) syncPolicyToNodes(nid);
       else skipped.push(nid);
     }
-    if (groupId) {
-      for (const n of others) {
-        if (targets.includes(n.id)) continue;
-        const stale = listNodeConfigs(n.id).find((x) => x.groupId === groupId);
-        if (stale) { await deleteNodeConfig(n.id, stale.id); syncPolicyToNodes(n.id); }
-      }
-    }
     if (skipped.length) toast.warning(`Not pushed to ${skipped.join(", ")} — name or port conflicts there`);
     setSaving(false);
-    toast.success(`${c.name.trim()} saved — applying on ${row.id}`);
+    toast.success(`${c.name.trim()} saved — applying on ${global ? "the fleet" : row.id}`);
     onSaved();
   };
 
@@ -430,7 +732,38 @@ function NodeConfigDialog({
     setTouched(true);
     setDestError("");
     if (Object.keys(errors).length) return;
+    if (!routeCheck || routeCheck.version !== routeVersion || routeCheck.rows.some((result) => result.errors.length)) return;
     void doSave();
+  };
+
+  const checkRoutes = async () => {
+    setTouched(true);
+    if (Object.keys(errors).length || checkingRoutes || saving) return;
+    setCheckingRoutes(true);
+    const rows: NonNullable<typeof routeCheck>["rows"] = [];
+    const nodes = global ? fleet.filter((node) => node.status !== "disabled") : [row];
+    const tasks = nodes.flatMap((node) => {
+      const stored = fleetConfigRows[node.id]?.find((profile) => profile.id === c.id && profile.localOverrides?.length);
+      const profile = global ? mergeGlobalProfile(node.id, c, fleetChanges.find((override) => override.nodeId === node.id) || stored) : c;
+      return profile.enabled ? [{ node, profile }] : [];
+    });
+    try {
+      let cursor = 0;
+      await Promise.all(Array.from({ length: Math.min(tasks.length, 4) }, async () => {
+        for (let task = tasks[cursor++]; task; task = tasks[cursor++]) {
+          const result = await nodeRpc(task.node, "xray.profile_check", { profile: task.profile });
+          const reply = result.data?.node ?? result.data;
+          rows.push({
+            nodeId: task.node.id, port: task.profile.port, direct: task.profile.directFrontend === true,
+            errors: !result.ok ? [result.detail] : reply?.ready === true ? [] : Array.isArray(reply?.errors) ? reply.errors : ["The node did not confirm validation."],
+            routes: Array.isArray(reply?.routes) ? reply.routes : [],
+          });
+        }
+      }));
+      setRouteCheck({ version: routeVersion, rows: rows.sort((a, b) => a.nodeId.localeCompare(b.nodeId)) });
+    } finally {
+      setCheckingRoutes(false);
+    }
   };
 
   const err = (k: keyof ConfigErrors) =>
@@ -452,7 +785,7 @@ function NodeConfigDialog({
       <DialogContent className="max-h-[92vh] max-w-4xl gap-0 overflow-y-auto p-0">
         <DialogHeader className="border-b border-border/70 bg-muted/20 px-6 py-5 pr-14">
           <div className="flex flex-wrap items-center gap-2">
-            <DialogTitle>{isNew ? `Add config on ${row.id}` : `Edit ${initial.name}`}</DialogTitle>
+            <DialogTitle>{isNew ? (global ? "Add global profile" : `Add config on ${row.id}`) : `Edit ${initial.name}`}</DialogTitle>
             <Badge variant="outline">{c.protocol.toUpperCase()}</Badge>
             <Badge variant="outline">{TRANSPORT_LABEL[c.transport]}</Badge>
             <Badge variant={reality ? "secondary" : "outline"}>{SECURITY_LABEL[c.security]}</Badge>
@@ -460,6 +793,20 @@ function NodeConfigDialog({
           <DialogDescription>
             {row.id} · {isNew ? "New custom config" : "Custom config"}
           </DialogDescription>
+          {localOverride && template && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              Only settings that differ from the global profile are saved on this node.
+              <Button type="button" variant="outline" size="sm" disabled={saving || !initial.localOverrides?.length}
+                onClick={async () => {
+                  setSaving(true);
+                  if (await resetNodeConfigOverrides(row.id, initial.id)) {
+                    applyChange(row);
+                    onSaved();
+                  } else toast.error("Could not restore the global defaults");
+                  setSaving(false);
+                }}>Restore global defaults</Button>
+            </div>
+          )}
         </DialogHeader>
         <div className="space-y-5 px-6 py-5">
           <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
@@ -472,7 +819,16 @@ function NodeConfigDialog({
             </Field>
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="Protocol">
-                <Select value={c.protocol} onValueChange={(v) => set("protocol", v as NodeConfig["protocol"])} disabled={reality}>
+                <Select
+                  value={c.protocol}
+                  onValueChange={(v) => {
+                    const protocol = v as NodeConfig["protocol"];
+                    if (protocol !== "vless") {
+                      setEncOn(false);
+                      setC((p) => ({ ...p, protocol, vlessEncryption: "", vlessDecryption: "" }));
+                    } else set("protocol", protocol);
+                  }}
+                >
                   <SelectTrigger aria-label="Protocol"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {CONFIG_PROTOCOLS.map((p) => <SelectItem key={p} value={p}>{p.toUpperCase()}</SelectItem>)}
@@ -484,7 +840,14 @@ function NodeConfigDialog({
                   value={c.transport}
                   onValueChange={(v) => {
                     const t = v as NodeConfig["transport"];
-                    setC((p) => ({ ...p, transport: t, path: t === initial.transport ? initial.path : generatedConfigPath(t), flow: p.security === "reality" && t === "tcp" ? "xtls-rprx-vision" : "" }));
+                    setTransportJson(JSON.stringify(t === initial.transport ? initial.advancedTransport ?? {} : {}, null, 2));
+                    setTransportJsonError("");
+                    setC((p) => ({
+                      ...p,
+                      transport: t,
+                      advancedTransport: t === initial.transport ? initial.advancedTransport : {},
+                      path: t === initial.transport ? initial.path : generatedConfigPath(t),
+                    }));
                   }}
                 >
                   <SelectTrigger aria-label="Transport"><SelectValue /></SelectTrigger>
@@ -499,7 +862,7 @@ function NodeConfigDialog({
                   <SelectContent>
                     <SelectItem value="tls">TLS</SelectItem>
                     <SelectItem value="ntls">Non-TLS</SelectItem>
-                    {(c.protocol === "vless" || reality) && <SelectItem value="reality">REALITY</SelectItem>}
+                    <SelectItem value="reality">REALITY</SelectItem>
                   </SelectContent>
                 </Select>
               </Field>
@@ -522,10 +885,10 @@ function NodeConfigDialog({
                     onValueChange={(v) => {
                       if (v === "custom") {
                         setCustomPort(true);
-                        set("port", freePort(siblings));
+                        setC((previous) => ({ ...previous, port: freePort(siblings), directFrontend: false }));
                       } else {
                         setCustomPort(false);
-                        set("port", Number(v));
+                        setC((previous) => ({ ...previous, port: Number(v), directFrontend: false }));
                       }
                     }}
                   >
@@ -543,19 +906,45 @@ function NodeConfigDialog({
                     min={1}
                     max={65535}
                     value={c.port || ""}
-                    onChange={(e) => set("port", Number(e.target.value))}
+                    onChange={(e) => setC((previous) => ({ ...previous, port: Number(e.target.value), directFrontend: false }))}
                     className="font-mono"
                   />
                 )}
               </div>
-              {sharesFront(c) && !errors.port && (
-                <p className="text-xs text-muted-foreground">
-                  {row.isMaster || row.id === "local-01"
-                    ? "If the panel owns this port, select a dedicated port from Custom."
-                    : `Traffic on port ${c.port} is routed to this config by its path.`}
-                </p>
+              {isFrontendPort(c.port) && (
+                <div className="space-y-2 text-xs text-muted-foreground">
+                  <p>Port {c.port} is reserved for the public frontend. Sharing uses the profile’s path. Giving it exclusively to Xray interrupts every Nginx route on that node’s port.</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" size="sm" variant="outline" disabled={!sharesFront({ security: c.security, port: c.port })}
+                      onClick={() => { set("directFrontend", false); setConfirmedFrontendPort(c.port); }}>
+                      {confirmedFrontendPort === c.port && !c.directFrontend ? "Forwarding selected" : "Use shared forwarding"}
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" onClick={() => {
+                      const renewal = c.port === 80 ? " HTTP certificate renewal on this port will also stop." : "";
+                      if (!window.confirm(`Give Xray exclusive use of port ${c.port}? Nginx and SSH-over-WebSocket will stop serving this port on affected nodes until the profile is removed or disabled.${renewal}`)) return;
+                      set("directFrontend", true);
+                      setConfirmedFrontendPort(c.port);
+                    }}>{c.directFrontend ? "Exclusive Xray selected" : "Advanced · Give port to Xray"}</Button>
+                  </div>
+                </div>
               )}
             </Field>
+            {conflicts.length > 0 && <div className="space-y-3 rounded-lg border p-3 sm:col-span-2">
+              <h4 className="text-sm font-semibold">Per-node port resolution</h4>
+              {conflicts.map(({ node, message, issue }) => <div key={node.id} className="grid items-center gap-2 sm:grid-cols-[1fr_9rem_auto]">
+                <div>
+                  <p className="text-sm font-medium">{node.tag || node.id}</p>
+                  <p className={issue ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{issue || message}</p>
+                </div>
+                <Input type="number" min={1} max={65535} aria-label={`Port for ${node.tag || node.id}`} placeholder="New port"
+                  value={nodePortChoices[node.id] === "skip" ? "" : nodePortChoices[node.id] ?? ""}
+                  onChange={(event) => setNodePortChoices((choices) => ({ ...choices, [node.id]: event.target.value }))} />
+                <Button type="button" size="sm" variant="outline" aria-pressed={nodePortChoices[node.id] === "skip"}
+                  onClick={() => setNodePortChoices((choices) => ({ ...choices, [node.id]: choices[node.id] === "skip" ? "" : "skip" }))}>
+                  {nodePortChoices[node.id] === "skip" ? "Undo skip" : "Skip node"}
+                </Button>
+              </div>)}
+            </div>}
 
             {!reality && (
               <Field label={<>Domain / host {c.security === "tls" ? "(domains with a certificate)" : "(all node domains)"}</>} error={err("host")}>
@@ -614,11 +1003,74 @@ function NodeConfigDialog({
               </Field>
             )}
             {c.security === "tls" && (
-              <div className="flex items-center justify-between rounded-md border border-border/60 px-3 py-2">
-                <Label className="font-normal">Allow insecure</Label>
-                <Switch checked={c.allowInsecure} onCheckedChange={(v) => set("allowInsecure", v)} aria-label="Allow insecure" />
+              <div className="space-y-3 rounded-lg border border-border/70 bg-background/50 p-3 sm:col-span-2">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Minimum listener TLS" error={err("tlsMinVersion")}>
+                    <Select value={c.tlsMinVersion || "default"} onValueChange={(v) => set("tlsMinVersion", v as NodeConfig["tlsMinVersion"])}>
+                      <SelectTrigger aria-label="Minimum listener TLS"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="default">Default (TLS 1.2)</SelectItem>
+                        <SelectItem value="1.2">TLS 1.2</SelectItem>
+                        <SelectItem value="1.3">TLS 1.3</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="Reject unknown SNI">
+                    <TriSelect label="Reject unknown SNI" value={c.tlsRejectUnknownSni ?? "default"} onChange={(v) => set("tlsRejectUnknownSni", v)} />
+                  </Field>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="TLS session resumption">
+                    <TriSelect label="TLS session resumption" value={c.tlsSessionResumption ?? "default"} onChange={(v) => set("tlsSessionResumption", v)} />
+                  </Field>
+                  <Field label="Client certificate pin" error={err("tlsCertificatePin")}>
+                    <Input aria-label="Client certificate pin" className="font-mono" placeholder="SHA-256 in hex, separated by commas"
+                      value={c.tlsCertificatePin ?? ""} onChange={(e) => set("tlsCertificatePin", e.target.value.trim())} />
+                  </Field>
+                </div>
+                <p className="text-xs text-muted-foreground">Listener TLS controls apply to dedicated ports. The shared HTTPS frontend manages TLS on shared ports.</p>
+                <Field label="Encrypted Client Hello (ECH)" error={err("echMode")}>
+                  <Select value={c.echMode || "default"} onValueChange={(v) => set("echMode", v as NodeConfig["echMode"])}>
+                    <SelectTrigger aria-label="Encrypted Client Hello"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="default">Default (off)</SelectItem>
+                      <SelectItem value="off">Off</SelectItem>
+                      <SelectItem value="edge">CDN terminates TLS</SelectItem>
+                      <SelectItem value="node">Xray node terminates TLS</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                {c.echMode === "node" && (
+                  <div className="grid gap-2">
+                    {generationPicker}
+                    <div className="flex flex-wrap gap-2">
+                      <Input className="min-w-48 flex-1" aria-label="ECH public hostname" placeholder="ECH public hostname"
+                        value={echPublicName} onChange={(e) => setEchPublicName(e.target.value.trim().toLowerCase())} />
+                      <Button type="button" variant="outline" disabled={generatingKey || !generationSource || !echPublicName}
+                        onClick={() => void generateProfileKey("ech")}>Generate ECH pair</Button>
+                    </div>
+                  </div>
+                )}
+                {(c.echMode === "edge" || c.echMode === "node") && (
+                  <Field label="Public ECH config" error={err("echConfigList")}>
+                    <Input aria-label="Public ECH config" value={c.echConfigList ?? ""} className="font-mono" maxLength={2048}
+                      onChange={(event) => setC((draft) => ({ ...draft, echConfigList: event.target.value.trim(), echServerKey: "" }))} />
+                    <p className="text-xs text-muted-foreground">
+                      {c.echMode === "edge" ? "Use the public config from the CDN that terminates TLS. The panel adds it to subscription links." : c.echServerKey ? "The managed ECH key is delivered when the profile is saved." : (
+                        <>Install the Base64 server key from <code>xray tls ech</code> {global ? "on every serving node" : "on " + row.id}. Save it as <code className="break-all">/etc/autoscript/xray-ech/{c.id}.key</code> with root ownership and mode 0600.</>
+                      )}
+                    </p>
+                  </Field>
+                )}
               </div>
             )}
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/50 px-3 py-2.5 sm:col-span-2">
+              <div>
+                <Label className="font-medium">Include in subscriptions</Label>
+                <p className="text-xs text-muted-foreground">Changes customer subscription exports. The profile can still be assigned and copied in the panel.</p>
+              </div>
+              <Switch checked={c.publishInSubscription !== false} onCheckedChange={(v) => set("publishInSubscription", v)} aria-label="Include in subscriptions" />
+            </div>
             <div className="flex items-center justify-between rounded-lg border border-border/70 bg-background/50 px-3 py-2.5 sm:col-span-2">
               <div>
                 <Label className="font-medium">Enabled</Label>
@@ -627,6 +1079,564 @@ function NodeConfigDialog({
               <Switch checked={c.enabled} onCheckedChange={(v) => set("enabled", v)} aria-label="Enabled" />
             </div>
           </section>
+
+          <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+            <div>
+              <h3 className="text-sm font-semibold">Transport options</h3>
+            </div>
+            <details className="rounded-lg border border-border/60 bg-background/50 p-3"
+              open={errors.advancedTransport ? true : undefined}>
+              <summary className="cursor-pointer text-sm font-medium">Advanced Xray settings</summary>
+              <div className="mt-3 space-y-2">
+                {c.transport === "tcp" && c.security !== "ntls" && !sharesFront(c) && (
+                  <div className="flex flex-wrap gap-2">
+                    {!c.advancedTransport?.shared?.finalmask && <Button type="button" size="sm" variant="outline"
+                      disabled={!!transportJsonError} onClick={() => {
+                        const options = c.advancedTransport ?? {};
+                        const password = crypto.randomUUID().replaceAll("-", "");
+                        editTransportJson(JSON.stringify({ ...options, shared: { ...options.shared, finalmask: {
+                          tcp: [{ type: "sudoku", settings: { password, paddingMax: 16 } }],
+                        } } }, null, 2));
+                      }}>Add Sudoku mask</Button>}
+                    {!c.advancedTransport?.outbound?.finalmask && <Button type="button" size="sm" variant="outline"
+                      disabled={!!transportJsonError} onClick={() => {
+                        const options = c.advancedTransport ?? {};
+                        editTransportJson(JSON.stringify({ ...options, outbound: { ...options.outbound, finalmask: {
+                          tcp: [{ type: "fragment", settings: { packets: "tlshello", length: "10-20" } }],
+                        } } }, null, 2));
+                      }}>Add client fragmentation</Button>}
+                  </div>
+                )}
+                {c.protocol === "vless" && ["tcp", "ws", "xhttp"].includes(c.transport) && c.security !== "ntls" && !sharesFront(c) && (
+                  <div className="space-y-2 rounded-lg border border-border/60 p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <Label>Reverse proxy</Label>
+                      <Switch aria-label="Enable reverse proxy" disabled={!!transportJsonError} checked={!!c.advancedTransport?.inbound?.reverseProxy}
+                        onCheckedChange={(enabled) => {
+                          const options = c.advancedTransport ?? {};
+                          const { reverseProxy: _old, ...incoming } = options.inbound ?? {};
+                          const taken = new Set([c.port, ...siblings.flatMap((profile) => [
+                            profile.port, (profile.advancedTransport?.inbound?.reverseProxy as { listenPort?: number } | undefined)?.listenPort,
+                          ])]);
+                          let listenPort = 20000;
+                          while (taken.has(listenPort)) listenPort++;
+                          const inbound = enabled ? { ...incoming, reverseProxy: { listenPort, targetHost: "localhost", targetPort: 8080 } } : incoming;
+                          editTransportJson(JSON.stringify({ ...options, inbound }, null, 2));
+                        }} />
+                    </div>
+                    <p className="text-xs text-muted-foreground">Set the target host and port in the JSON below. Assign one account per node. The entry is reachable from the node’s loopback address.</p>
+                  </div>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Shared fields apply to both ends. Inbound fields apply on the node. Outbound fields are included in Xray JSON exports.
+                  Fields entered here take precedence over the transport controls below.
+                </p>
+                <Label>Transport JSON ({transportSchema[c.transport].settings})</Label>
+                <Textarea aria-label="Advanced Xray transport JSON" value={transportJson} onChange={(event) => editTransportJson(event.target.value)}
+                  maxLength={transportObjectLimit * 2} spellCheck={false} className="min-h-44 font-mono text-xs" />
+                {errors.advancedTransport && <p className="text-xs text-destructive">{errors.advancedTransport}</p>}
+                {c.transport === "tcp" && c.security !== "ntls" && c.protocol !== "vmess" && (
+                  <div className="space-y-1 text-xs text-muted-foreground">
+                    <p>Choose an enabled profile ID or enter an existing Nginx loopback port as <code>port</code>. Use one rule without match fields for the default route.</p>
+                    {siblings.filter((profile) => profile.id !== c.id && profile.enabled && profile.security === "ntls" && !sharesFront(profile)).map((profile) => (
+                      <div key={profile.id} className="flex flex-wrap gap-x-2">
+                        <span>{profile.name}</span><code className="select-all">{profile.id}</code>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {(["shared", "inbound", "outbound"] as const).map((direction) => {
+                  const fields = Object.keys(transportSchema[c.transport][direction]);
+                  return fields.length > 0 && <p key={direction} className="break-words text-xs text-muted-foreground"><code className="text-foreground">{direction}</code> · {fields.join(", ")}</p>;
+                })}
+              </div>
+            </details>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {c.protocol === "vmess" && (
+                <Field label="VMess client cipher">
+                  <Select value={c.vmessCipher || "auto"} onValueChange={(v) => set("vmessCipher", v as NodeConfig["vmessCipher"])}>
+                    <SelectTrigger aria-label="VMess client cipher"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">Auto</SelectItem>
+                      <SelectItem value="aes-128-gcm">AES-128-GCM</SelectItem>
+                      <SelectItem value="chacha20-poly1305">ChaCha20-Poly1305</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+              {c.transport === "ws" && (
+                <Field label="WebSocket heartbeat (seconds)" error={err("wsHeartbeatPeriod")}>
+                  <Input aria-label="WebSocket heartbeat" type="number" min={0} max={600} placeholder="0 (off)" value={c.wsHeartbeatPeriod ?? ""}
+                    onChange={(e) => set("wsHeartbeatPeriod", e.target.value === "" ? null : Number(e.target.value))} />
+                </Field>
+              )}
+              {c.transport === "ws" && (
+                <Field label="WebSocket early data (bytes)" error={err("wsEarlyData")}>
+                  <Input type="number" min={0} max={8192} value={c.wsEarlyData ?? ""} placeholder="0 (off)"
+                    aria-label="WebSocket early data" onChange={(e) => set("wsEarlyData", e.target.value === "" ? null : Number(e.target.value))} />
+                  <p className="text-xs text-muted-foreground">Affects generated links and requires client and proxy support. The listener keeps its generated path.</p>
+                </Field>
+              )}
+              {c.transport === "xhttp" && (
+                <Field label="xHTTP mode">
+                  <Select value={c.xhttpMode || "auto"} onValueChange={(v) => set("xhttpMode", v as NodeConfig["xhttpMode"])}>
+                    <SelectTrigger aria-label="xHTTP mode"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {XHTTP_MODES.map((m) => <SelectItem key={m} value={m}>{XHTTP_MODE_LABEL[m]}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">Clients must use the same xHTTP mode.</p>
+                </Field>
+              )}
+              {c.transport === "xhttp" && (
+                <>
+                  {(c.xhttpMode === "packet-up" || !c.xhttpMode || c.xhttpMode === "auto") && (
+                    <Field label="Buffered upload posts (server)" error={err("xhttpBufferedPosts")}>
+                      <Input type="number" min={1} max={512} placeholder="Xray default" value={c.xhttpBufferedPosts ?? ""}
+                        aria-label="Buffered upload posts" onChange={(e) => set("xhttpBufferedPosts", e.target.value === "" ? null : Number(e.target.value))} />
+                    </Field>
+                  )}
+                  <Field label="Header limit in bytes (server)" error={err("xhttpHeaderBytes")}>
+                    <Input type="number" min={1024} max={1048576} placeholder="Xray default" value={c.xhttpHeaderBytes ?? ""}
+                      aria-label="xHTTP header limit" onChange={(e) => set("xhttpHeaderBytes", e.target.value === "" ? null : Number(e.target.value))} />
+                  </Field>
+                  <Field label="Send SSE response header (server)">
+                    <TriSelect label="Send SSE response header" value={c.xhttpSseHeader ?? "default"} onChange={(v) => set("xhttpSseHeader", v)} />
+                  </Field>
+                </>
+              )}
+              {c.transport !== "tcp" && (
+                <Field label="Host header (optional)" error={err("headerHost")}>
+                  <Input
+                    aria-label="Host header"
+                    value={c.headerHost ?? ""}
+                    onChange={(e) => set("headerHost", e.target.value.trim().toLowerCase())}
+                    placeholder={c.host || root || "host.example.com"}
+                    className="font-mono"
+                  />
+                </Field>
+              )}
+              {c.transport === "grpc" && (
+                <Field label="gRPC client multi-stream">
+                  <TriSelect label="gRPC client multi-stream" value={c.grpcClientMulti ?? "default"} onChange={(v) => set("grpcClientMulti", v)} />
+                  <p className="text-xs text-muted-foreground">Default uses single-stream mode. Enable only for clients that support gRPC multi-stream.</p>
+                </Field>
+              )}
+            </div>
+            {c.protocol === "vless" && (
+              <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <Label className="font-medium">VLESS encryption</Label>
+                    <p className="text-xs text-muted-foreground">
+                      This listener requires a matching encryption value in customer links and a decryption value on each serving node. Turn it on to generate or enter a pair.
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Switch
+                      checked={encOn}
+                      disabled={generatingEnc}
+                      onCheckedChange={(v) => {
+                        setEncOn(v);
+                        if (!v) setC((p) => ({ ...p, vlessEncryption: "", vlessDecryption: "" }));
+                        else if (!global && generationSource && !c.vlessEncryption) void generateEnc();
+                      }}
+                      aria-label="VLESS encryption"
+                    />
+                  </div>
+                </div>
+                {encOn && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {generationPicker}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="gap-1"
+                      disabled={generatingEnc || !generationSource}
+                      onClick={() => void generateEnc()}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      {generatingEnc ? "Generating…" : global ? "Generate on selected node" : "Generate on " + row.id}
+                    </Button>
+                  </div>
+                )}
+                {encOn && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Client encryption (link)" error={err("vlessEncryption")}>
+                      <Input
+                        aria-label="VLESS client encryption"
+                        value={c.vlessEncryption ?? ""}
+                        onChange={(e) => set("vlessEncryption", e.target.value.trim())}
+                        placeholder="mlkem768x25519plus..."
+                        className="font-mono"
+                      />
+                    </Field>
+                    <Field label="Server decryption (inbound)" error={err("vlessDecryption")}>
+                      <Input
+                        aria-label="VLESS server decryption"
+                        type="password"
+                        value={c.vlessDecryption ?? ""}
+                        onChange={(e) => set("vlessDecryption", e.target.value.trim())}
+                        placeholder="mlkem768x25519plus..."
+                        className="font-mono"
+                      />
+                    </Field>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+            <div>
+              <h3 className="text-sm font-semibold">Inbound core options</h3>
+              <p className="text-xs text-muted-foreground">
+                Written into this config's Xray inbound. Default leaves the node's existing behavior unchanged.
+              </p>
+            </div>
+            <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Sniffing</h4>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Default follows the node's routing/DNS/blocklist sniff decision; On and Off force it for this inbound.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Mode">
+                  <Select value={c.sniffingMode ?? "default"} onValueChange={(v) => set("sniffingMode", v as FeatureToggle)}>
+                    <SelectTrigger aria-label="Sniffing mode" className="bg-background">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {FEATURE_TOGGLES.map((m) => (
+                        <SelectItem key={m} value={m}>
+                          {FEATURE_TOGGLE_LABEL[m]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field label="Metadata only">
+                  <TriSelect
+                    label="Sniffing metadata only"
+                    value={c.sniffingMetadataOnly ?? "default"}
+                    onChange={(v) => set("sniffingMetadataOnly", v)}
+                    disabled={sniffOff}
+                  />
+                </Field>
+                <Field label="Route only">
+                  <TriSelect
+                    label="Sniffing route only"
+                    value={c.sniffingRouteOnly ?? "default"}
+                    onChange={(v) => set("sniffingRouteOnly", v)}
+                    disabled={sniffOff}
+                  />
+                </Field>
+              </div>
+              <Field label="Destination override" error={err("sniffingDestOverride")}>
+                <SniffDestPicker
+                  value={c.sniffingDestOverride ?? [...DEFAULT_SNIFF_DEST]}
+                  onChange={(v) => set("sniffingDestOverride", v)}
+                  disabled={sniffOff}
+                />
+              </Field>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <ListTextarea
+                  label="Domains excluded"
+                  ariaLabel="Sniffing domains excluded"
+                  value={c.sniffingDomainsExcluded ?? []}
+                  onChange={(v) => set("sniffingDomainsExcluded", v)}
+                  placeholder={"courier.push.apple.com\nregexp:.*\\.local"}
+                  error={err("sniffingDomainsExcluded")}
+                  disabled={sniffOff}
+                />
+                <ListTextarea
+                  label="IPs excluded"
+                  ariaLabel="Sniffing IPs excluded"
+                  value={c.sniffingIpsExcluded ?? []}
+                  onChange={(v) => set("sniffingIpsExcluded", v)}
+                  placeholder={"192.168.1.0/24\n2001:db8::/32"}
+                  error={err("sniffingIpsExcluded")}
+                  disabled={sniffOff}
+                />
+              </div>
+            </div>
+            <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Sockopt</h4>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Inbound stream socket options. Default keeps the node's fast sockopt; in Custom, Default on/off and blank numbers keep those defaults (Fast Open on, keepalive 30s / 15s, bbr).
+                </p>
+              </div>
+              <Field label="Mode">
+                <Select value={c.sockoptMode ?? "default"} onValueChange={(v) => set("sockoptMode", v as ConfigSockoptMode)}>
+                  <SelectTrigger aria-label="Sockopt mode" className="bg-background sm:max-w-sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SOCKOPT_MODES.map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {SOCKOPT_MODE_LABEL[m]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              {customSockopt && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="TCP Fast Open">
+                    <TriSelect
+                      label="TCP Fast Open"
+                      value={c.sockoptTcpFastOpen ?? "default"}
+                      onChange={(v) => set("sockoptTcpFastOpen", v)}
+                    />
+                  </Field>
+                  <Field label="Accept proxy protocol">
+                    <TriSelect
+                      label="Accept proxy protocol"
+                      value={c.sockoptAcceptProxyProtocol ?? "default"}
+                      onChange={(v) => set("sockoptAcceptProxyProtocol", v)}
+                    />
+                    {sharesFront(c) && (
+                      <p className="text-xs text-muted-foreground">
+                        Shared-front configs always keep acceptProxyProtocol on for the fallback.
+                      </p>
+                    )}
+                  </Field>
+                  <Field label="TCP congestion" error={err("sockoptTcpCongestion")}>
+                    <Input
+                      aria-label="TCP congestion"
+                      value={c.sockoptTcpCongestion ?? ""}
+                      onChange={(e) => set("sockoptTcpCongestion", e.target.value.trim().toLowerCase())}
+                      placeholder={DEFAULT_CONGESTION}
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                  <Field label="Keepalive idle (s)" error={err("sockoptTcpKeepAliveIdle")}>
+                    <Input
+                      aria-label="TCP keepalive idle"
+                      type="number"
+                      min={-1}
+                      max={86400}
+                      value={c.sockoptTcpKeepAliveIdle ?? ""}
+                      onChange={(e) => set("sockoptTcpKeepAliveIdle", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder="30 (node default)"
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                  <Field label="Keepalive interval (s)" error={err("sockoptTcpKeepAliveInterval")}>
+                    <Input
+                      aria-label="TCP keepalive interval"
+                      type="number"
+                      min={-1}
+                      max={86400}
+                      value={c.sockoptTcpKeepAliveInterval ?? ""}
+                      onChange={(e) => set("sockoptTcpKeepAliveInterval", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder="15 (node default)"
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                  <Field label="Window clamp" error={err("sockoptTcpWindowClamp")}>
+                    <Input
+                      aria-label="TCP window clamp"
+                      type="number"
+                      min={0}
+                      max={1048576}
+                      value={c.sockoptTcpWindowClamp ?? ""}
+                      onChange={(e) => set("sockoptTcpWindowClamp", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder="Blank = node default"
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                  <Field label="User timeout (ms)" error={err("sockoptTcpUserTimeout")}>
+                    <Input
+                      aria-label="TCP user timeout"
+                      type="number"
+                      min={0}
+                      max={3600000}
+                      value={c.sockoptTcpUserTimeout ?? ""}
+                      onChange={(e) => set("sockoptTcpUserTimeout", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder="Blank = node default"
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                </div>
+              )}
+            </div>
+            <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Port allocation</h4>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Inbound allocate: binding strategy by client IP and port, refreshed every N minutes. Default emits nothing. Current Xray releases dropped inbound allocate; use this only with an older pinned core.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Strategy">
+                  <Select
+                    value={c.allocateStrategy ?? "default"}
+                    onValueChange={(v) => set("allocateStrategy", v as ConfigAllocateStrategy)}
+                  >
+                    <SelectTrigger aria-label="Allocate strategy" className="bg-background">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {ALLOCATE_STRATEGIES.map((m) => (
+                        <SelectItem key={m} value={m}>
+                          {ALLOCATE_STRATEGY_LABEL[m]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                {allocateOn && (
+                  <>
+                    <Field label="Refresh (minutes)" error={err("allocateRefresh")}>
+                      <Input
+                        aria-label="Allocate refresh minutes"
+                        type="number"
+                        min={1}
+                        max={1440}
+                        value={c.allocateRefresh ?? ""}
+                        onChange={(e) => set("allocateRefresh", e.target.value === "" ? null : Number(e.target.value))}
+                        placeholder="Xray default 5"
+                        className="bg-background font-mono"
+                      />
+                    </Field>
+                    <Field label="Concurrency" error={err("allocateConcurrency")}>
+                      <Input
+                        aria-label="Allocate concurrency"
+                        type="number"
+                        min={1}
+                        max={1024}
+                        value={c.allocateConcurrency ?? ""}
+                        onChange={(e) => set("allocateConcurrency", e.target.value === "" ? null : Number(e.target.value))}
+                        placeholder="Xray default 3"
+                        className="bg-background font-mono"
+                      />
+                    </Field>
+                  </>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {c.transport !== "xhttp" ? (
+            <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+              <div>
+                <h3 className="text-sm font-semibold">Client mux (outbound)</h3>
+                <p className="text-xs text-muted-foreground">
+                  Classic Xray mux.cool is client-side only, so it is not written into the inbound. On/Off adds smux to generated Clash/Mihomo and sing-box profiles; Default omits it.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Mux mode">
+                  <Select value={c.muxMode ?? "default"} onValueChange={(v) => set("muxMode", v as FeatureToggle)}>
+                    <SelectTrigger aria-label="Client mux mode" className="bg-background">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {FEATURE_TOGGLES.map((m) => (
+                        <SelectItem key={m} value={m}>
+                          {FEATURE_TOGGLE_LABEL[m]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                {c.muxMode === "on" && (
+                  <Field label="Mux concurrency" error={err("muxConcurrency")}>
+                    <Input
+                      aria-label="Client mux concurrency"
+                      type="number"
+                      min={1}
+                      max={MUX_MAX_CONCURRENCY}
+                      value={c.muxConcurrency ?? ""}
+                      onChange={(e) => set("muxConcurrency", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder={`Default (${DEFAULT_MUX_CONCURRENCY})`}
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                )}
+                {c.muxMode === "on" && c.protocol !== "trojan" && c.transport !== "grpc" && (
+                  <>
+                    <Field label="XUDP concurrency (Xray JSON)">
+                      <Input aria-label="XUDP concurrency" type="number" min={0} max={MUX_MAX_CONCURRENCY}
+                        value={c.xudpConcurrency ?? ""} placeholder="Xray default"
+                        onChange={(event) => set("xudpConcurrency", event.target.value === "" ? null : event.target.valueAsNumber)} />
+                    </Field>
+                    {c.xudpConcurrency != null && <Field label="UDP port 443">
+                      <Select value={c.xudpUdp443 ?? "reject"} onValueChange={(value) => set("xudpUdp443", value as NodeConfig["xudpUdp443"])}>
+                        <SelectTrigger aria-label="UDP port 443"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="reject">Reject</SelectItem>
+                          <SelectItem value="allow">Use XUDP</SelectItem>
+                          <SelectItem value="skip">Send outside XUDP</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>}
+                  </>
+                )}
+              </div>
+            </section>
+          ) : xmuxAvailable ? (
+            <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold">XHTTP XMUX</h3>
+                  <p className="text-xs text-muted-foreground">
+                    XHTTP multiplexes streams itself and rejects classic mux.cool. On sends an <code className="font-mono">extra.xmux</code> payload on VLESS/Trojan share links; Clash/sing-box profiles do not carry it. Default omits it.
+                  </p>
+                </div>
+                <Switch
+                  checked={xmuxOn}
+                  onCheckedChange={(v) => set("xmuxMode", v ? "on" : "default")}
+                  aria-label="XHTTP XMUX override"
+                />
+              </div>
+              {xmuxOn && (
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <Field label="maxConcurrency" error={err("xmuxMaxConcurrency")}>
+                    <Input aria-label="XMUX maxConcurrency" value={c.xmuxMaxConcurrency ?? XMUX_DEFAULTS.maxConcurrency} onChange={(e) => set("xmuxMaxConcurrency", e.target.value.trim())} placeholder={XMUX_DEFAULTS.maxConcurrency} className="bg-background font-mono" />
+                  </Field>
+                  <Field label="maxConnections" error={err("xmuxMaxConnections")}>
+                    <Input aria-label="XMUX maxConnections" value={c.xmuxMaxConnections ?? XMUX_DEFAULTS.maxConnections} onChange={(e) => set("xmuxMaxConnections", e.target.value.trim())} placeholder={XMUX_DEFAULTS.maxConnections} className="bg-background font-mono" />
+                  </Field>
+                  <Field label="cMaxReuseTimes" error={err("xmuxCMaxReuseTimes")}>
+                    <Input aria-label="XMUX cMaxReuseTimes" value={c.xmuxCMaxReuseTimes ?? XMUX_DEFAULTS.cMaxReuseTimes} onChange={(e) => set("xmuxCMaxReuseTimes", e.target.value.trim())} placeholder={XMUX_DEFAULTS.cMaxReuseTimes} className="bg-background font-mono" />
+                  </Field>
+                  <Field label="hMaxRequestTimes" error={err("xmuxHMaxRequestTimes")}>
+                    <Input aria-label="XMUX hMaxRequestTimes" value={c.xmuxHMaxRequestTimes ?? XMUX_DEFAULTS.hMaxRequestTimes} onChange={(e) => set("xmuxHMaxRequestTimes", e.target.value.trim())} placeholder={XMUX_DEFAULTS.hMaxRequestTimes} className="bg-background font-mono" />
+                  </Field>
+                  <Field label="hMaxReusableSecs" error={err("xmuxHMaxReusableSecs")}>
+                    <Input aria-label="XMUX hMaxReusableSecs" value={c.xmuxHMaxReusableSecs ?? XMUX_DEFAULTS.hMaxReusableSecs} onChange={(e) => set("xmuxHMaxReusableSecs", e.target.value.trim())} placeholder={XMUX_DEFAULTS.hMaxReusableSecs} className="bg-background font-mono" />
+                  </Field>
+                  <Field label="hKeepAlivePeriod (s)" error={err("xmuxHKeepAlivePeriod")}>
+                    <Input
+                      aria-label="XMUX hKeepAlivePeriod"
+                      type="number"
+                      min={-1}
+                      max={86400}
+                      value={c.xmuxHKeepAlivePeriod ?? XMUX_DEFAULTS.hKeepAlivePeriod}
+                      onChange={(e) => set("xmuxHKeepAlivePeriod", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder={String(XMUX_DEFAULTS.hKeepAlivePeriod)}
+                      className="bg-background font-mono"
+                    />
+                  </Field>
+                </div>
+              )}
+              <p className="text-xs text-muted-foreground">
+                Numbers or ranges (e.g. 16-32). All six values are sent when enabled; hKeepAlivePeriod -1 disables keepalive.
+              </p>
+            </section>
+          ) : (
+            <section className="space-y-2 rounded-xl border border-border/70 bg-muted/10 p-4">
+              <h3 className="text-sm font-semibold">XHTTP XMUX</h3>
+              <p className="text-xs text-muted-foreground">
+                VMess share links have no extra parameter, so XMUX cannot be delivered through this config's subscription link.
+              </p>
+            </section>
+          )}
 
           {reality && (
               <section className="space-y-4 rounded-xl border border-primary/25 bg-primary/5 p-4">
@@ -643,6 +1653,29 @@ function NodeConfigDialog({
                   </div>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-2 sm:col-span-2">
+                    <Label>REALITY post-quantum signature</Label>
+                    <p className="text-xs text-muted-foreground">{c.realityMldsaSeed ? "ML-DSA-65 is enabled." : "ML-DSA-65 requires compatible clients and a suitable REALITY target certificate chain."}</p>
+                    <div className="flex flex-wrap gap-2">
+                      {generationPicker}
+                      <Button type="button" variant="outline" disabled={generatingKey || !generationSource} onClick={() => void generateProfileKey("mldsa65")}>
+                        {c.realityMldsaSeed ? "Regenerate ML-DSA-65 pair" : "Generate ML-DSA-65 pair"}
+                      </Button>
+                      {!!c.realityMldsaSeed && <Button type="button" variant="ghost" onClick={() => setC((draft) => ({ ...draft, realityMldsaSeed: "", realityMldsaVerify: "" }))}>Disable signature</Button>}
+                    </div>
+                  </div>
+                  <Field label="Minimum REALITY client version" error={err("realityMinClientVersion")}>
+                    <Input aria-label="Minimum REALITY client version" placeholder="Any" value={c.realityMinClientVersion ?? ""}
+                      onChange={(e) => set("realityMinClientVersion", e.target.value.trim())} />
+                  </Field>
+                  <Field label="Maximum REALITY client version" error={err("realityMaxClientVersion")}>
+                    <Input aria-label="Maximum REALITY client version" placeholder="Any" value={c.realityMaxClientVersion ?? ""}
+                      onChange={(e) => set("realityMaxClientVersion", e.target.value.trim())} />
+                  </Field>
+                  <Field label="Maximum clock difference (ms)" error={err("realityMaxTimeDiff")}>
+                    <Input type="number" min={0} max={300000} value={c.realityMaxTimeDiff ?? ""} placeholder="0 (off)"
+                      aria-label="Maximum REALITY clock difference" onChange={(e) => set("realityMaxTimeDiff", e.target.value === "" ? null : Number(e.target.value))} />
+                  </Field>
                   <Field label="Dest (host:port)" error={err("realityDest")}>
                     <Input aria-label="REALITY dest" value={c.realityDest ?? ""} onChange={(e) => { set("realityDest", e.target.value.trim().toLowerCase()); setDestError(""); }} className="font-mono" />
                     {destError && <p className="text-xs text-destructive">{destError}</p>}
@@ -657,14 +1690,14 @@ function NodeConfigDialog({
                   </Field>
                 </div>
                 <p className="rounded-lg border border-border/60 bg-background/50 px-3 py-2 text-xs text-muted-foreground">
-                  Private keys, public keys and short IDs are not editable here. Existing values are preserved when you save.
+                  The node manages its REALITY X25519 key. Saving the profile preserves that key and its short IDs.
                 </p>
               </section>
           )}
           {others.length > 0 && (
             <section className="space-y-3 rounded-xl border border-border/70 bg-muted/10 p-4">
               <div className="flex items-center justify-between">
-                <Label>Live on nodes</Label>
+                <Label>Copy to additional nodes</Label>
                 <Button type="button" size="sm" variant="ghost" onClick={() => setTargets(targets.length === others.length ? [] : others.map((n) => n.id))}>
                   {targets.length === others.length ? "Clear" : "All nodes"}
                 </Button>
@@ -677,16 +1710,31 @@ function NodeConfigDialog({
                   </label>
                 ))}
               </div>
-              <p className="text-xs text-muted-foreground">Tick a node to add this config there, untick to remove it. Edits update every ticked node; each node uses its own VPN domain.</p>
+              <p className="text-xs text-muted-foreground">Copies are created on new targets. Use a global profile for shared updates and node overrides. Profiles with managed keys use the global assignment flow.</p>
             </section>
           )}
         </div>
+        {routeCheck?.version === routeVersion && <div className="max-h-36 space-y-2 overflow-y-auto border-t px-6 py-3 text-xs" aria-live="polite">
+          {!routeCheck.rows.length && <p>No active node will receive this profile yet.</p>}
+          {routeCheck.rows.map((result) => <div key={result.nodeId}>
+            <p className="font-medium">{result.nodeId} · port {result.port} · {result.errors.length ? "Needs attention" : "Validation passed"}</p>
+            {result.errors.map((error, index) => <p key={index} className="text-destructive">{error}</p>)}
+            {result.routes.map((route, index) => <p key={index} className="text-muted-foreground">{route.match} → {route.target}</p>)}
+            {global && result.errors.length > 0 && <Button type="button" variant="link" size="sm" onClick={() =>
+              setNodePortChoices((choices) => ({ ...choices, [result.nodeId]: "skip" }))}>Skip {result.nodeId}</Button>}
+          </div>)}
+        </div>}
         <DialogFooter className="sticky bottom-0 border-t border-border/70 bg-popover px-6 py-4">
           <div className="mr-auto text-xs text-muted-foreground">
             {row.id} · port {c.port || "—"} · {c.enabled ? "enabled" : "disabled"}
           </div>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={save} disabled={saving}>{saving ? "Saving…" : isNew ? "Add config" : "Save changes"}</Button>
+          <Button type="button" variant="outline" onClick={() => void checkRoutes()} disabled={checkingRoutes || saving}>
+            {checkingRoutes ? "Checking…" : "Check routes"}
+          </Button>
+          <Button onClick={save} disabled={saving || checkingRoutes || routeCheck?.version !== routeVersion || routeCheck.rows.some((result) => result.errors.length)}>
+            {saving ? "Saving…" : isNew ? "Add config" : "Save changes"}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

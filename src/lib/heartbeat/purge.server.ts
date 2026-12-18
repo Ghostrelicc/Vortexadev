@@ -8,7 +8,7 @@ import { clearIpStrikes } from "@/lib/ip-strike.server";
 import { tombstoneNode } from "@/lib/node-tombstone.server";
 import { requireAdmin } from "@/lib/panel-security";
 import { persist } from "@/lib/panel-store.server";
-import { sshLoginName } from "@/lib/ssh-login";
+import { sshLoginNames } from "@/lib/ssh-login";
 import { forgetMasterBaselineUsers } from "@/routes/api/public/master-baseline";
 import { deleteNodePin } from "@/routes/api/public/node-handshake";
 
@@ -65,16 +65,16 @@ export async function purgeUsage(request: Request): Promise<Response> {
         // reset — or the SSH twin of the same username loses its counters.
         const plane: "xray" | "ssh" | "zivpn" | undefined = body.group ? group : undefined;
         if (!plane || plane === "ssh")
-          for (const n of [...names]) names.add(sshLoginName(n));
+          for (const n of [...names]) for (const alias of sshLoginNames(n)) names.add(alias);
 
         // Account ids are ledger keys in their own right: Xray books stats under
-        // the account id (its client `email`) and the SSH Linux login is derived
-        // from the id, so both spellings must be purged.
+        // the account id (its client `email`) and the SSH Linux logins are
+        // derived from the id, so every spelling must be purged.
         for (const raw of Array.isArray(body.accountIds) ? body.accountIds : []) {
           const id = String(raw ?? "").trim();
           if (!id) continue;
           names.add(id);
-          if (!plane || plane === "ssh") names.add(sshLoginName("", id));
+          if (!plane || plane === "ssh") for (const alias of sshLoginNames(id, id)) names.add(alias);
         }
 
         let moved = 0;

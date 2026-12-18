@@ -29,7 +29,7 @@ import json
 import pathlib
 import time
 
-from ..ssh_namespace import LOGIN_PREFIX
+from ..ssh_namespace import ALL_LOGIN_PREFIXES
 
 STATE = pathlib.Path("/var/lib/autoscript-node/quota.json")
 GIB = 1024 ** 3
@@ -224,8 +224,10 @@ def _over_quota(user: dict) -> str:
         # quotas while the panel was unreachable.
         name = str(user.get("username") or "").strip()
         if name:
-            row = (_state.get(name) or _state.get(f"{LOGIN_PREFIX}{name}")
-                   or _state.get(f"grvpn-{name}") or {})
+            row = _state.get(name) or next(
+                (_state.get(f"{pre}{name}") for pre in ALL_LOGIN_PREFIXES if _state.get(f"{pre}{name}")),
+                {},
+            )
     if row.get("day") != _today():
         row = {**row, "dayBytes": 0}
     # Relationship between the two byte figures:
@@ -383,14 +385,20 @@ def publish_gate(all_users: list[dict] | None, blocked: dict[str, str] | None) -
     import re
 
     def login_names(username: object, account_id: object = None) -> set[str]:
-        # LOGIN vs IDENTITY: the Linux login is grvpn-<username> (see
-        # ssh._login_name) — a human-facing label only. Identity everywhere
-        # else is the account UUID.
+        # LOGIN vs IDENTITY: the Linux login is reignovax-<username> plus any
+        # existing legacy aliases (see ssh._login_name) — a human-facing label
+        # only. Identity everywhere else is the account UUID.
         ident = str(username).strip() or str(account_id or "").strip()
         base = re.sub(r"[^A-Za-z0-9_-]", "-", ident) or "user"
-        raw = f"vortexa-{base}"
-        safe = raw if len(raw) <= 32 else f"vortexa-{base[:15]}-{hashlib.sha256(base.encode()).hexdigest()[:8]}"
-        return {safe}
+        out: set[str] = set()
+        for prefix in ALL_LOGIN_PREFIXES:
+            raw = f"{prefix}{base}"
+            if len(raw) <= 32:
+                out.add(raw)
+            else:
+                keep = 32 - len(prefix) - 9
+                out.add(f"{prefix}{base[:keep]}-{hashlib.sha256(base.encode()).hexdigest()[:8]}")
+        return out
 
     ssh_users = [u for u in (all_users or []) if str(u.get("protocol") or "").lower() == "ssh"]
     managed = {

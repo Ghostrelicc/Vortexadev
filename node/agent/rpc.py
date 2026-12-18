@@ -477,6 +477,42 @@ def build_app(cfg: Config) -> FastAPI:
         res["nodeId"] = cfg.node_id
         return res
 
+    @app.post("/rpc/xray.vlessenc")
+    def xray_vlessenc(raw: bytes = Depends(_verified_body)):
+        """Generate VLESS Encryption client/server tokens with this node's Xray."""
+        out = xray.vlessenc()
+        out["nodeId"] = cfg.node_id
+        return out
+
+    @app.post("/rpc/xray.asset_chunk")
+    def xray_asset_chunk(raw: bytes = Depends(_verified_body)):
+        from .services import xray_assets
+
+        if len(raw) > 270_000:
+            return {"ok": False, "error": "File chunk is too large"}
+        try:
+            return xray_assets.upload(json.loads(raw))
+        except (ValueError, OSError) as error:
+            return {"ok": False, "error": str(error)[:700]}
+
+    @app.post("/rpc/xray.profile_check")
+    def xray_profile_check(raw: bytes = Depends(_verified_body)):
+        if len(raw) > 20_000:
+            return {"ok": False, "error": "Profile is too large"}
+        body = json.loads(raw)
+        if not isinstance(body, dict):
+            return {"ok": False, "error": "Invalid profile check"}
+        return xray.profile_check(body)
+
+
+    @app.post("/rpc/xray.profile_keys")
+    def xray_profile_keys(raw: bytes = Depends(_verified_body)):
+        import json
+        body = json.loads(raw or b"{}")
+        if not isinstance(body, dict):
+            return {"ok": False, "error": "Invalid key request"}
+        return xray.generate_profile_keys(str(body.get("kind") or ""), str(body.get("publicName") or ""))
+
 
     @app.post("/rpc/logs.purge")
     def logs_purge(raw: bytes = Depends(_verified_body)):

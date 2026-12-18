@@ -1,15 +1,7 @@
 import { useEffect } from "react";
 import { subscribeFeed, type XrayUpdateInfo, type FeedSnapshot } from "@/lib/node-feed";
 import { raiseNodeAlert, clearNodeAlert } from "@/lib/node-alerts-store";
-
-function cmpVer(a: string, b: string): number {
-  const pa = a.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
-  const pb = b.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
-  }
-  return 0;
-}
+import { compareXrayVersions, normalizeXrayVersion } from "@/lib/xray-version";
 
 export function useXrayUpdateWatcher() {
   useEffect(() => {
@@ -17,12 +9,12 @@ export function useXrayUpdateWatcher() {
       const update = snap.xrayUpdate as XrayUpdateInfo | undefined;
       if (!update) return;
 
-      const latest = (update.available?.length ? update.available[0] : update.current);
+      const latest = normalizeXrayVersion(update.available?.length ? update.available[0] : update.current);
       if (!latest || typeof latest !== 'string') return;
 
       const nodes = update.nodes || {};
       const outdated = Object.entries(nodes).filter(
-        ([_, ver]) => ver && cmpVer(latest, ver) > 0
+        ([_, ver]) => normalizeXrayVersion(ver) && compareXrayVersions(latest, ver) > 0
       );
 
       if (outdated.length) {

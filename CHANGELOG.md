@@ -1,13 +1,25 @@
-# 📜 Changelog
+# Changelog
 
-All notable changes to ReignovaX VPN. This project follows
-[semantic versioning](https://semver.org): `patch` = fixes, `minor` = new or changed
-behaviour, `major` = breaking panel↔node contract.
+Stable releases are available on [GitHub](https://github.com/Ghostrelicc/Vortexadev/releases).
 
-Only **published releases** are installable — `vortexa update` never installs
-individual commits.
+## v1.1.0 — Easier accounts and safer profile changes
 
----
+### Panel
+- Create accounts in three steps. Set the limits, choose the connections, then pick the servers and routing.
+- See which custom profiles belong to each node, and keep local settings when editing a global profile.
+- Check routes before saving. Resolve a port conflict on an individual node by choosing another port or skipping that node.
+- Send a custom GeoIP or GeoSite rule file to one or several nodes and see which nodes accepted it.
+
+### Node update · 3.9.0
+- Nodes check new routes before applying them. Invalid configurations leave the previous working setup in place.
+- Compatible profiles can share managed Nginx ports. Exclusive use of a managed port is optional and requires confirmation. Removing the exclusive profile returns the port to Nginx.
+- Nodes verify uploaded rule files before installing them and keep rule-file blocks active when an account has a panel site-block exception.
+- Reliable profile delivery, more connection options, and better reports when a node cannot apply a change.
+
+### Updating
+Back up, update the panel with `reignovax update --stable`, then run `reignovax update-nodes`. Shared forwarding and rule-file uploads passed local checks. Verify exclusive port switching on a test node before using it on a live server.
+
+[Full commit list](https://github.com/Ghostrelicc/Vortexadev/compare/v1.0.0...v1.1.0) · [Feedback and comments](https://github.com/Ghostrelicc/Vortexadev/issues) · [Telegram](https://t.me/reignovaxvpn)
 
 ## v1.0.0 — first public release
 

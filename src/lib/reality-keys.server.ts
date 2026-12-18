@@ -1,6 +1,7 @@
 // Public fleet camouflage settings only; REALITY private keys stay on nodes.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { kvGet, kvPut } from "@/lib/panel-store.server";
+import { canonicalNodeId } from "@/lib/heartbeat/node-alias.server";
 import { getNodeSecret } from "@/lib/panel-security";
 import { sealWith } from "@/lib/node-seal.server";
 import { DEFAULT_REALITY_DESTS, parseRealityDests, type RealityDest } from "@/lib/reality-destinations";
@@ -95,9 +96,29 @@ export function getRealityKeys(): RealityKeys {
   return fresh;
 }
 
-export function realityPublic(): RealityPublic {
-  const pub = getRealityKeys();
-  return { ...pub, serverName: effectiveServerName(pub as RealityKeys), dests: destsOf(pub as RealityKeys), forwardToDest: pub.forwardToDest === true };
+const NODE_FIELDS = ["fingerprint", "xver", "maxTimeDiff", "dests", "forwardToDest"] as const;
+type NodeRealityPatch = Partial<Pick<RealityKeys, typeof NODE_FIELDS[number]>>;
+const nodeKey = (nodeId: string) => "reality.node.v1:" + canonicalNodeId(nodeId);
+
+function nodeRealityPatch(nodeId: string): NodeRealityPatch {
+  const value = kvGet(nodeKey(nodeId));
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(NODE_FIELDS.filter((field) => Object.hasOwn(value, field))
+    .map((field) => [field, (value as NodeRealityPatch)[field]]));
+}
+
+function effectiveRealityKeys(nodeId?: string): RealityKeys {
+  const global = getRealityKeys();
+  const patch = nodeId ? nodeRealityPatch(nodeId) : {};
+  if (!Object.keys(patch).length) return global;
+  const rev = createHash("sha256").update(JSON.stringify([global.rev, patch])).digest("hex").slice(0, 32);
+  return { ...global, ...patch, rev };
+}
+
+export function realityPublic(nodeId?: string): RealityPublic & { overrideFields?: string[] } {
+  const pub = effectiveRealityKeys(nodeId);
+  return { ...pub, serverName: effectiveServerName(pub), dests: destsOf(pub), forwardToDest: pub.forwardToDest === true,
+    ...(nodeId ? { overrideFields: Object.keys(nodeRealityPatch(nodeId)) } : {}) };
 }
 
 export interface RealityUpdate {
@@ -126,9 +147,13 @@ function list(v: string[] | undefined, re: RegExp, what: string): string[] | und
   return out;
 }
 
-export function updateRealityKeys(u: RealityUpdate): RealityKeys {
+export function updateRealityKeys(u: RealityUpdate, nodeId?: string, inherit = false): RealityKeys {
   if (u.rotate || u.privateKey?.trim()) throw new Error("REALITY private keys are managed on each node");
-  const cur = getRealityKeys();
+  if (nodeId && inherit) {
+    kvPut(nodeKey(nodeId), null);
+    return getRealityKeys();
+  }
+  const cur = effectiveRealityKeys(nodeId);
   const sni = u.serverName?.trim().toLowerCase();
   if (sni !== undefined && !SNI_RE.test(sni)) throw new Error("invalid server name");
   const sid = u.shortId?.trim().toLowerCase();
@@ -167,13 +192,24 @@ export function updateRealityKeys(u: RealityUpdate): RealityKeys {
     rev: `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`,
     updatedAt: Date.now(),
   };
+  if (nodeId) {
+    const global = realityPublic();
+    const previous = nodeRealityPatch(nodeId);
+    const patch = Object.fromEntries(NODE_FIELDS.flatMap((key) =>
+      u[key] !== undefined && JSON.stringify(global[key]) !== JSON.stringify(next[key])
+        ? [[key, next[key]]]
+        : u[key] === undefined && Object.hasOwn(previous, key) ? [[key, next[key]]] : [],
+    ));
+    kvPut(nodeKey(nodeId), patch);
+    return effectiveRealityKeys(nodeId);
+  }
   kvPut(KEY, next);
   return next;
 }
 
 /** Node-owned REALITY keys must never be replaced by a panel key bundle. */
 export function realityAckFor(nodeId: string, nodeRev: unknown): Record<string, unknown> | null {
-  const keys = getRealityKeys();
+  const keys = effectiveRealityKeys(nodeId);
   const secret = getNodeSecret(nodeId);
   if (!secret || String(nodeRev ?? "") === keys.rev) return null;
   const { publicKey: _publicKey, ...settings } = keys;

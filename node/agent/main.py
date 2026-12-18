@@ -72,9 +72,10 @@ async def _serve(cfg: Config) -> None:
     # exact cert (delivered via handshake). Wire is encrypted; MitM would
     # break pinning even with a valid public CA.
     has_tls = cfg.server_cert.exists() and cfg.server_key.exists()
-    if not client_trust(cfg):
+    trust = client_trust(cfg)
+    if not trust:
         raise SystemExit("panel client certificate not enrolled; update the panel first and retry node enrollment")
-    if not has_tls and os.environ.get("AGENT_ALLOW_PLAINTEXT", "") != "1":
+    if not has_tls:
         raise SystemExit("refusing to start the agent RPC listener without TLS (server cert/key missing)")
     if cfg.master.startswith("http://") and os.environ.get("AGENT_ALLOW_PLAINTEXT", "") != "1":
         raise SystemExit("refusing plain-HTTP MASTER; the panel must be reached over https://")
@@ -83,21 +84,20 @@ async def _serve(cfg: Config) -> None:
     # certbot rewrites to disk a few seconds later. Without this snapshot
     # there is a window where reported ≠ served and the panel keeps pinning
     # the wrong hash.
-    if has_tls:
-        try:
-            from .handshake import cert_fingerprint
-            from .heartbeat import _served_fp
-            _served_fp[0] = cert_fingerprint(cfg) or _served_fp[0]
-        except Exception as e:
-            print(f"[warn] could not prime served fingerprint: {e}", flush=True)
+    try:
+        from .handshake import cert_fingerprint
+        from .heartbeat import _served_fp
+        _served_fp[0] = cert_fingerprint(cfg) or _served_fp[0]
+    except Exception as e:
+        print(f"[warn] could not prime served fingerprint: {e}", flush=True)
     config = uvicorn.Config(
         app,
         host="0.0.0.0",
         port=cfg.agent_port,
-        ssl_certfile=str(cfg.server_cert) if has_tls else None,
-        ssl_keyfile=str(cfg.server_key) if has_tls else None,
-        ssl_ca_certs=str(client_trust(cfg)) if client_trust(cfg) else None,
-        ssl_cert_reqs=ssl.CERT_REQUIRED if client_trust(cfg) else ssl.CERT_NONE,
+        ssl_certfile=str(cfg.server_cert),
+        ssl_keyfile=str(cfg.server_key),
+        ssl_ca_certs=str(trust),
+        ssl_cert_reqs=ssl.CERT_REQUIRED,
         log_level="info",
     )
     server = uvicorn.Server(config)

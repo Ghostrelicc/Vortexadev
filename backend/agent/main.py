@@ -13,6 +13,7 @@ import csv
 import hashlib
 import hmac
 import secrets
+import ipaddress
 import io
 import json
 import os
@@ -1704,6 +1705,11 @@ def row_to_account(r: sqlite3.Row) -> dict:
     account = {
         "id": _col(r, "id"), "protocol": _col(r, "protocol", "ssh"),
         "username": _col(r, "username", ""),
+        "loginUsername": (
+            ssh_login_username(_col(r, "username", ""))
+            if (_col(r, "protocol", "ssh") or "ssh") == "ssh"
+            else _col(r, "username", "")
+        ),
         "password": _col(r, "password"), "uuid": _col(r, "uuid"),
         # Public/account-level identity. Never the Xray credential.
         "accountUuid": _col(r, "account_uuid") or _col(r, "uuid"),
@@ -1763,7 +1769,7 @@ def account_plane(protocol: str) -> str:
     The three planes are provisioned by completely separate backends, so the
     same panel username may exist once per plane:
       * ``xray``  — vless / vmess / trojan (one Xray user set)
-      * ``ssh``   — a Linux login (``grvpn-<username>``)
+      * ``ssh``   — a Linux login (``reignovax-<username>``)
       * ``zivpn`` — a password entry in the ZIVPN daemon
     Only a second account inside the SAME plane is a real conflict.
     """
@@ -1799,10 +1805,10 @@ def zivpn_username(username: str) -> str:
 def normalized_username(username: str, protocol: str) -> str:
     """Apply plane-specific username rules.
 
-    SSH accounts are STORED under their Linux login (``vortexa-<name>``) and
+    SSH accounts are STORED under their Linux login (``reignovax-<name>``) and
     ZIVPN under ``zv-<name>``. Both are idempotent, so an admin may type
-    ``ibrahim`` or ``vortexa-ibrahim`` and exactly one spelling reaches the
-    database. Because the stored username IS the credential the client types,
+    ``ibrahim``, ``vortexa-ibrahim`` or ``newbarnd-ibrahim`` and exactly one
+    canonical spelling reaches the database. Because the stored username IS the credential the client types,
     no lookup, login check, usage attribution or node push has to re-derive
     a prefix afterwards.
     """
@@ -1872,7 +1878,17 @@ _SSH_NAMESPACE = json.loads(
     (Path(__file__).resolve().parents[2] / "node" / "agent" / "ssh-namespace.json").read_text(encoding="utf-8")
 )
 SSH_LOGIN_PREFIX = _SSH_NAMESPACE["loginPrefix"]
-SSH_LEGACY_LOGIN_PREFIXES = (_SSH_NAMESPACE["previousPrefix"], "grvpn-")
+SSH_LEGACY_LOGIN_PREFIXES = tuple(
+    dict.fromkeys(
+        p
+        for p in (
+            _SSH_NAMESPACE["previousPrefix"],
+            *_SSH_NAMESPACE.get("legacyPrefixes", []),
+            "grvpn-",
+        )
+        if p and p != SSH_LOGIN_PREFIX
+    )
+)
 
 
 def ssh_login_stem(name: str) -> str:
@@ -1896,7 +1912,7 @@ def _prefixed_login(stem: str, prefix: str) -> str:
 
 
 def ssh_login_username(username: str, account_id: object = None) -> str:
-    """Linux login used for SSH accounts: ``vortexa-<panel username>``.
+    """Linux login used for SSH accounts: ``reignovax-<panel username>``.
 
     LOGIN vs IDENTITY. The login is a human-readable HANDLE — it is what the
     admin and the client app type, so it must be derivable from the username
@@ -2792,7 +2808,7 @@ def _reality_uri(username: str, dial: str, uid: str, network: str, params: dict,
         vision = flow if flow in ("xtls-rprx-vision", "xtls-rprx-vision-udp443") else "xtls-rprx-vision"
         q += f"&flow={quote(vision, safe='')}&headerType=none"
     else:
-        q += f"&path={quote(_xray_path('vless', 'xhttp', 'stream-one'), safe='')}&mode=stream-one&host={quote(sni)}"
+        q += f"&path={quote(_xray_path('vless', 'xhttp', 'stream-one'), safe='')}&mode=stream-one&host={quote(params.get('host') or sni)}"
     return f"vless://{uid}@{dial}:{params.get('port') or 443}?{q}#{quote(remark or username, safe='')}"
 
 
@@ -2889,11 +2905,198 @@ FLEET_SCOPES_KEY = "fleet.accountNodes"
 FLEET_CONFIGS_KEY = "fleet.nodeConfigs"
 FLEET_ACCOUNT_CONFIGS_KEY = "fleet.accountConfigs"
 _CFG_HOST_RE = re.compile(r"^[a-z0-9.-]{1,253}$")
+_CFG_SECRET_RE = re.compile(r"^[A-Za-z0-9._+/-]{1,2048}={0,2}$")
+_CFG_XHTTP_MODES = ("auto", "packet-up", "stream-up", "stream-one")
+
+
+def _clean_cfg_header_host(value: object) -> str:
+    s = str(value or "").strip().lower()
+    if not s:
+        return ""
+    host, _, port = s.partition(":")
+    if not _CFG_HOST_RE.fullmatch(host):
+        return ""
+    if port and not (port.isdigit() and 1 <= int(port) <= 65535):
+        return ""
+    return s
+
+
+def _clean_cfg_secret(value: object) -> str:
+    s = str(value or "").strip()
+    if not s or s.lower() == "none":
+        return ""
+    return s if _CFG_SECRET_RE.fullmatch(s) else ""
+
+
+_CFG_SNIFF_PROTOCOLS = ("http", "tls", "quic", "fakedns")
+_CFG_SNIFF_DEFAULT = ["http", "tls", "quic"]
+_CFG_CONGESTION_RE = re.compile(r"^[a-z0-9_]{1,24}$")
+_CFG_DOMAIN_RULE_RE = re.compile(r"^[a-z0-9*_.-]{1,253}$", re.IGNORECASE)
+_CFG_REGEXP_RULE_RE = re.compile(r"^regexp:.+$", re.IGNORECASE)
+_CFG_XMUX_RANGE_RE = re.compile(r"^(?:0|[1-9]\d{0,6})(?:-(?:0|[1-9]\d{0,6}))?$")
+_CFG_XMUX_DEFAULTS = {
+    "maxConcurrency": "16-32",
+    "maxConnections": "0",
+    "cMaxReuseTimes": "0",
+    "hMaxRequestTimes": "600-900",
+    "hMaxReusableSecs": "1800-3000",
+    "hKeepAlivePeriod": 0,
+}
+_CFG_DEFAULT_MUX_CONCURRENCY = 8
+
+
+def _clean_cfg_toggle(value: object) -> str:
+    s = str(value or "").strip().lower()
+    return s if s in ("on", "off") else "default"
+
+
+def _clean_cfg_sockopt_mode(value: object) -> str:
+    s = str(value or "").strip().lower()
+    return s if s in ("custom", "off") else "default"
+
+
+def _clean_cfg_allocate_strategy(value: object) -> str:
+    s = str(value or "").strip().lower()
+    return s if s in ("always", "random") else "default"
+
+
+def _clean_cfg_opt_int(value: object, lo: int, hi: int) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, float):
+        if not value.is_integer():
+            return None
+        value = int(value)
+    if isinstance(value, str):
+        value = value.strip()
+        if not re.fullmatch(r"-?\d+", value):
+            return None
+        value = int(value)
+    if not isinstance(value, int):
+        return None
+    return value if lo <= value <= hi else None
+
+
+def _clean_cfg_sniff_dest(value: object) -> list[str]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip().lower()
+        if s in _CFG_SNIFF_PROTOCOLS and s not in out:
+            out.append(s)
+    return out or list(_CFG_SNIFF_DEFAULT)
+
+
+def _clean_cfg_domain_rules(value: object) -> list[str]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip()
+        if not s or len(s) > 512 or s in out:
+            continue
+        if _CFG_REGEXP_RULE_RE.fullmatch(s) or _CFG_DOMAIN_RULE_RE.fullmatch(s):
+            out.append(s)
+    return out[:64]
+
+
+def _clean_cfg_valid_ip_rule(s: str) -> bool:
+    try:
+        if "/" in s:
+            ipaddress.ip_network(s, strict=False)
+        else:
+            ipaddress.ip_address(s)
+        return True
+    except ValueError:
+        return False
+
+
+def _clean_cfg_ip_rules(value: object) -> list[str]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip()
+        if not s or s in out or not _clean_cfg_valid_ip_rule(s):
+            continue
+        out.append(s)
+    return out[:64]
+
+
+def _clean_cfg_congestion(value: object) -> str:
+    s = str(value or "").strip().lower()
+    return s if _CFG_CONGESTION_RE.fullmatch(s) else ""
+
+
+def _clean_cfg_xmux_range(value: object, fallback: str) -> str:
+    s = str(value or "").strip()
+    return s if _CFG_XMUX_RANGE_RE.fullmatch(s) else fallback
+
+
+def _clean_cfg_core_fields(r: dict, transport: str, proto: str) -> dict[str, Any]:
+    allocate = _clean_cfg_allocate_strategy(r.get("allocateStrategy"))
+    mux_mode = "default" if transport == "xhttp" else _clean_cfg_toggle(r.get("muxMode"))
+    xmux_on = transport == "xhttp" and proto != "vmess" and _clean_cfg_toggle(r.get("xmuxMode")) == "on"
+    keep_alive = _clean_cfg_opt_int(r.get("xmuxHKeepAlivePeriod"), -1, 86400)
+    return {
+        "sniffingMode": _clean_cfg_toggle(r.get("sniffingMode")),
+        "sniffingDestOverride": _clean_cfg_sniff_dest(r.get("sniffingDestOverride")),
+        "sniffingMetadataOnly": _clean_cfg_toggle(r.get("sniffingMetadataOnly")),
+        "sniffingRouteOnly": _clean_cfg_toggle(r.get("sniffingRouteOnly")),
+        "sniffingDomainsExcluded": _clean_cfg_domain_rules(r.get("sniffingDomainsExcluded")),
+        "sniffingIpsExcluded": _clean_cfg_ip_rules(r.get("sniffingIpsExcluded")),
+        "sockoptMode": _clean_cfg_sockopt_mode(r.get("sockoptMode")),
+        "sockoptTcpFastOpen": _clean_cfg_toggle(r.get("sockoptTcpFastOpen")),
+        "sockoptTcpCongestion": _clean_cfg_congestion(r.get("sockoptTcpCongestion")),
+        "sockoptTcpKeepAliveIdle": _clean_cfg_opt_int(r.get("sockoptTcpKeepAliveIdle"), -1, 86400),
+        "sockoptTcpKeepAliveInterval": _clean_cfg_opt_int(r.get("sockoptTcpKeepAliveInterval"), -1, 86400),
+        "sockoptAcceptProxyProtocol": _clean_cfg_toggle(r.get("sockoptAcceptProxyProtocol")),
+        "sockoptTcpWindowClamp": _clean_cfg_opt_int(r.get("sockoptTcpWindowClamp"), 0, 1048576),
+        "sockoptTcpUserTimeout": _clean_cfg_opt_int(r.get("sockoptTcpUserTimeout"), 0, 3600000),
+        "allocateStrategy": allocate,
+        "allocateRefresh": _clean_cfg_opt_int(r.get("allocateRefresh"), 1, 1440) if allocate != "default" else None,
+        "allocateConcurrency": _clean_cfg_opt_int(r.get("allocateConcurrency"), 1, 1024) if allocate != "default" else None,
+        "muxMode": mux_mode,
+        "muxConcurrency": _clean_cfg_opt_int(r.get("muxConcurrency"), 1, 128) if mux_mode == "on" else None,
+        "xmuxMode": "on" if xmux_on else "default",
+        "xmuxMaxConcurrency": _clean_cfg_xmux_range(r.get("xmuxMaxConcurrency"), _CFG_XMUX_DEFAULTS["maxConcurrency"]) if xmux_on else _CFG_XMUX_DEFAULTS["maxConcurrency"],
+        "xmuxMaxConnections": _clean_cfg_xmux_range(r.get("xmuxMaxConnections"), _CFG_XMUX_DEFAULTS["maxConnections"]) if xmux_on else _CFG_XMUX_DEFAULTS["maxConnections"],
+        "xmuxCMaxReuseTimes": _clean_cfg_xmux_range(r.get("xmuxCMaxReuseTimes"), _CFG_XMUX_DEFAULTS["cMaxReuseTimes"]) if xmux_on else _CFG_XMUX_DEFAULTS["cMaxReuseTimes"],
+        "xmuxHMaxRequestTimes": _clean_cfg_xmux_range(r.get("xmuxHMaxRequestTimes"), _CFG_XMUX_DEFAULTS["hMaxRequestTimes"]) if xmux_on else _CFG_XMUX_DEFAULTS["hMaxRequestTimes"],
+        "xmuxHMaxReusableSecs": _clean_cfg_xmux_range(r.get("xmuxHMaxReusableSecs"), _CFG_XMUX_DEFAULTS["hMaxReusableSecs"]) if xmux_on else _CFG_XMUX_DEFAULTS["hMaxReusableSecs"],
+        "xmuxHKeepAlivePeriod": (keep_alive if keep_alive is not None else _CFG_XMUX_DEFAULTS["hKeepAlivePeriod"]) if xmux_on else _CFG_XMUX_DEFAULTS["hKeepAlivePeriod"],
+    }
+
+
+def _custom_public_ech(c: dict) -> str:
+    if c.get("security") in ("ntls", "reality") or c.get("echMode") not in ("edge", "node"):
+        return ""
+    value = str(c.get("echConfigList") or "").strip()
+    if not (8 <= len(value) <= 2048 and len(value) % 4 == 0 and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", value)):
+        return ""
+    return value
+
+
+def _clean_custom_tls_pins(value: object) -> str:
+    if not isinstance(value, str) or len(value) > 800:
+        return ""
+    entries = value.split(",")
+    if len(entries) > 8:
+        return ""
+    pins = []
+    for entry in entries:
+        text = entry.strip()
+        normalized = text.replace(":", "").lower()
+        if re.fullmatch(r"[0-9a-f]{64}", normalized):
+            pins.append(normalized)
+        elif re.fullmatch(r"[A-Za-z0-9+/]{43}=", text):
+            pins.append(base64.b64decode(text, validate=True).hex())
+        else:
+            return ""
+    return ",".join(dict.fromkeys(pins))
 
 
 def _clean_fleet_configs(rows: list) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for r in rows[:500]:
+    for r in rows[:5000]:
         if not isinstance(r, dict):
             continue
         cid = str(r.get("id") or "")
@@ -2911,6 +3114,13 @@ def _clean_fleet_configs(rows: list) -> list[dict[str, Any]]:
         for k in ("address", "host", "sni"):
             v = str(r.get(k) or "").strip().lower()
             hosts[k] = v if _CFG_HOST_RE.fullmatch(v or "x") else ""
+        xmode = str(r.get("xhttpMode") or "auto").strip().lower()
+        if transport != "xhttp" or xmode not in _CFG_XHTTP_MODES:
+            xmode = "auto"
+        enc = _clean_cfg_secret(r.get("vlessEncryption")) if proto == "vless" else ""
+        dec = _clean_cfg_secret(r.get("vlessDecryption")) if proto == "vless" else ""
+        if not (enc and dec):
+            enc = dec = ""
         out.append({
             "id": cid,
             "nodeId": str(r.get("nodeId") or "")[:64],
@@ -2920,10 +3130,34 @@ def _clean_fleet_configs(rows: list) -> list[dict[str, Any]]:
             "security": r.get("security") if r.get("security") in ("ntls", "reality") else "tls",
             "port": port,
             "path": str(r.get("path") or "")[:128],
-            "allowInsecure": bool(r.get("allowInsecure")),
+            "enabled": r.get("enabled") is not False,
+            "fleetGlobal": r.get("fleetGlobal") is True,
+            "echMode": r.get("echMode") if r.get("echMode") in ("edge", "node", "off") else "default",
+            "echConfigList": _custom_public_ech(r),
+            "realityMldsaVerify": str(r.get("realityMldsaVerify") or "") if re.fullmatch(r"[A-Za-z0-9_-]{2603}", str(r.get("realityMldsaVerify") or "")) else "",
+            "tlsCertificatePin": _clean_custom_tls_pins(r.get("tlsCertificatePin")),
+            "xhttpClientExtra": r.get("xhttpClientExtra") if isinstance(r.get("xhttpClientExtra"), dict) and len(json.dumps(r["xhttpClientExtra"])) <= 6000 else None,
+            "rawHttpHeader": r.get("rawHttpHeader") is True,
+            "finalmask": r.get("finalmask") if transport == "tcp" and isinstance(r.get("finalmask"), dict)
+            and len(json.dumps(r["finalmask"])) <= 1600 else None,
+            "rawHttpPath": str(r.get("rawHttpPath") or "") if re.fullmatch(r"/[!-~]{0,255}", str(r.get("rawHttpPath") or "")) else "",
+            "rawHttpHost": _clean_cfg_header_host(r.get("rawHttpHost")),
+            "upgradeEarlyData": _clean_cfg_opt_int(r.get("upgradeEarlyData"), 0, 8192),
+            "grpcAuthority": _clean_cfg_header_host(r.get("grpcAuthority")),
+            "verifyPeerCertByName": str(r.get("verifyPeerCertByName") or "") if _CFG_HOST_RE.fullmatch(str(r.get("verifyPeerCertByName") or "")) else "",
+            "wsEarlyData": _clean_cfg_opt_int(r.get("wsEarlyData"), 0, 8192),
+            "grpcClientMulti": _clean_cfg_toggle(r.get("grpcClientMulti")),
+            "vmessCipher": r.get("vmessCipher") if r.get("vmessCipher") in ("aes-128-gcm", "chacha20-poly1305") else "auto",
+            "publishInSubscription": r.get("publishInSubscription") is not False,
+            "allowInsecure": False,
             "alpn": str(r.get("alpn") or "") if re.fullmatch(r"[a-z0-9/.,-]{0,32}", str(r.get("alpn") or "")) else "",
             "fingerprint": str(r.get("fingerprint") or "chrome") if re.fullmatch(r"[a-z0-9]{1,16}", str(r.get("fingerprint") or "chrome")) else "chrome",
-            "flow": str(r.get("flow") or "") if r.get("flow") in ("xtls-rprx-vision", "xtls-rprx-vision-udp443") else "",
+            "xhttpMode": xmode,
+            "headerHost": "" if transport == "tcp" else _clean_cfg_header_host(r.get("headerHost")),
+            "grpcMultiMode": r.get("grpcMultiMode") is not False,
+            "vlessEncryption": enc,
+            "vlessDecryption": dec,
+            **_clean_cfg_core_fields(r, transport, proto),
             "realityServerNames": [str(x).lower() for x in (r.get("realityServerNames") or [])[:16] if _CFG_HOST_RE.fullmatch(str(x).lower())],
             "realitySpiderX": _tcp_spider_path(r.get("realitySpiderX")),
             "realityShortIds": [str(x).lower() for x in (r.get("realityShortIds") or [])[:16] if re.fullmatch(r"(?:[0-9a-f]{2}){4,8}", str(x).lower())],
@@ -2953,15 +3187,23 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
     proto = str(a.get("protocol") or "").lower()
     uid = a.get("uuid") or ""
     out: list[dict[str, Any]] = []
-    for cid in dict.fromkeys(picked):
-        c = next((x for x in cfgs if isinstance(x, dict) and x.get("id") == cid), None)
+    selected_ids = {cid for cid in picked if isinstance(cid, str)}
+    scoped_nodes = _fleet_scope_for_account(a) if any(isinstance(cfg, dict) and cfg.get("fleetGlobal") and cfg.get("id") in selected_ids for cfg in cfgs) else None
+    for c in cfgs:
+        if not isinstance(c, dict) or c.get("id") not in selected_ids:
+            continue
+        cid = c["id"]
         # A ticked config explicitly selects its node, but its protocol must
         # match the client the node actually installs in that inbound.
-        if not c or c.get("protocol") != proto or c.get("enabled") is False:
+        if c.get("protocol") != proto or c.get("enabled") is False or c.get("publishInSubscription") is False:
             continue
         cproto = str(c.get("protocol"))
         node = node_by_id.get(str(c.get("nodeId") or ""))
         if not node:
+            continue
+        if c.get("fleetGlobal") and not (scoped_nodes and any(
+            ref in scoped_nodes for ref in [node.get("id"), *(node.get("aliases") or [])]
+        )):
             continue
         root = str(node.get("host") or "")
         host = c.get("host") or c.get("address") or root
@@ -2973,6 +3215,8 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
         path = c.get("path") or ""
         node_label = node.get("label") or node_display_label(root)
         remark = f"{node_label} · {c['name']}" if node_label else c["name"]
+        mux_mode = "default" if net == "xhttp" else _clean_cfg_toggle(c.get("muxMode"))
+        mux_concurrency = _clean_cfg_opt_int(c.get("muxConcurrency"), 1, 128) if mux_mode == "on" else None
         pbk = sid = ""
         if reality:
             node_id = str(node.get("id") or "")
@@ -2987,7 +3231,8 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
             sni = c.get("sni") if c.get("sni") in names else (names[0] if names else "")
             if not pbk or not sid or not sni:
                 continue
-        link = _custom_config_link(cproto, c, uid, a.get("password") or uid, dial, host, sni, tls, remark, pbk, sid)
+        link = _custom_config_link(cproto, {**c, "flow": _norm_flow(a.get("flow"), cproto)},
+                                   uid, a.get("password") or uid, dial, host, sni, tls, remark, pbk, sid)
         out.append({
             "label": f"{cproto.upper()} · {c['name']}",
             "node": node_label,
@@ -2995,13 +3240,15 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
             "configId": cid,
             "network": net,
             "security": "reality" if reality else ("tls" if tls else "none"),
-            "mode": "",
+            "mode": str(c.get("xhttpMode") or "") if net == "xhttp" else "",
             "host": host,
             "address": dial,
             "sni": sni if (tls or reality) else "",
             "port": c["port"],
             "path": path,
-            "allowInsecure": bool(c.get("allowInsecure")) if tls else False,
+            "allowInsecure": False,
+            "muxMode": mux_mode,
+            "muxConcurrency": mux_concurrency,
             "remark": remark,
             "link": link,
             "text": link,
@@ -3009,64 +3256,181 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
     return out
 
 
+def _custom_xhttp_extra(proto: str, c: dict) -> dict[str, Any] | None:
+    if str(c.get("transport") or "").strip().lower() != "xhttp":
+        return None
+    projected = c.get("xhttpClientExtra")
+    if isinstance(projected, dict):
+        return projected or None
+    if proto == "vmess" or _clean_cfg_toggle(c.get("xmuxMode")) != "on":
+        return None
+
+    def value(field: str, fallback: str) -> int | str:
+        cleaned = _clean_cfg_xmux_range(c.get(field), fallback)
+        return int(cleaned) if re.fullmatch(r"\d+", cleaned) else cleaned
+
+    keep_alive = _clean_cfg_opt_int(c.get("xmuxHKeepAlivePeriod"), -1, 86400)
+    return {
+        "xmux": {
+            "maxConcurrency": value("xmuxMaxConcurrency", _CFG_XMUX_DEFAULTS["maxConcurrency"]),
+            "maxConnections": value("xmuxMaxConnections", _CFG_XMUX_DEFAULTS["maxConnections"]),
+            "cMaxReuseTimes": value("xmuxCMaxReuseTimes", _CFG_XMUX_DEFAULTS["cMaxReuseTimes"]),
+            "hMaxRequestTimes": value("xmuxHMaxRequestTimes", _CFG_XMUX_DEFAULTS["hMaxRequestTimes"]),
+            "hMaxReusableSecs": value("xmuxHMaxReusableSecs", _CFG_XMUX_DEFAULTS["hMaxReusableSecs"]),
+            "hKeepAlivePeriod": keep_alive if keep_alive is not None else _CFG_XMUX_DEFAULTS["hKeepAlivePeriod"],
+        }
+    }
+
+
 def _custom_config_link(proto: str, c: dict, uid: str, password: str, dial: str, host: str,
                         sni: str, tls: bool, remark: str, pbk: str = "", sid: str = "") -> str:
     net = c["transport"]
     path = "" if net == "tcp" else (c.get("path") or "")
-    insecure = tls and bool(c.get("allowInsecure"))
+    raw_http = net == "tcp" and c.get("rawHttpHeader") is True
+    early_field = {"ws": "wsEarlyData", "httpupgrade": "upgradeEarlyData"}.get(net)
+    early_data = _clean_cfg_opt_int(c.get(early_field), 1, 8192) if early_field else None
+    if early_data:
+        path += f"?ed={early_data}"
+    grpc_mode = "multi" if c.get("grpcClientMulti") == "on" else "gun"
+    grpc_authority = c.get("grpcAuthority") or ""
+    ech = _custom_public_ech(c) if tls else ""
+    pin = _clean_custom_tls_pins(c.get("tlsCertificatePin")) if tls else ""
     fp = c.get("fingerprint") or "chrome"
+    hh = "" if net == "tcp" else _clean_cfg_header_host(c.get("headerHost"))
+    xmode = str(c.get("xhttpMode") or "auto")
+    if xmode not in _CFG_XHTTP_MODES:
+        xmode = "auto"
+    enc = _clean_cfg_secret(c.get("vlessEncryption")) if proto == "vless" else ""
+    dec = _clean_cfg_secret(c.get("vlessDecryption")) if proto == "vless" else ""
+    vless_enc = enc if enc and dec else "none"
+    xhttp_extra = _custom_xhttp_extra(proto, c)
+    xhttp_extra_json = json.dumps(xhttp_extra, separators=(",", ":")) if xhttp_extra else ""
+    finalmask = c.get("finalmask")
+    mask_json = json.dumps(finalmask, separators=(",", ":")) if isinstance(finalmask, dict) and net == "tcp" else ""
     if c.get("security") == "reality":
-        q = [("encryption", "none"), ("type", net), ("security", "reality"), ("sni", sni), ("fp", fp), ("pbk", pbk), ("sid", sid)]
+        q = [("type", net), ("security", "reality"), ("sni", sni), ("fp", fp), ("pbk", pbk), ("sid", sid)]
+        if proto == "vless":
+            q.insert(0, ("encryption", vless_enc))
+        if mask_json:
+            q.append(("fm", mask_json))
+        if re.fullmatch(r"[A-Za-z0-9_-]{2603}", str(c.get("realityMldsaVerify") or "")):
+            q.append(("pqv", c["realityMldsaVerify"]))
         if net == "tcp":
             q += [("headerType", "none"), ("spx", _tcp_spider_path(c.get("realitySpiderX")))]
-            if c.get("flow"):
+            if proto == "vless" and c.get("flow"):
                 q.append(("flow", c["flow"]))
         elif net == "grpc":
-            q += [("serviceName", path), ("mode", "gun")]
+            q += [("serviceName", path), ("mode", grpc_mode)]
+            if grpc_authority or hh:
+                q.append(("authority", grpc_authority or hh))
         else:
-            q += [("path", path or "/"), ("mode", "auto")]
+            q += [("path", path or "/"), ("mode", xmode)]
+            if hh:
+                q.append(("host", hh))
+            if xhttp_extra_json:
+                q.append(("extra", xhttp_extra_json))
+        if proto == "vmess":
+            cfg = dict(q)
+            cfg.pop("security")
+            cfg.update(v="2", ps=remark, add=dial, port=str(c["port"]), id=uid, aid="0",
+                       scy=c.get("vmessCipher") or "auto", net=net, tls="reality",
+                       type=grpc_mode if net == "grpc" else "none")
+            if net == "grpc":
+                cfg.update(path=path, host=grpc_authority or hh or host)
+            return "vmess://" + base64.b64encode(json.dumps(cfg, separators=(",", ":")).encode()).decode()
         query = "&".join(f"{k}={quote(v, safe='')}" for k, v in q)
-        return f"vless://{uid}@{dial}:{c['port']}?{query}#{quote(remark, safe='')}"
+        ident = uid if proto == "vless" else quote(password, safe="")
+        return f"{proto}://{ident}@{dial}:{c['port']}?{query}#{quote(remark, safe='')}"
     if proto == "vmess":
         cfg = {
             "v": "2", "ps": remark, "add": dial, "port": str(c["port"]), "id": uid,
-            "aid": "0", "scy": "auto", "net": net, "type": "gun" if net == "grpc" else "none",
-            "host": host, "tls": "tls" if tls else "", "sni": sni if tls else "",
+            "aid": "0", "scy": c.get("vmessCipher") or "auto", "net": net, "type": grpc_mode if net == "grpc" else ("http" if raw_http else "none"),
+            "host": (c.get("rawHttpHost") if raw_http else "") or hh or host, "tls": "tls" if tls else "", "sni": sni if tls else "",
         }
-        if path:
-            cfg["path"] = path
+        if mask_json:
+            cfg["fm"] = mask_json
+        if path or (raw_http and c.get("rawHttpPath")):
+            cfg["path"] = path or c["rawHttpPath"]
+        if net == "xhttp":
+            cfg["mode"] = xmode
+            if xhttp_extra_json:
+                cfg["extra"] = xhttp_extra_json
         if tls:
             cfg["fp"] = fp
-            if net in ("ws", "httpupgrade"):
+            if ech:
+                cfg["ech"] = ech
+            if pin:
+                cfg["pcs"] = pin
+            if c.get("verifyPeerCertByName"):
+                cfg["vcn"] = c["verifyPeerCertByName"]
+            if net in ("tcp", "ws", "httpupgrade"):
                 cfg["alpn"] = "http/1.1"
             if net == "grpc":
                 cfg["alpn"] = "h2"
             if c.get("alpn"):
                 cfg["alpn"] = c["alpn"]
-            if insecure:
-                cfg["allowInsecure"] = "1"
         return "vmess://" + base64.b64encode(json.dumps(cfg, separators=(",", ":")).encode()).decode()
-    q: list[tuple[str, str]] = []
+    q = []
     if proto == "vless":
-        q.append(("encryption", "none"))
-    q += [("type", net), ("security", "tls" if tls else "none"), ("host", host)]
+        q.append(("encryption", vless_enc))
+    q += [("type", net), ("security", "tls" if tls else "none"), ("host", (c.get("rawHttpHost") if raw_http else "") or hh or host)]
+    if mask_json:
+        q.append(("fm", mask_json))
     if tls:
         q.append(("sni", sni))
-        alpn = c.get("alpn") or ("h2" if net == "grpc" else ("http/1.1" if net in ("ws", "httpupgrade") else ""))
+        alpn = c.get("alpn") or ("h2" if net == "grpc" else ("http/1.1" if net in ("tcp", "ws", "httpupgrade") else ""))
         if alpn:
             q.append(("alpn", alpn))
         q.append(("fp", fp))
-        if insecure:
-            q.append(("allowInsecure", "1"))
+        if ech:
+            q.append(("ech", ech))
+        if pin:
+            q.append(("pcs", pin))
+        if c.get("verifyPeerCertByName"):
+            q.append(("vcn", c["verifyPeerCertByName"]))
     if net == "grpc":
-        q += [("serviceName", path), ("mode", "gun"), ("authority", host)]
+        q += [("serviceName", path), ("mode", grpc_mode), ("authority", grpc_authority or hh or host)]
     elif path:
         q.append(("path", path))
     if net == "xhttp":
-        q.append(("mode", "auto"))
+        q.append(("mode", xmode))
+        if xhttp_extra_json:
+            q.append(("extra", xhttp_extra_json))
+    if raw_http:
+        q.append(("headerType", "http"))
+        if c.get("rawHttpPath"):
+            q.append(("path", c["rawHttpPath"]))
+    if not raw_http and proto == "vless" and tls and net == "tcp" and c.get("flow"):
+        q.append(("flow", c["flow"]))
     query = "&".join(f"{k}={quote(v, safe='')}" for k, v in q)
     ident = uid if proto == "vless" else password
     return f"{proto}://{ident}@{dial}:{c['port']}?{query}#{quote(remark, safe='')}"
+
+
+def _clean_builtin_slots(raw: Any) -> dict[str, dict]:
+    if not isinstance(raw, dict):
+        return {}
+    slots = {}
+    for key, value in list(raw.items())[:96]:
+        if not isinstance(value, dict) or not re.fullmatch(
+            r"(?:vless|vmess|trojan|ssh)\|(?:tcp|ws|xhttp|httpupgrade|grpc|reality-tcp|reality-xhttp)\|(?:tls|ntls)(?:\|(?:auto|packet-up|stream-up|stream-one))?", key,
+        ):
+            continue
+        slot = {}
+        for field in ("address", "host", "sni"):
+            host = str(value.get(field) or "").strip().lower()
+            if _CFG_HOST_RE.fullmatch(host) and not _is_private_host(host):
+                slot[field] = host
+        if value.get("allowInsecure") is True:
+            slot["allowInsecure"] = True
+        slots[key] = slot
+    return slots
+
+
+def _builtin_slot(node: dict, protocol: str, network: str, tls: bool, mode: str = "") -> dict:
+    slots = node.get("builtins") or {}
+    base = f"{protocol}|{network}|{'tls' if tls else 'ntls'}"
+    return slots.get(f"{base}|{mode}", slots.get(base, {})) if mode else slots.get(base, {})
 
 
 def _fleet_nodes_all() -> list[dict[str, Any]]:
@@ -3093,6 +3457,7 @@ def _fleet_nodes_all() -> list[dict[str, Any]]:
         out.append({
             "id": str(n.get("id") or host),
             "host": host,
+            "builtins": _clean_builtin_slots(n.get("builtins")),
             "label": str(n.get("label") or "").strip(),
             "country": str(n.get("country") or "").strip(),
             "master": bool(n.get("master")),
@@ -3250,17 +3615,21 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
         def emit(net: str, sec: str, port: int, mode: str = "", *, label: str = "",
                  remark: str = "", link: str = "", reality_sni: str = "") -> None:
             tls = sec == "tls"
+            slot = _builtin_slot(n, proto, net, tls, mode)
+            slot_host = slot.get("host") or host
+            sni = slot.get("sni") or slot_host
             dial = (reality.get("directAddress") or host) if net == "tcp" or net in _REALITY_TRANSPORTS else host
+            dial = slot.get("address") or dial
             if not link:
                 tag = remark or _profile_remark(proto, username, net, tls=tls, port=port,
                                                 mode=mode, host=host, node=node_label)
                 if proto == "vmess":
-                    link = _vmess_link_tcp(username, host, port, uid, tls=tls, network=net,
-                                           mode=mode, address=dial, sni=host if tls else "",
+                    link = _vmess_link_tcp(username, slot_host, port, uid, tls=tls, network=net,
+                                           mode=mode, address=dial, sni=sni if tls else "",
                                            remark=tag, flow=(a.get("flow") or ""))
                 else:
-                    link = _xray_uri(proto, username, host, port, uid, tls=tls, network=net,
-                                     mode=mode, address=dial, sni=host if tls else "",
+                    link = _xray_uri(proto, username, slot_host, port, uid, tls=tls, network=net,
+                                     mode=mode, address=dial, sni=sni if tls else "",
                                      remark=tag, flow=(a.get("flow") or ""))
             transport_label = {"ws": "WS", "xhttp": "xHTTP", "httpupgrade": "HTTPUpgrade",
                                "tcp": "TCP", "grpc": "gRPC",
@@ -3277,9 +3646,9 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                 "network": net,
                 "security": "reality" if net.startswith("reality") else ("tls" if tls else "none"),
                 "mode": mode,
-                "host": host,
+                "host": slot_host,
                 "address": dial,
-                "sni": reality_sni or (host if tls else ""),
+                "sni": reality_sni or (sni if tls else ""),
                 "port": port,
                 "path": _xray_path(proto, "xhttp", "stream-one") if net == "reality-xhttp" else _xray_path(proto, net, mode),
                 "link": link,
@@ -3301,7 +3670,9 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                 kind = "TCP" if net == "reality-tcp" else "XHTTP - stream-one"
                 label = f"{node_label} - VLESS - {kind} - REALITY - {username}".strip()
                 try:
-                    link = _reality_uri(username, reality.get("directAddress") or host, uid, net, hop,
+                    slot = _builtin_slot(n, proto, net, True, "stream-one" if net == "reality-xhttp" else "")
+                    link = _reality_uri(username, slot.get("address") or reality.get("directAddress") or host, uid, net,
+                                        {**hop, "host": slot.get("host")},
                                         flow=str(a.get("flow") or ""), remark=label)
                 except Exception:
                     continue
@@ -3456,8 +3827,13 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
     proto = a["protocol"]
 
 
+    local_profiles = next((node for node in _fleet_nodes_all() if node.get("master") or node.get("id") == LOCAL_NODE_ID), {})
+
     def _mk(port: int, tls: bool, network: str, mode: str = ""):
         dial_host, origin_host = _xray_dial_and_origin(proto, network, tls)
+        slot = _builtin_slot(local_profiles, proto, network, tls, mode)
+        origin_host = slot.get("host") or origin_host
+        sni = slot.get("sni") or origin_host
         remark = _profile_remark(proto, a["username"], network, tls=tls, port=port,
                                  mode=mode, host=origin_host)
         link_dial_host = _xray_link_dial(dial_host, origin_host, network, tls)
@@ -3465,13 +3841,15 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
             direct = _reality_for_node(LOCAL_NODE_ID).get("directAddress")
             if direct:
                 link_dial_host = dial_host = direct
+        if slot.get("address"):
+            link_dial_host = dial_host = slot["address"]
         if proto == "vmess":
             link = _vmess_link_tcp(a["username"], origin_host, port, uid, tls=tls, network=network,
-                                   mode=mode, address=link_dial_host, sni=origin_host, remark=remark,
+                                   mode=mode, address=link_dial_host, sni=sni, remark=remark,
                              flow=(a.get("flow") or ""))
         else:
             link = _xray_uri(proto, a["username"], origin_host, port, uid, tls=tls, network=network,
-                             mode=mode, address=link_dial_host, sni=origin_host, remark=remark,
+                             mode=mode, address=link_dial_host, sni=sni, remark=remark,
                              flow=(a.get("flow") or ""))
         transport_label = {"ws": "WS", "xhttp": "xHTTP", "httpupgrade": "HTTPUpgrade", "tcp": "TCP", "grpc": "gRPC", "reality-tcp": "REALITY (TCP)", "reality-xhttp": "REALITY (xHTTP)"}[network]
         sec = "TLS" if tls else "nTLS"
@@ -3484,7 +3862,7 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
             "node": node_display_label(origin_host),
             "network": network, "security": "tls" if tls else "none",
             "mode": mode,
-            "host": origin_host, "address": dial_host, "sni": origin_host if tls else "",
+            "host": origin_host, "address": dial_host, "sni": sni if tls else "",
             "port": port, "path": _xray_path(proto, network, mode),
             "link": link, "text": link,
         }
@@ -3650,16 +4028,20 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         if network == "tcp" and not a.get("cdnOnly"):
             facts = _reality_for_node(fnode["id"], tuple(fnode.get("aliases") or ()))
             dial = facts.get("directAddress") or nhost
+        slot = _builtin_slot(fnode, proto, network, tls, mode)
+        dial = slot.get("address") or dial
+        endpoint_host = slot.get("host") or nhost
+        sni = slot.get("sni") or endpoint_host
         nlabel = fnode["label"] or node_display_label(nhost)
         remark = _profile_remark(proto, a["username"], network, tls=tls, port=port,
                                  mode=mode, host=nhost, node=nlabel)
         if proto == "vmess":
-            link = _vmess_link_tcp(a["username"], nhost, port, uid, tls=tls, network=network,
-                                   mode=mode, address=dial, sni=nhost, remark=remark,
+            link = _vmess_link_tcp(a["username"], endpoint_host, port, uid, tls=tls, network=network,
+                                   mode=mode, address=dial, sni=sni, remark=remark,
                              flow=(a.get("flow") or ""))
         else:
-            link = _xray_uri(proto, a["username"], nhost, port, uid, tls=tls, network=network,
-                             mode=mode, address=dial, sni=nhost, remark=remark,
+            link = _xray_uri(proto, a["username"], endpoint_host, port, uid, tls=tls, network=network,
+                             mode=mode, address=dial, sni=sni, remark=remark,
                              flow=(a.get("flow") or ""))
         label = f"{proto.upper()} · {_TP_LABEL.get(network, network.upper())}"
         if mode:
@@ -3668,7 +4050,7 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         return {
             "label": label, "node": nlabel, "nodeId": fnode["id"],
             "network": network, "security": "tls" if tls else "none", "mode": mode,
-            "host": nhost, "address": dial, "sni": nhost if tls else "",
+            "host": endpoint_host, "address": dial, "sni": sni if tls else "",
             "port": port, "path": _xray_path(proto, network, mode),
             "link": link, "text": link,
         }
@@ -3744,13 +4126,13 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
 
     # ---- REALITY (VLESS only, :443, only for nodes that reported keys) ------
     if proto == "vless" and not cdn_only and (allowed & set(_REALITY_TRANSPORTS)):
-        _r_targets: list[tuple[str, str, str, tuple[str, ...]]] = []
+        _r_targets: list[tuple[str, str, str, tuple[str, ...], dict]] = []
         if _fleet_local_allowed(a):
             _lh = _xray_origin_host(proto) or host
-            _r_targets.append((LOCAL_NODE_ID, _lh, node_display_label(_lh), ()))
+            _r_targets.append((LOCAL_NODE_ID, _lh, node_display_label(_lh), (), local_profiles))
         for fnode in _fleet_nodes_for_account(a, _local_hosts):
-            _r_targets.append((fnode["id"], fnode["host"], fnode["label"] or node_display_label(fnode["host"]), tuple(fnode.get("aliases") or ())))
-        for _nid, _nhost, _nlabel, _aliases in _r_targets:
+            _r_targets.append((fnode["id"], fnode["host"], fnode["label"] or node_display_label(fnode["host"]), tuple(fnode.get("aliases") or ()), fnode))
+        for _nid, _nhost, _nlabel, _aliases, _rnode in _r_targets:
             _rp = _reality_for_node(_nid, _aliases)
             dial = (_rp.get("directAddress") if not a.get("cdnOnly") else None) or _nhost
             for network in _REALITY_TRANSPORTS:
@@ -3759,14 +4141,16 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
                     continue
                 kind = "TCP" if network == "reality-tcp" else "xHTTP · stream-one"
                 remark = f"{_nlabel} - VLESS - {kind} - REALITY - {a['username']}"
-                link = _reality_uri(a["username"], dial, uid, network, hop,
+                slot = _builtin_slot(_rnode, proto, network, True, "stream-one" if network == "reality-xhttp" else "")
+                endpoint = slot.get("address") or dial
+                link = _reality_uri(a["username"], endpoint, uid, network, {**hop, "host": slot.get("host")},
                                     flow=(a.get("flow") or ""), remark=remark)
                 port = hop.get("port") or 443
                 out.append({
                     "label": f"VLESS · {kind} · REALITY :{port}", "node": _nlabel, "nodeId": _nid,
                     "network": network, "security": "reality",
                     "mode": "stream-one" if network == "reality-xhttp" else "",
-                    "host": _nhost, "address": dial, "sni": hop["serverName"], "port": port,
+                    "host": slot.get("host") or _nhost, "address": endpoint, "sni": hop["serverName"], "port": port,
                     "path": _xray_path("vless", "xhttp", "stream-one") if network == "reality-xhttp" else "",
                     "link": link, "text": link,
                 })
@@ -5758,12 +6142,12 @@ def _ipt_chain_bytes(chain: str) -> int:
 def _ssh_ensure_accounting(username: str) -> None:
     """Ensure iptables AS_/ASI_ chains and OUTPUT/INPUT jumps exist for an SSH
     panel user. Safe to call on every tick — all commands are idempotent.
-    Handles both the primary `grvpn-<user>` account and the legacy `<user>`
-    alias, feeding both UIDs into the same per-user counting chain."""
+    Handles the canonical login, legacy prefixed logins and the legacy plain
+    `<user>` alias, feeding every UID into the same per-user counting chain."""
     key = username[:20]
     chain_out = f"AS_{key}"
     chain_in = f"ASI_{key}"
-    candidates = [ssh_login_username(username), f"grvpn-{username}", username]
+    candidates = list(dict.fromkeys([*ssh_login_names(username), username]))
     uids: list[int] = []
     for u in candidates:
         try:
@@ -9871,6 +10255,14 @@ def accounts_list(
         a = {
             "id": r["id"], "protocol": r["protocol"] or "ssh",
             "username": uname,
+            # Login handle the client types. SSH accounts log in with the
+            # prefixed Linux name, not the panel username — the accounts page
+            # matches presence/sessions and traffic by this handle.
+            "loginUsername": (
+                ssh_login_username(uname)
+                if (r["protocol"] or "ssh") == "ssh"
+                else uname
+            ),
             "password": r["password"], "uuid": r["uuid"],
             "accountUuid": r["account_uuid"] or r["uuid"],
             "createdAt": r["created_at"] or "", "expiresAt": r["expires_at"] or "",
@@ -13401,6 +13793,14 @@ def _links_with_unique_names(profiles: list[dict]) -> list[str]:
 
 
 
+def _profile_mux_mode(p: dict) -> tuple[str, int | None]:
+    mode = _clean_cfg_toggle(p.get("muxMode"))
+    if mode != "on":
+        return mode, None
+    concurrency = _clean_cfg_opt_int(p.get("muxConcurrency"), 1, 128)
+    return "on", concurrency if concurrency is not None else _CFG_DEFAULT_MUX_CONCURRENCY
+
+
 def _clash_scalar(value) -> str:
     """Serialize a Python value into a Clash (YAML flow) scalar."""
     if isinstance(value, bool):
@@ -13582,6 +13982,15 @@ def _sub_clash_yaml(profiles: list[dict], title: str) -> str:
                 _clash_security(proxy, q, server)
             else:
                 continue
+            mux_mode, mux_concurrency = _profile_mux_mode(p)
+            if mux_mode == "on":
+                proxy["smux"] = {
+                    "enabled": True,
+                    "protocol": "smux",
+                    "max-streams": mux_concurrency,
+                }
+            elif mux_mode == "off":
+                proxy["smux"] = {"enabled": False}
             if not proxy.get("server"):
                 continue
             proxies.append("  - " + _clash_scalar(proxy))
@@ -13636,7 +14045,21 @@ def _sub_singbox_json(profiles: list[dict], title: str) -> str:
         if not link:
             continue
         name = _unique_proxy_name(_profile_proxy_name(p), used)
-        outs.append({"tag": name, "type": "shadowsocks" if link.startswith("ss://") else link.split("://",1)[0], "raw": link})
+        outbound: dict[str, Any] = {
+            "tag": name,
+            "type": "shadowsocks" if link.startswith("ss://") else link.split("://", 1)[0],
+            "raw": link,
+        }
+        mux_mode, mux_concurrency = _profile_mux_mode(p)
+        if mux_mode == "on":
+            outbound["multiplex"] = {
+                "enabled": True,
+                "protocol": "smux",
+                "max_streams": mux_concurrency,
+            }
+        elif mux_mode == "off":
+            outbound["multiplex"] = {"enabled": False}
+        outs.append(outbound)
     return json.dumps({"title": title, "outbounds": outs}, indent=2)
 
 
@@ -21579,7 +22002,7 @@ def _reset_account_traffic(aid: str) -> Optional[str]:
     """Reset the counter and update last_reset_at. Preserves account_traffic
     and account_rate_samples so historical charts/stats stay intact."""
     with db() as c:
-        r = c.execute("SELECT username FROM accounts WHERE id = ?", (aid,)).fetchone()
+        r = c.execute("SELECT username, protocol FROM accounts WHERE id = ?", (aid,)).fetchone()
         if not r:
             return None
         # Reset counter, refresh reset timestamp, and lift any quota-triggered
@@ -21594,6 +22017,7 @@ def _reset_account_traffic(aid: str) -> Optional[str]:
             (datetime.now(timezone.utc).isoformat(), aid),
         )
         name = r["username"]
+        protocol = (r["protocol"] or "").lower()
     # Reset means "from now on": re-pin the Xray counter baseline so the next
     # tick does not immediately re-credit pre-reset bytes.
     try: _xray_baseline_rebase([name, str(aid)])
@@ -21603,7 +22027,10 @@ def _reset_account_traffic(aid: str) -> Optional[str]:
     # pre-reset total until the user burns through it again.
     try:
         _load_node_usage_state()
-        _rebase_node_user_totals({name, ssh_login_username(name), f"grvpn-{name}"})
+        names = {name, str(aid)}
+        if protocol == "ssh":
+            names.update(ssh_login_names(name, aid))
+        _rebase_node_user_totals(names)
     except Exception as _e:
         print(f"node-ledger-rebase-reset-failed: {_e}", flush=True)
     return name
@@ -24844,6 +25271,10 @@ async def node_local_apply(request: Request, _: str = Depends(require_auth)):
     if _local_agent_active():
         _set_node_user_set(LOCAL_NODE_ID, body, str(body.get("usersRev") or ""))
         return {"ok": True, "queued": True}
+    policy = body.get("policy")
+    if isinstance(policy, dict) and policy.get("xrayRuleSet"):
+        _set_node_user_set(LOCAL_NODE_ID, body, str(body.get("usersRev") or ""))
+        return {"ok": False, "error": "The local node agent must be online to apply Xray rule sets"}
     if any(u.get("outboundId") for group in ("xray", "ssh") for u in (body.get(group) or []) if isinstance(u, dict)):
         _set_node_user_set(LOCAL_NODE_ID, body, str(body.get("usersRev") or ""))
         return {"ok": False, "error": "The local node agent must be online to apply account routing"}
@@ -24964,6 +25395,7 @@ async def fleet_sub_nodes(request: Request, _: str = Depends(require_auth)):
                 "country": str(n.get("country") or "")[:8],
                 "master": bool(n.get("master")),
                 "aliases": [str(x)[:128] for x in (n.get("aliases") or []) if str(x).strip()][:8],
+                "builtins": _clean_builtin_slots(n.get("builtins")),
                 "countryName": str(n.get("countryName") or "")[:64],
                 "flag": str(n.get("flag") or "")[:16],
                 "city": str(n.get("city") or "")[:64],
@@ -26644,6 +27076,106 @@ def xray_install(body: XrayInstall, user: str = Depends(require_auth)):
     if not ok:
         raise HTTPException(500, f"install failed: {p.stderr[-400:]}")
     return {"ok": True, "version": _xray_bin_version()}
+
+
+def _xray_norm(v: str) -> str:
+    return str(v or "").strip().lstrip("v")
+
+
+def _xray_restart_and_wait(timeout: float = 20.0) -> bool:
+    try:
+        r = subprocess.run(["systemctl", "restart", "xray"], capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            return False
+    except Exception:
+        return False
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            st = subprocess.run(["systemctl", "is-active", "xray"], capture_output=True, text=True, timeout=5).stdout.strip()
+        except Exception:
+            st = ""
+        if st == "active":
+            return True
+        time.sleep(0.5)
+    return False
+
+
+@app.post("/xray/upgrade")
+def xray_upgrade(body: XrayInstall, user: str = Depends(require_auth)):
+    """Swap only the master Xray binary (config untouched), validating the
+    config and service health, and restoring the previous binary on failure."""
+    raw = body.version.strip()
+    if not _re_xray.match(r"^(latest|v?\d+\.\d+\.\d+)$", raw):
+        raise HTTPException(400, "invalid version tag")
+    want = raw.lstrip("v") if raw != "latest" else "latest"
+    binary = Path("/usr/local/bin/xray")
+    cfg = Path("/usr/local/etc/xray/config.json")
+    backup = Path(tempfile.gettempdir()) / ("xray-backup-%d" % os.getpid())
+    before = _xray_bin_version()
+    with _XRAY_ADMIN_LOCK:
+        had_binary = binary.exists()
+        if had_binary:
+            try:
+                shutil.copy2(binary, backup)
+            except OSError as exc:
+                raise HTTPException(500, f"cannot back up current xray: {exc}") from exc
+        script = (
+            "set -o pipefail; "
+            "curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh "
+            "| bash -s -- install --version %s" % shlex.quote(want)
+        )
+        try:
+            p = subprocess.run(["bash", "-lc", script], capture_output=True, text=True, timeout=600)
+            out = (p.stdout or "") + (p.stderr or "")
+        except subprocess.TimeoutExpired as exc:
+            out = "installer timed out"
+            log("system", "xray.upgrade", out, actor=user, target=want, level="error")
+            if had_binary and backup.exists():
+                try:
+                    shutil.copy2(backup, binary)
+                    binary.chmod(0o755)
+                    _xray_restart_and_wait(10.0)
+                except Exception:
+                    pass
+            backup.unlink(missing_ok=True)
+            raise HTTPException(504, "Xray installer timed out") from exc
+        after = _xray_bin_version()
+        problems: list[str] = []
+        if p.returncode != 0:
+            problems.append("installer exited with code %d" % p.returncode)
+        if want != "latest" and _xray_norm(after) != want:
+            problems.append("installer finished but version is %s" % (after or "unknown"))
+        if cfg.exists():
+            try:
+                t = subprocess.run(["/usr/local/bin/xray", "run", "-test", "-config", str(cfg)],
+                                   capture_output=True, text=True, timeout=30)
+                if t.returncode != 0:
+                    problems.append("config check failed: %s" % ((t.stderr or t.stdout or "").strip()[-600:] or "unknown"))
+            except Exception as exc:
+                problems.append("config check failed: %s" % exc)
+        if not problems and not _xray_restart_and_wait(20.0):
+            problems.append("xray did not come back up after restart")
+        if problems:
+            err = "; ".join(problems)
+            rolled = False
+            if had_binary and backup.exists():
+                try:
+                    shutil.copy2(backup, binary)
+                    binary.chmod(0o755)
+                    _xray_restart_and_wait(15.0)
+                    rolled = _xray_norm(_xray_bin_version()) == _xray_norm(before)
+                except Exception as exc:
+                    err += "; rollback failed: %s" % exc
+            backup.unlink(missing_ok=True)
+            if rolled:
+                err += " (rolled back to %s)" % before
+            log("system", "xray.upgrade", (err + "\n" + out)[-4000:], actor=user, target=want, level="error")
+            raise HTTPException(500, err)
+        backup.unlink(missing_ok=True)
+    log("audit", "xray.upgrade", out[-4000:] or "Xray upgraded",
+        actor=user, target=want, level="info")
+    return {"ok": True, "before": before, "after": after, "log": "\n".join(out.strip().splitlines()[-25:])}
 
 
 @app.get("/xray/logs")

@@ -1,6 +1,13 @@
 import sshNamespace from "../../node/agent/ssh-namespace.json";
 
 const LOGIN_PREFIX = sshNamespace.loginPrefix;
+const LEGACY_PREFIXES = Array.from(
+  new Set(
+    [sshNamespace.previousPrefix, ...(sshNamespace.legacyPrefixes ?? []), "grvpn-"].filter(
+      (prefix): prefix is string => !!prefix && prefix !== LOGIN_PREFIX,
+    ),
+  ),
+);
 
 function sha256Hex(input: string): string {
   const K = [
@@ -55,7 +62,7 @@ function sha256Hex(input: string): string {
 function stripPrefix(value: string): string {
   let v = String(value ?? "").trim();
   while (true) {
-    const prefix = [LOGIN_PREFIX, sshNamespace.previousPrefix].find((candidate) =>
+    const prefix = [LOGIN_PREFIX, ...LEGACY_PREFIXES].find((candidate) =>
       v.toLowerCase().startsWith(candidate),
     );
     if (!prefix) break;
@@ -68,19 +75,33 @@ function sanitize(value: string): string {
   return stripPrefix(value).replace(/[^A-Za-z0-9_-]/g, "-") || "user";
 }
 
-function capped(base: string): string {
-  const raw = `${LOGIN_PREFIX}${base}`;
+function capped(base: string, prefix = LOGIN_PREFIX): string {
+  const raw = `${prefix}${base}`;
   if (raw.length <= 32) return raw;
-  const keep = 32 - LOGIN_PREFIX.length - 9;
-  return `${LOGIN_PREFIX}${base.slice(0, keep)}-${sha256Hex(base).slice(0, 8)}`;
+  const keep = 32 - prefix.length - 9;
+  return `${prefix}${base.slice(0, keep)}-${sha256Hex(base).slice(0, 8)}`;
 }
 
 export function sshLoginName(username: string, _accountId?: string): string {
   return capped(sanitize(username));
 }
 
-export function sshLoginNames(username?: string, _accountId?: string): string[] {
-  return username ? [capped(sanitize(username))] : [];
+export function sshLoginNames(username?: string, accountId?: string): string[] {
+  if (!username) return [];
+  const base = sanitize(username);
+  const names = [LOGIN_PREFIX, ...LEGACY_PREFIXES].map((prefix) => capped(base, prefix));
+  const ident = String(accountId ?? "").trim();
+  if (ident) {
+    const idBase = sanitize(ident);
+    if (idBase) names.push(capped(idBase, "grvpn-"));
+  }
+  return Array.from(new Set(names));
+}
+
+/** Bare sanitized username after stripping any login prefix (no prefix). */
+export function sshLoginStem(username?: string): string {
+  if (!String(username ?? "").trim()) return "";
+  return sanitize(String(username));
 }
 
 export function sshUsername(username: string): string {

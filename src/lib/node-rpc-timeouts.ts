@@ -41,7 +41,11 @@ export const METHOD_TIMEOUT_MS: Record<string, number> = {
   // The official Xray installer downloads + unpacks a release, then restarts
   // the service - minutes on a small node, never the 15 s default.
   "xray.install": 300_000,
+  "xray.vlessenc": 30_000,
+  "xray.profile_keys": 25_000,
   "xray.version": 30_000,
+  "xray.asset_chunk": 55_000,
+  "xray.profile_check": 50_000,
   "agent.stop": 30_000,
   // Starts a detached job on the node; the node answers right away.
   "service.manage": 30_000,

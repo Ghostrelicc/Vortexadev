@@ -11,10 +11,13 @@ import { agentRead } from "@/lib/agent-read.server";
 import { agentFetch, internalAgentCall, type AgentCall } from "@/lib/fleet.server";
 import { loadEntries } from "@/lib/db/panel-state.repo.server";
 import { resolveTorrentBlock } from "@/lib/node-routing-store";
+import { kvGet } from "@/lib/panel-store.server";
+import { effectiveXrayRuleSet, XRAY_RULE_SETS_KEY, type XrayRuleSet, type XrayRuleSetScopes } from "@/lib/xray-rule-sets";
 
 const ROUTING_KEY = "grvpn.node-routing.v1";
 
 export interface NodePolicy {
+  xrayRuleSet?: XrayRuleSet;
   ports: { tcp: string[]; udp: string[] };
   dns: { primary: string; secondary: string; blockDoh: boolean };
   outbounds: Array<{ id: string; name: string; kind: string; config: Record<string, unknown> }>;
@@ -85,8 +88,10 @@ export async function buildNodePolicyServer(
 
   // A node's blocklist is the global list plus its own additions, de-duped.
   const domains = new Set<string>([...(blocklist?.domains ?? []), ...(nodeBlock?.domains ?? [])]);
+  const xrayRuleSet = effectiveXrayRuleSet(kvGet(`panel:kv:${XRAY_RULE_SETS_KEY}`) as XrayRuleSetScopes | null, nodeId);
 
   return {
+    ...(xrayRuleSet.domains.length || xrayRuleSet.ips.length || xrayRuleSet.autoRefresh ? { xrayRuleSet } : {}),
     ports: {
       tcp: override.ports?.tcp ?? ports?.tcp ?? [],
       udp: override.ports?.udp ?? ports?.udp ?? [],

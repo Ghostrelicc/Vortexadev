@@ -1,4 +1,4 @@
-import { sshLoginName } from "@/lib/ssh-login";
+import { sshLoginNames } from "@/lib/ssh-login";
 import type { AppliedNodeReport } from "@/lib/node-applied.functions";
 
 export type DeliveryAccount = { id?: string; uuid?: string; accountUuid?: string; username?: string; protocol?: string };
@@ -14,7 +14,7 @@ export function accountDelivery(report: AppliedNodeReport | undefined, account: 
     const identity = [account.id, account.uuid, account.accountUuid].some((id) => id && ids.has(clean(id)));
     const lists = plane ? [source.users[plane]] : Object.values(source.users);
     const name = clean(account.username);
-    const names = new Set([name, plane === "ssh" && name ? sshLoginName(name) : ""].filter(Boolean));
+    const names = new Set([name, ...(plane === "ssh" && name ? sshLoginNames(name) : [])].filter(Boolean));
     if ((identity && !plane) || lists.some((list) => list.some((user) => names.has(clean(user))))) return "pushed";
     // The node confirmed this exact account id on a plane that serves users:
     // a renamed/handle-mismatched username must not show "not delivered".

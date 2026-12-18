@@ -7,6 +7,7 @@ import re
 import pathlib
 import shutil
 import subprocess
+import threading
 import time
 
 
@@ -450,9 +451,14 @@ def _filter_custom_ports(policy: dict | None) -> dict | None:
     cfgs, errors = xray_config.custom_configs_detailed(policy)
     keep: list[dict] = []
     for c in cfgs:
+        fallback_ports = [rule["port"] for rule in c["advancedTransport"].get("inbound", {}).get("fallbacks", []) if "port" in rule]
+        unavailable = next((port for port in fallback_ports if _port_owner(port) != "nginx"), None)
+        if unavailable is not None:
+            errors[c["id"]] = f"Fallback port {unavailable} must belong to a running Nginx listener"
+            continue
         if not c.get("shared"):
             owner = _port_owner(c["port"])
-            if owner and owner != "xray":
+            if owner and owner != "xray" and not (owner == "nginx" and c.get("directFrontend")):
                 errors[c["id"]] = f"config {c.get('name') or c['id']!r}: port {c['port']} is in use by {owner}"
                 continue
             if c["port"] not in _opened_ports:
@@ -487,14 +493,93 @@ def _finalize_status(ok: bool, err: str = "") -> None:
 
 POLICY_SNAPSHOT = pathlib.Path("/usr/local/etc/xray/policy.json")
 
+def profile_check(body: dict) -> dict:
+    from . import nginx, xray_config
 
-def config_valid(path: "pathlib.Path | str | None" = None) -> tuple[bool, str]:
+    profile = body.get("profile")
+    if not isinstance(profile, dict) or type(profile.get("port")) is not int:
+        return {"ok": True, "ready": False, "errors": ["Invalid profile"]}
+    cid, port = profile.get("id"), profile["port"]
+    if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", cid) or not 1 <= port <= 65535:
+        return {"ok": True, "ready": False, "errors": ["Invalid profile ID or port"]}
+    try:
+        policy = json.loads(POLICY_SNAPSHOT.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        policy = {}
+    try:
+        users = json.loads(POLICY_SNAPSHOT.with_name("users.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        users = []
+    try:
+        live = json.loads(CFG_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        live = {}
+    saved = [item for item in policy.get("customConfigs", []) if isinstance(item, dict) and item.get("id") != cid]
+    prior = next((item for item in policy.get("customConfigs", []) if isinstance(item, dict) and item.get("id") == cid), {})
+    for key in ("vlessDecryption", "echServerKey", "realityMldsaSeed"):
+        if prior.get(key):
+            profile[key] = prior[key]
+    errors = []
+    compiled, invalid = xray_config.custom_configs_detailed({**policy, "customConfigs": [*saved, profile]})
+    errors.extend(invalid.values())
+    selected = next((item for item in compiled if item["id"] == cid), None)
+    if selected and not selected.get("shared"):
+        owner = _port_owner(port)
+        current = any(item.get("tag") == f"cfg-{cid}" and item.get("port") == port for item in live.get("inbounds", []))
+        if owner and (owner != "xray" or not current) and not (owner == "nginx" and selected.get("directFrontend")):
+            errors.append(f"Port {port} is in use by {owner}. Enter another port or skip this node.")
+    routes = []
+    if selected:
+        if selected.get("directFrontend"):
+            try:
+                nginx.check_managed_ports({port})
+                routes.append({"match": "Exclusive Xray listener", "target": f"0.0.0.0:{port}"})
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                errors.append(str(error))
+        elif selected.get("nginxShared"):
+            routes.append({"match": f"Nginx :{port}{selected['path']}", "target": f"127.0.0.1:{selected['listenPort']}"})
+        try:
+            nginx.profile_routes(compiled)
+        except ValueError as error:
+            errors.append(str(error))
+        for rule in selected["advancedTransport"].get("inbound", {}).get("fallbacks", []):
+            target = next((item for item in compiled if item["id"] == rule.get("profile")), None)
+            target_port = target["port"] if target else rule.get("port")
+            if rule.get("port") is not None and _port_owner(target_port) != "nginx":
+                errors.append(f"Fallback port {target_port} must belong to a running Nginx listener.")
+            routes.append({"match": " · ".join(rule[key] for key in ("name", "alpn", "path") if rule.get(key)) or "Default",
+                           "target": f"127.0.0.1:{target_port}" if target_port else "Missing profile"})
+    nginx_ok, nginx_error = nginx.config_valid()
+    if not nginx_ok:
+        errors.append("Nginx configuration check failed: " + nginx_error)
+    if selected and not errors:
+        if selected["advancedTransport"].get("inbound", {}).get("reverseProxy") and not any(cid in u.get("configIds", []) for u in users):
+            users = [*users, {"username": "profile-check", "uuid": "00000000-0000-4000-8000-000000000001", "protocol": "vless", "configIds": [cid]}]
+        validation = {}
+        config = xray_config.build(users, {**policy, "customConfigs": [*saved, profile]}, build_errors=validation)
+        if cid in validation:
+            errors.append(validation[cid])
+        else:
+            with tempfile.NamedTemporaryFile(suffix=".json", mode="w", encoding="utf-8", delete=False) as file:
+                test_file = pathlib.Path(file.name)
+                json.dump(config, file)
+            try:
+                valid, detail = config_valid(test_file)
+                if not valid:
+                    errors.append("Xray configuration check failed: " + detail)
+            finally:
+                test_file.unlink(missing_ok=True)
+    return {"ok": True, "ready": not errors, "errors": errors, "routes": routes}
+
+
+def config_valid(path: "pathlib.Path | str | None" = None, *, asset_dir: pathlib.Path | None = None) -> tuple[bool, str]:
     """`xray run -test` on a config file. (True, "") when Xray accepts it."""
     if not shutil.which("xray"):
         return True, ""
     try:
+        env = {**os.environ, "XRAY_LOCATION_ASSET": str(asset_dir)} if asset_dir else None
         r = subprocess.run(["xray", "run", "-test", "-config", str(path or CFG_PATH)],
-                           capture_output=True, text=True, timeout=30, check=False)
+                           capture_output=True, text=True, timeout=30, check=False, env=env)
     except Exception as e:  # noqa: BLE001
         return False, str(e)
     return r.returncode == 0, (r.stderr or r.stdout or "").strip()[-1200:]
@@ -531,7 +616,7 @@ def apply_users(users: list[dict], policy: dict | None = None, *, keep_previous:
     every managed inbound (ws / xhttp / httpupgrade for vmess, vless, trojan)
     and place each user only on the transports the panel granted, then reload
     only when something actually changed."""
-    from . import svcoff, xray_config
+    from . import nginx, svcoff, xray_config
 
     if not shutil.which("xray") or svcoff.is_off("xray"):
         _pending_status[:] = [
@@ -540,21 +625,11 @@ def apply_users(users: list[dict], policy: dict | None = None, *, keep_previous:
             if isinstance(c, dict) and c.get("id") and c.get("enabled", True)
         ]
         _finalize_status(False)
+        if (policy or {}).get("xrayRuleSet"):
+            raise RuntimeError("Xray is disabled or unavailable on this node")
         return
 
     policy = _filter_custom_ports(policy)
-
-    # Keep a readable copy of what the panel pushed (debug / support). The
-    # policy is kept too so render-config.sh (path repair, updates) rebuilds
-    # the SAME config instead of a policy-less one.
-    try:
-        snap = pathlib.Path("/usr/local/etc/xray/users.json")
-        snap.parent.mkdir(parents=True, exist_ok=True)
-        snap.write_text(json.dumps(users or [], indent=2))
-        POLICY_SNAPSHOT.write_text(json.dumps(policy or {}, indent=2))
-        os.chmod(POLICY_SNAPSHOT, 0o600)
-    except Exception:
-        pass
 
     # Never replace a working runtime configuration with an invalid outbound
     # (most commonly a malformed WARP/WireGuard profile). Validate the exact
@@ -582,55 +657,68 @@ def apply_users(users: list[dict], policy: dict | None = None, *, keep_previous:
     except Exception as _e:
         print(f"[warn] reality key setup skipped: {_e}", flush=True)
     open_direct_ports(xray_config.front_ports())
-    changed = xray_config.write(users or [], policy or {})
-    if changed:
-        checked = subprocess.run(
-            ["xray", "run", "-test", "-config", str(CFG_PATH)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-        if checked.returncode != 0:
-            detail = (checked.stderr or checked.stdout or "Xray rejected generated configuration").strip()
-            # Restoring the previous file used to keep a STALE layout alive
-            # (e.g. one from an older agent without vless-ws/trojan-ws), so
-            # /stream and /media stayed "not listening" forever. Fall back to
-            # the core managed inbounds only — custom configs, WARP and
-            # routing extras are what normally break validation — so every
-            # built-in client path keeps listening.
-            if previous is None and not keep_previous and write_safe(users or []):
-                _finalize_status(False, detail[-300:])
-                print("[warn] xray config rejected; running core inbounds only: " + detail[-400:], flush=True)
-                restart()
-                raise RuntimeError("Xray is serving the fallback configuration: " + detail[-400:])
-            try:
-                if previous is None:
-                    CFG_PATH.unlink(missing_ok=True)
-                else:
-                    CFG_PATH.write_text(previous)
-            except Exception:
-                pass
-            _finalize_status(False, detail[-300:])
-            raise RuntimeError("Xray configuration rejected; previous configuration restored: " + detail[-1200:])
-    # A user we removed from the LIVE instance earlier (expired, over quota,
-    # device ban) and that is servable again must be restored even when the
-    # generated config is byte-identical — otherwise the account stays dead on
-    # this node while working everywhere else, until the next unrelated push.
+    profiles, _ = xray_config.custom_configs_detailed(policy)
+    changed = False
+    port_change = False
     returning = _emails_for(
         [str((u or {}).get("username") or "") for u in users or []], users
     ) & _live_dropped
-    # A privilege repair also needs a restart, even when the config is
-    # byte-identical: without CAP_NET_ADMIN the running process is still
-    # dropping every SO_MARK and no speed cap is being enforced.
-    if ensure_privileges() or changed or returning or not is_up():
-        restart()
-        if not wait_until_up():
-            if previous is not None and changed:
-                CFG_PATH.write_text(previous, encoding="utf-8")
-                restart()
-            _finalize_status(False, "Xray did not start after applying the configuration")
-            raise RuntimeError("Xray did not start after applying the configuration")
+
+    def validate_candidate(path):
+        if profiles:
+            valid, detail = nginx.config_valid()
+            if not valid:
+                return False, "Nginx configuration check failed: " + detail
+        return config_valid(path)
+
+    def validate_takeover():
+        nginx_ok, nginx_detail = nginx.config_valid()
+        if not nginx_ok:
+            raise ValueError("Nginx configuration check failed: " + nginx_detail)
+        validation = {}
+        config = xray_config.build(users or [], policy or {}, build_errors=validation)
+        if validation:
+            raise ValueError(next(iter(validation.values())))
+        with tempfile.NamedTemporaryFile(suffix=".json", mode="w", encoding="utf-8", delete=False) as file:
+            candidate = pathlib.Path(file.name)
+            json.dump(config, file)
+        try:
+            valid, detail = config_valid(candidate)
+            if not valid:
+                raise ValueError(detail or "Xray rejected the port change")
+        finally:
+            candidate.unlink(missing_ok=True)
+
+    try:
+        with nginx.stage_managed_ports(profiles, _port_owner, validate_takeover) as port_change:
+            with nginx.stage_profile_routes(profiles):
+                changed = xray_config.write(users or [], policy or {}, validate=validate_candidate)
+                if ensure_privileges() or changed or returning or not is_up():
+                    restart()
+                    if not wait_until_up():
+                        raise RuntimeError("Xray did not start after applying the configuration")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        detail = str(error)
+        _finalize_status(False, detail[-300:])
+        if previous is not None and changed:
+            CFG_PATH.write_text(previous, encoding="utf-8")
+            restart()
+        elif previous is None and not keep_previous and write_safe(users or []):
+            restart()
+            raise RuntimeError("Xray is serving the fallback configuration: " + detail[-400:]) from error
+        if port_change:
+            nginx.restart()
+        raise RuntimeError("Profile configuration rejected: " + detail[-1200:]) from error
+    for path, payload in ((POLICY_SNAPSHOT.with_name("users.json"), users or []), (POLICY_SNAPSHOT, policy or {})):
+        pending = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as handle:
+                pending = pathlib.Path(handle.name)
+                json.dump(payload, handle, indent=2)
+            pending.replace(path)
+        except OSError:
+            if pending is not None:
+                pending.unlink(missing_ok=True)
     _live_dropped.difference_update(returning)
     _finalize_status(True)
 
@@ -669,14 +757,72 @@ def list_versions(limit: int = 30) -> list[str]:
         return []
 
 
-def install_version(tag: str) -> dict:
-    """Install (upgrade or downgrade) Xray-core to `tag`. Returns a result dict
-    with the version before/after plus installer output tail."""
-    before = version()
-    want = (tag or "").strip().lstrip("v")
-    if not want:
-        return {"ok": False, "error": "no version given", "before": before, "after": before}
+def vlessenc() -> dict:
+    """Generate VLESS Encryption client/server token pairs with this node's
+    Xray binary (`xray vlessenc`). Every pair the command prints is returned;
+    the preferred choice is the post-quantum ML-KEM-768 pair when present."""
+    import re
+    if not shutil.which("xray"):
+        return {"ok": False, "error": "Xray is not installed on this node", "pairs": []}
+    try:
+        r = subprocess.run(["xray", "vlessenc"], capture_output=True, text=True, timeout=25)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "xray vlessenc failed: %s" % type(e).__name__, "pairs": []}
+    out = (r.stdout or "") + "\n" + (r.stderr or "")
+    tokens = list(re.finditer(r'"(decryption|encryption)"\s*:\s*"([^"]+)"', out))
+    pairs: list[dict] = []
+    pending: tuple[str, int] | None = None
+    for m in tokens:
+        kind, val = m.group(1), m.group(2).strip()
+        if kind == "decryption":
+            pending = (val, m.start())
+        elif pending:
+            dec, start = pending
+            head = out[max(0, start - 400):start]
+            mk = head.rfind("ML-KEM-768")
+            x2 = head.rfind("X25519")
+            label = "ML-KEM-768" if mk > x2 else ("X25519" if x2 >= 0 else "")
+            pairs.append({"decryption": dec, "encryption": val, "label": label})
+            pending = None
+    if not pairs:
+        return {
+            "ok": False,
+            "error": "xray vlessenc returned no token pair (update Xray-core on this node)",
+            "pairs": [],
+        }
+    preferred = next((p for p in pairs if "ML-KEM" in p["label"]), pairs[0])
+    return {"ok": True, "pairs": pairs, "pair": preferred, "version": version()}
 
+
+def generate_profile_keys(kind: str, public_name: str = "") -> dict:
+    import re
+    if kind == "ech":
+        if not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", public_name):
+            return {"ok": False, "error": "Enter a valid ECH public hostname"}
+        args = ["tls", "ech", "--serverName", public_name]
+        pattern = r"ECH config list:\s*([A-Za-z0-9+/]+={0,2})\s*ECH server keys:\s*([A-Za-z0-9+/]+={0,2})"
+    elif kind == "mldsa65":
+        args = ["mldsa65"]
+        pattern = r"Seed:\s*([A-Za-z0-9_-]{43})\s+Verify:\s*([A-Za-z0-9_-]{2603})(?:\s|$)"
+    else:
+        return {"ok": False, "error": "Unsupported key type"}
+    try:
+        result = subprocess.run(["xray", *args], capture_output=True, text=True, timeout=20, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return {"ok": False, "error": "Xray could not generate keys on this node"}
+    match = re.search(pattern, result.stdout)
+    if not match:
+        return {"ok": False, "error": "Update Xray on this node to generate this key type"}
+    if kind == "ech":
+        return {"ok": True, "publicConfig": match[1], "serverKey": match[2]}
+    return {"ok": True, "seed": match[1], "verify": match[2]}
+
+
+_INSTALL_LOCK = threading.Lock()
+_XRAY_BIN = "/usr/local/bin/xray"
+
+
+def _run_xray_installer(want: str) -> tuple[int, str]:
     script = (
         "set -o pipefail; "
         "curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh "
@@ -709,18 +855,97 @@ def install_version(tag: str) -> dict:
     if rc != 0:
         try:
             r = subprocess.run(["bash", "-lc", script], capture_output=True, text=True, timeout=600)
+            rc = r.returncode
             out += (r.stdout or "") + (r.stderr or "")
         except Exception as e:  # noqa: BLE001
             out += "installer failed: %s\n" % e
-    log = out.strip().splitlines()[-25:]
-    restart()
-    after = version()
-    ok = after == want
-    return {
-        "ok": ok,
-        "before": before,
-        "after": after,
-        "requested": want,
-        "log": "\n".join(log),
-        "error": "" if ok else "installer finished but version is %s" % (after or "unknown"),
-    }
+    return rc, out
+
+
+def install_version(tag: str) -> dict:
+    """Install (upgrade or downgrade) Xray-core to `tag`.
+
+    The previous binary is kept as a rollback copy: if the installer does not
+    produce the requested version, the config no longer validates, or Xray does
+    not come back up, the old binary is restored and the service restarted so a
+    bad release can never leave a node offline. Returns before/after, log tail
+    and a rollback flag."""
+    before = version()
+    want = (tag or "").strip().lstrip("v")
+    if not want:
+        return {"ok": False, "error": "no version given", "before": before, "after": before, "rolledBack": False}
+    if not re.fullmatch(r"[0-9A-Za-z._-]{1,32}", want):
+        return {"ok": False, "error": "invalid version tag", "before": before, "after": before, "rolledBack": False}
+    if not _INSTALL_LOCK.acquire(blocking=False):
+        return {
+            "ok": False, "error": "another Xray install is already running on this node",
+            "before": before, "after": before, "rolledBack": False,
+        }
+
+    backup = ""
+    try:
+        binary = shutil.which("xray") or _XRAY_BIN
+        if os.path.isfile(binary):
+            backup = os.path.join(tempfile.gettempdir(), "xray-backup-%d" % os.getpid())
+            try:
+                shutil.copy2(binary, backup)
+            except OSError:
+                backup = ""
+        rc, out = _run_xray_installer(want)
+        after = version()
+        problems: list[str] = []
+        if rc != 0:
+            problems.append("installer exited with code %d" % rc)
+        if after != want:
+            problems.append("installer finished but version is %s" % (after or "unknown"))
+        ok_cfg, cfg_err = config_valid()
+        if not ok_cfg:
+            problems.append("config check failed: %s" % (cfg_err or "unknown"))
+        if not problems:
+            from . import svcoff
+            if not svcoff.is_off("xray"):
+                restart()
+                if not wait_until_up(20.0):
+                    problems.append("xray did not come back up after restart")
+        log = out.strip().splitlines()[-25:]
+        if problems:
+            err = "; ".join(problems)
+            rolled = False
+            if backup:
+                try:
+                    shutil.copy2(backup, binary)
+                    os.chmod(binary, 0o755)
+                    from . import svcoff
+                    if not svcoff.is_off("xray"):
+                        restart()
+                        wait_until_up(15.0)
+                    rolled = version() == before
+                except Exception as e:  # noqa: BLE001
+                    err += "; rollback failed: %s" % e
+            if rolled:
+                err += " (rolled back to %s)" % before
+            return {
+                "ok": False,
+                "before": before,
+                "after": version(),
+                "requested": want,
+                "log": "\n".join(log),
+                "error": err,
+                "rolledBack": rolled,
+            }
+        return {
+            "ok": True,
+            "before": before,
+            "after": after,
+            "requested": want,
+            "log": "\n".join(log),
+            "error": "",
+            "rolledBack": False,
+        }
+    finally:
+        if backup:
+            try:
+                os.unlink(backup)
+            except OSError:
+                pass
+        _INSTALL_LOCK.release()

@@ -11,7 +11,7 @@
 // vmess:// / trojan:// / ssh:// strings.
 
 import type { Account, ConnectionProfile } from "@/lib/api";
-import { buildConfigLink, configLabel, effectiveHost, effectiveSni } from "@/lib/node-configs";
+import { buildConfigLink, buildConfigOutbound, configLabel, managedReverse, effectiveHost, effectiveSni } from "@/lib/node-configs";
 import { accountConfigIds, listNodeConfigs } from "@/lib/node-configs-store";
 import { REAL_PATHS, XHTTP_MODE_PATHS } from "@/lib/client-paths";
 import { sshLoginName } from "@/lib/ssh-login";
@@ -36,6 +36,7 @@ import { nodeHostSeeds, tlsSafeDomain } from "@/lib/node-host-entries-store";
 import {
   resolveSlotDomain,
   getSlotOpts,
+  getSlotDomain,
   type Proto as ProtoName,
   type Transport as SlotTransport,
 } from "@/lib/node-proto-roots-store";
@@ -175,7 +176,7 @@ function displayName(a: Account, node: NodeRow, net: string, sec: Sec, aliasName
 /** Extra, non-address knobs a slot may carry. `sni` doubles as the Host header:
  *  on a CDN/fronted path the TLS name and the HTTP host must stay the node's
  *  real domain even when the connect ADDRESS points somewhere else. */
-type LinkOpts = { sni?: string; host?: string; path?: string; allowInsecure?: boolean; xhttpMode?: string; reality?: { publicKey: string; shortId: string; serverName: string; fingerprint?: string } };
+type LinkOpts = { sni?: string; host?: string; path?: string; xhttpMode?: string; reality?: { publicKey: string; shortId: string; serverName: string; fingerprint?: string } };
 
 function xrayLink(
   a: Account,
@@ -205,7 +206,6 @@ function xrayLink(
   const hostHeader = (opts.host || "").trim() || serverName;
   // allowInsecure only means anything for TLS — an NTLS config never
   // validates a certificate in the first place.
-  const insecure = sec === "tls" && !!opts.allowInsecure;
   if (a.protocol === "vmess") {
     const cfg = {
       v: "2",
@@ -224,7 +224,6 @@ function xrayLink(
       sni: sec === "tls" ? serverName : "",
       ...(sec === "tls" && net === "grpc" ? { alpn: "h2" } : {}),
       ...(sec === "tls" && net === "tcp" ? { alpn: "http/1.1" } : {}),
-      ...(insecure ? { allowInsecure: true, verify_cert: false } : {}),
       ...(net === "xhttp" && opts.xhttpMode ? { mode: opts.xhttpMode } : {}),
     };
     try {
@@ -261,7 +260,6 @@ function xrayLink(
     // http/1.1 and the gRPC stream is rejected before any frame is sent.
     if (net === "grpc") params.set("alpn", "h2");
     if (net === "tcp") params.set("alpn", "http/1.1");
-    if (insecure) params.set("allowInsecure", "1");
   }
   // URLSearchParams already percent-encodes; passing a pre-encoded path made
   // clients see %252F instead of /.
@@ -549,6 +547,7 @@ export function customConfigProfilesFor(a: Account): ConnectionProfile[] {
     if (n.status === "disabled") continue;
     for (const c of listNodeConfigs(n.id)) {
       if (!c.enabled || !picked.has(c.id) || c.protocol !== a.protocol) continue;
+      if (c.fleetGlobal && !scopeAllowsNode(a, n.id, n)) continue;
       const root = hostFor(n);
       const host = effectiveHost(c, root);
       if (!(c.address || host)) continue;
@@ -558,14 +557,23 @@ export function customConfigProfilesFor(a: Account): ConnectionProfile[] {
         pbk = realityForNode([n.id, (n as { uuid?: string }).uuid], root)?.tcp?.publicKey ?? "";
         if (!pbk) continue; // no key reported by this node yet — a link without pbk cannot connect
       }
-      const link = buildConfigLink(c, { protocol: c.protocol, username: a.username, uuid: a.uuid, password: a.password }, root, remark, pbk);
-      if (!link) continue;
+      const account = { protocol: c.protocol, username: a.username, uuid: a.uuid, password: a.password, flow: a.flow };
+      const reverse = managedReverse(c);
+      const link = reverse ? "" : buildConfigLink(c, account, root, remark, pbk);
+      if (!link && !reverse) continue;
+      const outbound = buildConfigOutbound(c, account, root, pbk);
       out.push({
-        id: `cfg-${c.id}`,
+        id: c.fleetGlobal ? `cfg-${c.id}-${n.id}` : `cfg-${c.id}`,
         name: configLabel(c),
         type: c.protocol,
         params: {},
         uri: link,
+        xrayOutbound: outbound,
+        xrayClientConfig: reverse ? {
+          outbounds: [{ protocol: "freedom", tag: "reverse-direct" }, { ...outbound, tag: "reverse-tunnel" }],
+          routing: { rules: [{ type: "field", inboundTag: ["reverse-in-" + c.id], outboundTag: "reverse-direct" }] },
+        } : undefined,
+        reverseListenPort: reverse?.listenPort,
         label: configLabel(c),
         network: c.transport,
         security: (c.security === "ntls" ? "none" : c.security) as ConnectionProfile["security"],
@@ -683,13 +691,16 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
         const r = realityForNode([n.id, n.uuid], host);
         const hop = net === "reality-tcp" ? r?.tcp : r?.xhttp;
         if (!hop || !host) continue;
-        const dial = (!a.cdnOnly && r?.directAddress) || host;
+        const addressOverride = getSlotDomain(n.id, "vless", net, "tls");
+        const slot = getSlotOpts(n.id, "vless", net, "tls");
+        const dial = addressOverride || (!a.cdnOnly && r?.directAddress) || host;
         const kind = net === "reality-tcp" ? "TCP" : "XHTTP - stream-one";
         const cc = (n.country || "XX").toUpperCase();
         const label = `${flagFor(cc)} ${countryName(cc) || cc} - VLESS - ${kind} - REALITY - ${a.username}`.trim();
         const link = realityLink({
           uuid: a.uuid ?? "",
           host: dial,
+          hostHeader: slot.host,
           net,
           hop,
           flow: String((a as { flow?: string }).flow ?? ""),
@@ -765,14 +776,13 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
         const slotOpts: LinkOpts = {
           sni: sec === "tls" ? (slotTls.sni || slotTls.host || perSlotFallback) : perSlotFallback,
           host: slotTls.host || undefined,
-          allowInsecure: sec === "tls" ? !!slotTls.allowInsecure : undefined,
           xhttpMode,
         };
         // The node's OWN address always comes first. Host aliases are EXTRA
         // addresses advertised on top of it — never a replacement, otherwise a
         // global (all-nodes) host made every node emit the master's domain.
         const seeds: Array<{ addr: string; name: string; sni?: string; allowInsecure?: boolean }> = [
-          { addr: net === "tcp" && !a.cdnOnly && !resolved.host
+          { addr: net === "tcp" && !a.cdnOnly && !resolved.host && !getSlotDomain(n.id, a.protocol as ProtoName, net as SlotTransport, sec, xhttpMode)
               ? realityForNode([n.id, n.uuid])?.directAddress || slotHost : slotHost, name: "" },
           // Per-node hosts (panel → Hosts). Scoped to THIS node only.
           ...nodeHostSeeds(n.id, a.protocol, net, sec).filter((h) => h.addr !== slotHost),
@@ -814,8 +824,6 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
                   ? {
                       path: slotOpts.path,
                       sni: sec === "tls" ? (s.sni || slotTls.sni || undefined) : undefined,
-                      allowInsecure:
-                        sec === "tls" ? !!(s.allowInsecure || slotTls.allowInsecure) : undefined,
                       xhttpMode,
                     }
                   : slotOpts),

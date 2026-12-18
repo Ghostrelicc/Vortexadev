@@ -153,31 +153,21 @@ let lastPayload = "";
  */
 export async function syncFleetToAgent(
   accounts?: readonly FleetAccount[],
-  opts: { merge?: boolean } = {},
+  opts: { merge?: boolean; force?: boolean } = {},
 ): Promise<void> {
   if (typeof window === "undefined" || IS_PREVIEW) return;
   if (accounts?.length && !scopesHydrated()) await refreshScopesFromServer();
   const { allNodeConfigs, accountConfigMap } = await import("@/lib/node-configs-store");
   const nodes = nodesHydrated() ? fleetSubNodes() : undefined;
-  const live = new Set(nodes?.map((n) => n.id));
-  const configs = Object.values(allNodeConfigs())
-    .flat()
-    .filter((c) => c.enabled && live.has(c.nodeId))
-    .map((c) => ({
-      id: c.id, nodeId: c.nodeId, name: c.name, protocol: c.protocol, transport: c.transport,
-      security: c.security, address: c.address, host: c.host, sni: c.sni, port: c.port,
-      path: c.path, allowInsecure: c.allowInsecure, alpn: c.alpn ?? "", fingerprint: c.fingerprint ?? "chrome",
-      flow: c.flow ?? "", realityServerNames: c.realityServerNames ?? [], realityShortIds: c.realityShortIds ?? [],
-    }));
+  const configRevision = Object.values(allNodeConfigs()).flat()
+    .map(({ id, nodeId, updatedAt }) => [nodeId, id, updatedAt]);
   const payload: {
     nodes?: FleetSubNode[];
     scopes?: Record<string, string[]>;
     scopesMerge?: boolean;
-    configs?: typeof configs;
     accountConfigs: Record<string, string[]>;
   } = {
     nodes,
-    configs: nodes ? configs : undefined,
     accountConfigs: accountConfigMap(),
   };
   if (accounts?.length && scopesHydrated()) {
@@ -185,7 +175,8 @@ export async function syncFleetToAgent(
     if (opts.merge) payload.scopesMerge = true;
   }
   const body = JSON.stringify(payload);
-  if (body === lastPayload) return;
+  const revision = JSON.stringify([body, configRevision]);
+  if (!opts.force && revision === lastPayload) return;
   try {
     const response = await fetch("/api/fleet/sub-nodes", {
       method: "POST",
@@ -194,7 +185,7 @@ export async function syncFleetToAgent(
       body,
     });
     if (!response.ok) throw new Error("Subscription assignments could not be saved");
-    lastPayload = body;
+    lastPayload = revision;
   } catch {
     lastPayload = ""; // retry on the next call
   }
