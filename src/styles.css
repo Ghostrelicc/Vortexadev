@@ -89,12 +89,12 @@
   /* OLED-tuned: canvas pushed toward true black so pixels switch off and the
      accent colours pop; chroma raised across accents/status so the UI reads
      vivid instead of washed-out on high-contrast panels. */
-  --background: oklch(0.135 0.006 275);
+  --background: oklch(0.115 0.012 275);
   --foreground: oklch(0.978 0.005 250);
-  --card: oklch(0.172 0.008 275);
+  --card: oklch(0.163 0.016 275);
   --card-foreground: oklch(0.978 0.005 250);
   /* One tier above the card — nested/elevated tiles, table headers. */
-  --card-elevated: oklch(0.205 0.010 275);
+  --card-elevated: oklch(0.217 0.020 275);
   --popover: oklch(0.192 0.010 275);
   --popover-foreground: oklch(0.978 0.005 250);
 
@@ -718,7 +718,8 @@
     border: 1px solid color-mix(in oklab, var(--color-foreground) 7%, var(--color-border));
     border-radius: var(--radius-xl);
     background:
-      linear-gradient(180deg, color-mix(in oklab, var(--color-foreground) 2%, var(--color-card)), color-mix(in oklab, var(--color-card) 94%, var(--color-background)));
+      radial-gradient(80% 130% at 0% 0%, color-mix(in oklab, var(--primary) 8%, transparent), transparent 62%),
+      linear-gradient(155deg, var(--card), color-mix(in oklab, var(--card) 74%, var(--background)));
     box-shadow:
       inset 0 1px 0 0 color-mix(in oklab, var(--color-foreground) 5%, transparent),
       0 16px 38px -30px color-mix(in oklab, var(--color-background) 95%, transparent);
@@ -730,7 +731,7 @@
   .section-frame-head {
     background:
       linear-gradient(90deg, color-mix(in oklab, var(--color-primary) 5%, transparent), transparent 42%),
-      color-mix(in oklab, var(--muted) 40%, transparent);
+      color-mix(in oklab, var(--card-elevated) 30%, transparent);
     border-bottom: 1px solid var(--border) !important;
   }
 }

@@ -496,6 +496,23 @@ POLICY_SNAPSHOT = pathlib.Path("/usr/local/etc/xray/policy.json")
 def profile_check(body: dict) -> dict:
     from . import nginx, xray_config
 
+    if "findPortAbove" in body:
+        threshold = body["findPortAbove"]
+        if type(threshold) is not int or not 1 <= threshold < 65535:
+            return {"ok": False, "error": "Enter a port between 1 and 65534"}
+        try:
+            sockets = subprocess.run(["ss", "-Hltn"], capture_output=True, text=True, timeout=5, check=True)
+            occupied = {int(match[1]) for line in sockets.stdout.splitlines()
+                        if len(parts := line.split()) >= 4
+                        and (match := re.search(r":(\d+)$", parts[-2]))}
+        except (OSError, subprocess.SubprocessError):
+            return {"ok": False, "error": "Could not read the node’s listening ports"}
+        reserved = body.get("occupiedPorts")
+        if isinstance(reserved, list):
+            occupied.update(port for port in reserved[:4096] if type(port) is int)
+        candidate = next((port for port in range(max(threshold + 1, 1024), 65536) if port not in occupied), None)
+        return {"ok": True, "port": candidate} if candidate else {"ok": False, "error": "No free port above that value"}
+
     profile = body.get("profile")
     if not isinstance(profile, dict) or type(profile.get("port")) is not int:
         return {"ok": True, "ready": False, "errors": ["Invalid profile"]}
@@ -521,7 +538,8 @@ def profile_check(body: dict) -> dict:
             profile[key] = prior[key]
     errors = []
     compiled, invalid = xray_config.custom_configs_detailed({**policy, "customConfigs": [*saved, profile]})
-    errors.extend(invalid.values())
+    if cid in invalid:
+        errors.append(invalid[cid])
     selected = next((item for item in compiled if item["id"] == cid), None)
     if selected and not selected.get("shared"):
         owner = _port_owner(port)

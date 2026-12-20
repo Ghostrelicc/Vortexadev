@@ -31,8 +31,9 @@ function usableVersion(raw: unknown): string {
 }
 
 function controllable(row: NodeRow): boolean {
+  if (row.status === "disabled") return false;
   if (row.isMaster) return true;
-  return !!row.agentPort && !!(row.panelDomain || row.vpnDomain || row.ip);
+  return liveStatusOf(row) === "online" && !!row.agentPort && !!(row.panelDomain || row.vpnDomain || row.ip);
 }
 
 async function runLimited<T>(items: T[], limit: number, worker: (item: T) => Promise<void>) {
@@ -366,14 +367,16 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
         </div>
         {ordered.map((row) => {
           const cur = currentOf(row);
-          const state = xrayVersionState(cur, latest || cur);
+          const state = xrayVersionState(cur, latest);
           const live: string = liveStatusOf(row);
           const can = controllable(row);
           const rs = rowStates[row.id];
           const isSelected = selected.has(row.id);
           const working = rs?.state === "working" || busy;
           const stateBadge =
-            state === "up-to-date" ? (
+            !can ? (
+              <Badge variant="neutral" size="xs">{cur ? "Last reported" : "Unavailable"}</Badge>
+            ) : state === "up-to-date" ? (
               <Badge variant="success" size="xs">up to date</Badge>
             ) : state === "outdated" ? (
               <Badge variant="warning" size="xs">update available</Badge>
@@ -414,7 +417,7 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
                       rs?.state === "error" ? "text-destructive" : "text-muted-foreground"
                     }`}
                   >
-                    {!can ? "missing host / agent port" : rs?.detail}
+                    {rs?.detail || (row.status === "disabled" ? "Disabled" : live !== "online" ? "Node unavailable" : "Missing node host or agent port")}
                   </p>
                 )}
               </div>

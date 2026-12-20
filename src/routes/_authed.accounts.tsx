@@ -160,14 +160,14 @@ export const Route = createFileRoute("/_authed/accounts")({
       ? { proto: s.proto as Protocol }
       : {}),
   }),
-  loader: ({ context, params }) => {
+  loaderDeps: ({ search }) => ({ proto: search.proto ?? "all" }),
+  loader: ({ context, deps: { proto } }) => {
     // Prefetch accounts list for the current proto filter.
     // defaultPreload="intent" on the router will trigger this on hover.
-    const proto = (params as any).proto || "all";
-    context.queryClient.ensureQueryData({
+    void context.queryClient.ensureQueryData({
       queryKey: ["accounts", proto],
       queryFn: () => api.accounts.list(proto === "all" ? undefined : (proto as any)),
-    });
+    }).catch(() => undefined);
   },
   head: () => ({
     meta: [
@@ -201,7 +201,7 @@ function AccountsPage() {
   const [bulkOpen, setBulkOpen] = useState(false);
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const { data } = useQuery({
+  const { data, isPending: accountListPending, isError: accountListError, refetch: refetchAccounts } = useQuery({
     queryKey: ["accounts", proto],
     queryFn: () => api.accounts.list(proto === "all" ? undefined : proto),
     staleTime: 30_000,
@@ -236,8 +236,7 @@ function AccountsPage() {
   // don't serve this account's protocol, matching the account detail page.
   useEffect(() => {
     if (!data?.length) return;
-    const accounts = data.map((a) => ({ id: a.id, protocol: a.protocol, accountUuid: a.accountUuid || a.uuid }));
-    const sync = () => void syncFleetToAgent(accounts);
+    const sync = () => void syncFleetToAgent(data, { merge: true });
     sync();
     const offScopes = onScopesChanged(sync);
     window.addEventListener(NODES_CHANGED, sync);
@@ -434,8 +433,9 @@ function AccountsPage() {
   });
 
   const filtered = useMemo(() => {
+    const needle = q.trim().toLowerCase();
     const rows = (data ?? []).filter(
-      (a) => a.username.toLowerCase().includes(q.toLowerCase()) || (a.telegramId ?? "").includes(q),
+      (a) => (proto === "all" || a.protocol === proto) && (a.username.toLowerCase().includes(needle) || String(a.telegramId ?? "").includes(needle)),
     );
     // Collapse Xray sibling accounts (same telegram+uuid, differing only by
     // protocol) into a single row — the protocol cell already shows every
@@ -468,7 +468,7 @@ function AccountsPage() {
       }
     }
     return out;
-  }, [data, q]);
+  }, [data, q, proto]);
 
   // Real online count for the directory header — derived from the SAME presence
   // predicate the rows use (onlineSessionsForUser > 0), so the header can never
@@ -718,8 +718,10 @@ function AccountsPage() {
           {filtered.length === 0 ? (
             <EmptyState
               icon={Users2}
-              title="No accounts"
-              description="No accounts match the current filters."
+              title={accountListError ? "Accounts unavailable" : accountListPending ? "Loading accounts" : "No accounts"}
+              description={accountListError ? "The panel could not refresh the account list." : accountListPending ? undefined : "No accounts match the current filters."}
+              actionLabel={accountListError ? "Retry" : undefined}
+              onAction={() => void refetchAccounts()}
               inset
             />
           ) : (
@@ -1525,8 +1527,10 @@ function AccountsPage() {
                   <TableCell colSpan={11} className="py-0">
                     <EmptyState
                       icon={Users2}
-                      title="No accounts"
-                      description="No accounts match the current filters."
+                      title={accountListError ? "Accounts unavailable" : accountListPending ? "Loading accounts" : "No accounts"}
+                      description={accountListError ? "The panel could not refresh the account list." : accountListPending ? undefined : "No accounts match the current filters."}
+                      actionLabel={accountListError ? "Retry" : undefined}
+                      onAction={() => void refetchAccounts()}
                       inset
                     />
                   </TableCell>
@@ -2065,11 +2069,13 @@ function CreateDialog({
   });
   const [manualUuid, setManualUuid] = useState("");
   const qc = useQueryClient();
+  const [createdAccounts, setCreatedAccounts] = useState<Account[]>([]);
 
   const switchKind = (k: CreateKind) => {
     setKind(k);
     setF((prev) => ({
       ...prev,
+      cdnOnly: k === "xray" && prev.cdnOnly === true,
       protocol: k === "ssh" ? "ssh" : k === "zivpn" ? "zivpn" : usesTunnelNodes(k) ? k : "vless",
       // The Telegram proxy has no per-user speed shaping.
       ...(k === "mtproto" ? { speedUpKbps: 0, speedDnKbps: 0 } : {}),
@@ -2116,8 +2122,8 @@ function CreateDialog({
   }, [open, kind]);
   const pickedNodeIds =
     kind === "ssh" ? sshNodeIds : kind === "xray" ? xrayNodeIds : usesTunnelNodes(kind) ? wgNodeIds : zivpnNodeIds;
-  const configsOnSelectedNodes = kind === "xray" && xrayConfigIds.length > 0 ? pickedNodeIds.flatMap(listNodeConfigs) : [];
-  const unavailableConfigIds = kind === "xray" ? xrayConfigIds.filter((id) => !configsOnSelectedNodes.some((profile) =>
+  const configsOnSelectedNodes = kind === "xray" && !f.cdnOnly && xrayConfigIds.length ? pickedNodeIds.flatMap(listNodeConfigs) : [];
+  const unavailableConfigIds = kind === "xray" && !f.cdnOnly ? xrayConfigIds.filter((id) => !configsOnSelectedNodes.some((profile) =>
     profile.id === id && profile.enabled && xrayProtos.includes(profile.protocol) &&
     matchesConfigTransport(profile, protoTransports[profile.protocol]))) : [];
   // Errors disappear the moment the admin fixes the field.
@@ -2142,6 +2148,11 @@ function CreateDialog({
     if (pickedNodeIds.length === 0)
       next.nodes = "Select at least one node for this user.";
     else if (unavailableConfigIds.length) next.configs = "Some custom profiles are unavailable on the selected nodes.";
+    if (kind === "xray" && f.cdnOnly) {
+      if (!f.cdnIds?.length) next.cdnIds = "Choose at least one CDN for a CDN-only account.";
+      if (xrayProtos.some((proto) => !(protoTransports[proto] ?? []).some((transport) => transport === "ws" || transport === "xhttp")))
+        next.protocols = "Each CDN-only protocol needs WebSocket or xHTTP.";
+    }
     if (!f.expiresAt) next.expiresAt = "Expiry date is required.";
     setErrors(next);
     const missing = Object.values(next).filter(Boolean);
@@ -2202,7 +2213,7 @@ function CreateDialog({
           cdnIds: [],
           cdnOnly: false,
         };
-        return [await api.accounts.create(payload)];
+        return [await api.accounts.create({ ...payload, assignedNodeIds: pickedNodes })];
       }
 
       if (isWgKind(kind)) {
@@ -2220,7 +2231,7 @@ function CreateDialog({
           cdnIds: [],
           cdnOnly: false,
         };
-        return [await api.accounts.create(payload)];
+        return [await api.accounts.create({ ...payload, assignedNodeIds: pickedNodes })];
       }
 
       if (kind === "ssh" || kind === "zivpn") {
@@ -2242,7 +2253,7 @@ function CreateDialog({
               }
             : {}),
         };
-        return [await api.accounts.create(payload)];
+        return [await api.accounts.create({ ...payload, assignedNodeIds: pickedNodes })];
       }
       const protos = xrayProtos.length ? xrayProtos : (["vless"] as const);
       // Share a single UUID across sibling protocol accounts so the UI can
@@ -2266,7 +2277,7 @@ function CreateDialog({
           expiresAt: new Date(f.expiresAt!).toISOString(),
           transports: protoTransports[proto] ?? ["ws"],
           xhttpMode: (protoTransports[proto] ?? []).includes("xhttp")
-            ? TP.serializeModes(protoXhttpModes[proto] ?? []) || "auto"
+            ? TP.serializeModes([...new Set([...(protoXhttpModes[proto] ?? []), ...(f.cdnIds?.length ? ["auto" as const] : [])])]) || "auto"
             : undefined,
           flow: TP.flowToSend(
             { transports: protoTransports[proto] ?? [], modes: protoXhttpModes[proto] ?? [] },
@@ -2277,7 +2288,7 @@ function CreateDialog({
           password: undefined,
           uuid: sharedUuid,
         };
-        results.push(await api.accounts.create(payload));
+        results.push(await api.accounts.create({ ...payload, assignedNodeIds: pickedNodes }));
       }
       return results;
     },
@@ -2336,7 +2347,7 @@ function CreateDialog({
             }
           }
         }
-        if (kind === "xray" && xrayConfigIds.length) {
+        if (kind === "xray" && !f.cdnOnly && xrayConfigIds.length) {
           const { setAccountConfigIds, listNodeConfigs } = await import("@/lib/node-configs-store");
           const available = scopeIds.flatMap(listNodeConfigs);
           const okAll = await Promise.all(
@@ -2353,7 +2364,7 @@ function CreateDialog({
         {
           const { syncFleetToAgent } = await import("@/lib/fleet-sub-sync");
           void syncFleetToAgent(
-            (accs ?? []).filter((a) => a?.id).map((a) => ({ id: String(a.id), protocol: String(a.protocol ?? "") })),
+            (accs ?? []).filter((a) => a?.id),
             { merge: true },
           );
         }
@@ -2396,10 +2407,11 @@ function CreateDialog({
       }
 
       qc.invalidateQueries({ queryKey: ["accounts"] });
+      setCreatedAccounts(accs);
+      setStepIdx(4);
       const warned = (accs ?? []).find((a: any) => a?.warning);
       if (warned) toast.warning(`Saved with warnings: ${warned.warning}`);
       else toast.success(accs.length > 1 ? `${accs.length} accounts created` : "Account created");
-      onOpenChange(false);
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -2507,15 +2519,17 @@ function CreateDialog({
           : xrayNodeIds.length;
 
   // ---- Wizard ----------------------------------------------------------
-  const stepKeys: StepKey[] = ["details", "connection", "delivery"];
+  const stepKeys: StepKey[] = ["connection", "details", "delivery", "review", "done"];
   const stepTitles: Record<StepKey, string> = {
-    details: "Account & limits",
-    connection: "Connection profiles",
-    delivery: "Nodes & routing",
+    connection: "Protocol",
+    details: "Name & limits",
+    delivery: "Nodes",
+    review: "Review",
+    done: "Done",
   };
   const [stepIdx, setStepIdx] = useState(0);
   useEffect(() => {
-    if (open) setStepIdx(0);
+    if (open) { setStepIdx(0); setCreatedAccounts([]); }
   }, [open]);
   // Opened from the Telegram Proxy page (or a link that names a type):
   // start on that type instead of SSH.
@@ -2527,7 +2541,7 @@ function CreateDialog({
     setStepIdx((i) => Math.min(i, stepKeys.length - 1));
   }, [kind]);
   const step = stepKeys[Math.min(stepIdx, stepKeys.length - 1)];
-  const isLast = stepIdx === stepKeys.length - 1;
+  const isLast = step === "review";
 
   const stepValid = (k: StepKey): Record<string, string> | null => {
     if (k === "details") {
@@ -2613,7 +2627,7 @@ function CreateDialog({
             </div>
           </div>
           {/* Step — account type */}
-          {step === "details" && (
+          {step === "connection" && (
             <div role="group" aria-label="Account type" className="grid gap-2 sm:grid-cols-3">
               {(["ssh", "xray", "zivpn", "wireguard", "amneziawg", "mtproto"] as CreateKind[]).map((k) => {
                 const active = kind === k;
@@ -2640,6 +2654,15 @@ function CreateDialog({
                   </Button>
                 );
               })}
+            </div>
+          )}
+
+          {step === "connection" && kind === "xray" && (
+            <div className="my-4 grid gap-2 sm:grid-cols-2" role="group" aria-label="Connection delivery">
+              <Button type="button" variant={f.cdnOnly ? "outline" : "secondary"} aria-pressed={!f.cdnOnly}
+                onClick={() => setF((previous) => ({ ...previous, cdnOnly: false }))}>Direct with optional CDN</Button>
+              <Button type="button" variant={f.cdnOnly ? "secondary" : "outline"} aria-pressed={!!f.cdnOnly}
+                onClick={() => setF((previous) => ({ ...previous, cdnOnly: true }))}>CDN only</Button>
             </div>
           )}
 
@@ -2849,7 +2872,7 @@ function CreateDialog({
             </div>
           )}
 
-          {step === "connection" && kind === "xray" && (
+          {step === "connection" && kind === "xray" && !f.cdnOnly && (
             <div className="mt-4 space-y-4">
               <NodeConfigPicker
                 nodeIds={listNodes().filter((node) => node.status !== "disabled" && node.protocols.includes("xray")).map((node) => node.id)}
@@ -2966,9 +2989,9 @@ function CreateDialog({
                     value={f.cdnIds ?? []}
                     cdnOnly={!!f.cdnOnly}
                     onChange={(ids) =>
-                      setF({ ...f, cdnIds: ids, cdnOnly: ids.length ? f.cdnOnly : false })
+                      setF({ ...f, cdnIds: ids })
                     }
-                    onCdnOnly={(v) => setF({ ...f, cdnOnly: v })}
+                    onCdnOnly={kind === "ssh" ? (v) => setF({ ...f, cdnOnly: v }) : undefined}
                   />
                 )}
 
@@ -3078,6 +3101,25 @@ function CreateDialog({
               </div>
             </div>
           )}
+          {step === "review" && <div className="space-y-4 rounded-xl border bg-card/60 p-4">
+            <dl className="grid gap-3 text-sm sm:grid-cols-2">
+              <div><dt className="text-muted-foreground">Username</dt><dd className="font-medium">{f.username}</dd></div>
+              <div><dt className="text-muted-foreground">Protocol</dt><dd>{kind === "xray" ? xrayProtos.map((p) => p.toUpperCase()).join(", ") : kindMeta[kind].label}</dd></div>
+              <div><dt className="text-muted-foreground">Nodes</dt><dd>{pickedNodeIds.join(", ")}</dd></div>
+              <div><dt className="text-muted-foreground">Expiry</dt><dd>{f.expiresAt ? new Date(f.expiresAt).toLocaleString() : "—"}</dd></div>
+              <div><dt className="text-muted-foreground">Data limit</dt><dd>{f.quotaGb ? `${f.quotaGb} GB` : "Unlimited"}</dd></div>
+              <div><dt className="text-muted-foreground">Connection links</dt><dd>{f.cdnOnly ? "CDN only" : f.cdnIds?.length ? "Direct and CDN" : "Direct"}</dd></div>
+            </dl>
+            <FormErrorSummary errors={errors} />
+          </div>}
+          {step === "done" && <div className="space-y-3 rounded-xl border border-success/30 bg-success/5 p-5">
+            <CircleCheck className="size-6 text-success" />
+            <p className="font-medium">{createdAccounts.length > 1 ? "Accounts created" : "Account created"}</p>
+            <p className="text-sm text-muted-foreground">The panel is delivering the account to the selected nodes. Open the account to check delivery.</p>
+            <div className="flex flex-wrap gap-2">{createdAccounts.map((account) => <Button asChild key={account.id} variant="outline">
+              <Link to="/accounts/$id" params={{ id: account.accountUuid || account.id }}>{account.username} · {account.protocol.toUpperCase()}</Link>
+            </Button>)}</div>
+          </div>}
         </div>
 
         <DialogFooter className="shrink-0 flex-row flex-wrap items-center gap-3 border-t border-border bg-muted/10 px-5 py-4 sm:px-6 sm:justify-between">
@@ -3087,15 +3129,15 @@ function CreateDialog({
             {activeNodeCount} node{activeNodeCount === 1 ? "" : "s"}
           </div>
           <div className="ml-auto flex gap-2">
-            {stepIdx > 0 && (
-              <Button variant="outline" onClick={() => setStepIdx((i) => Math.max(0, i - 1))}>
+            {stepIdx > 0 && step !== "done" && (
+              <Button variant="outline" disabled={create.isPending} onClick={() => setStepIdx((i) => Math.max(0, i - 1))}>
                 <ChevronLeft className="mr-1 h-4 w-4" /> Back
               </Button>
             )}
-            <Button variant="outline" onClick={() => onOpenChange(false)}>
-              Cancel
+            <Button variant="outline" disabled={create.isPending} onClick={() => onOpenChange(false)}>
+              {step === "done" ? "Done" : "Cancel"}
             </Button>
-            {isLast ? (
+            {step === "done" ? null : isLast ? (
               <Button
                 onClick={() => {
                   if (validate()) create.mutate();
@@ -3116,7 +3158,7 @@ function CreateDialog({
   );
 }
 
-type StepKey = "details" | "connection" | "delivery";
+type StepKey = "details" | "connection" | "delivery" | "review" | "done";
 
 function genUser(prefix = "trial") {
   const s = Math.random().toString(36).slice(2, 8);

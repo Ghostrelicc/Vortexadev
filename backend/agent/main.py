@@ -1339,6 +1339,7 @@ class LoginIn(BaseModel):
 class AccountIn(BaseModel):
     protocol: str
     username: str
+    assignedNodeIds: Optional[list[str]] = None
     password: Optional[str] = None
     expiresAt: Optional[str] = None
     durationDays: Optional[int] = None
@@ -3739,6 +3740,8 @@ def connection_profiles(a: dict) -> list[dict[str, Any]]:
     seen: set[str] = set()
     merged: list[dict[str, Any]] = []
     for p in [*base, *fleet, *custom]:
+        if a.get("cdnOnly") and not p.get("cdn"):
+            continue
         link = str(p.get("link") or "").strip()
         if not link or link in seen:
             continue
@@ -3906,26 +3909,20 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
     # existed store an empty CSV. Treat "no explicit selection" as "all
     # transports enabled" so the account continues to expose profiles until
     # the operator picks a subset. cdn_only accounts intentionally opt out.
-    if not allowed and a["protocol"] in {"vless", "vmess", "trojan"} and not a.get("cdnOnly"):
-        allowed = {"tcp", "ws", "httpupgrade", "xhttp", "grpc"}  # REALITY remains opt-in for legacy accounts
+    cdn_only = bool(a.get("cdnOnly"))
+    if not allowed and a["protocol"] in {"vless", "vmess", "trojan"}:
+        allowed = set(CDN_TRANSPORTS) if cdn_only else {"tcp", "ws", "httpupgrade", "xhttp", "grpc"}
     XHTTP_MODES = ("auto", "stream-up", "stream-one", "packet-up")
     raw_modes = (a.get("xhttpMode") or "").strip()
     picked_modes = [m.strip() for m in raw_modes.split(",") if m.strip() in XHTTP_MODES]
     if not picked_modes:
         picked_modes = ["stream-up"]
 
-    # When the account is marked CDN-only, skip direct origin profiles —
-    # the client must dial through an assigned CDN endpoint. Safety net:
-    # if there are no CDN entries that will produce output below (either no
-    # CDNs assigned, or none compatible with this protocol/transports), we
-    # fall back to direct profiles so the account is never "invisible".
-    cdn_only = bool(a.get("cdnOnly"))
     try:
-        _cdn_preview = cdns_for_account(a["id"], proto, LOCAL_NODE_ID) if a.get("id") else []
+        _cdn_preview = cdns_for_account(a["id"], proto, LOCAL_NODE_ID,
+            (local_profiles.get("id") or "", *local_profiles.get("aliases", []))) if a.get("id") else []
     except Exception:
         _cdn_preview = []
-    if cdn_only and not _cdn_preview:
-        cdn_only = False
     # Direct-origin ports honour the same admin-picked CF port as the CDN
     # link. Nginx on the VPS listens on every Cloudflare-supported port, so
     # any CF TLS/nTLS port works for direct dial too. Fallback: 443 / 80.
@@ -4114,7 +4111,7 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         }
 
     for fnode in _fleet_nodes_for_account(a, _local_hosts):
-        node_cdns = cdns_for_account(a["id"], proto, fnode["id"]) if a.get("id") else []
+        node_cdns = cdns_for_account(a["id"], proto, fnode["id"], tuple(fnode.get("aliases") or ())) if a.get("id") else []
         for cdn in node_cdns:
             cdn_host = (cdn.get("url") or "").strip()
             if not cdn_host:
@@ -10627,7 +10624,9 @@ def accounts_get(aid: str, _: str = Depends(require_auth)):
 
 @app.post("/accounts")
 def accounts_create(inp: AccountIn, user: str = Depends(require_auth)):
-    return _create_account(inp, user)
+    if inp.assignedNodeIds is not None and not inp.assignedNodeIds:
+        raise HTTPException(400, "Select at least one node")
+    return _create_account(inp, user, delivery_node_ids=_plan_node_ids_csv(inp.assignedNodeIds or []))
 
 
 def _create_account(inp: AccountIn, user: str, *, payment_order_id: str = "", delivery_node_ids: str = ""):
@@ -15682,7 +15681,7 @@ def account_detail_payload(aid: str):
         for sr in sibs:
             sa = row_to_account(sr)
             try:
-                extra.extend(connection_profiles(sa))
+                extra.extend(p for p in connection_profiles(sa) if not a.get("cdnOnly") or p.get("cdn"))
             except Exception:
                 pass
         if extra:
@@ -15732,6 +15731,7 @@ def account_detail_payload(aid: str):
             "loginUsername": login_user,
             "host": _proto_host(a["protocol"]), "tlsPorts": _tls_ports(), "plainPorts": _plain_ports(),
             "connectionProfiles": cfg.get("profiles", []),
+            "assignedNodeIds": sorted(_fleet_scope_for_account(a) or ()),
             "cdns": cdns_for_account(aid, a["protocol"]),
             "traffic": traffic,
             "liveRate": live,
@@ -15788,8 +15788,9 @@ def _cdn_row(r: sqlite3.Row) -> dict:
     }
 
 
-def cdns_for_account(aid: str, protocol: str, node_id: str = "") -> list[dict]:
+def cdns_for_account(aid: str, protocol: str, node_id: str = "", node_aliases: tuple[str, ...] = ()) -> list[dict]:
     group = "ssh" if protocol == "ssh" else "xray"
+    node_refs = {ref.strip().lower() for ref in (node_id, *node_aliases) if ref.strip()}
     with db() as c:
         rows = c.execute("SELECT * FROM cdns ORDER BY created_at DESC").fetchall()
         acc_row = c.execute("SELECT cdn_ids FROM accounts WHERE id = ?", (aid,)).fetchone() if aid else None
@@ -15812,7 +15813,7 @@ def cdns_for_account(aid: str, protocol: str, node_id: str = "") -> list[dict]:
         # the UI: unchecked in the "CDN access" card means off.
         if cdn["id"] not in allowed_ids:
             continue
-        if node_id and cdn.get("nodeIds") and node_id not in cdn["nodeIds"]:
+        if node_refs and cdn.get("nodeIds") and node_refs.isdisjoint(ref.lower() for ref in cdn["nodeIds"]):
             continue
         # Xray CDNs can be restricted to a subset of {vless,vmess,trojan}.
         if group == "xray" and cdn["xrayProtocols"] and protocol not in cdn["xrayProtocols"]:
@@ -18804,9 +18805,150 @@ def bot_admin_backup_restore_from_path(inp: RestoreFromPathIn, _: None = Depends
 
 
 
+_CERT_HEALTH_KEY = "fleet.certificate.health.v1"
+_CERT_ACK_KEY = "fleet.certificate.acks.v1"
+_CERT_NAME = re.compile(r"(?=.{1,253}$)(?:\*\.)?(?:[a-z0-9-]+\.)+[a-z0-9-]+", re.I)
+_CERT_DAY_MS = 86400000
+_CERT_LOCAL_STATE = Path("/var/lib/autoscript/certificate-renewal.json")
+
+
+def _certificate_map(key: str) -> dict:
+    try:
+        data = json.loads(kv_get(key, "{}"))
+        return data if isinstance(data, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def _clean_certificate_health(value: object) -> dict | None:
+    if not isinstance(value, dict) or not isinstance(value.get("certificates"), list):
+        return None
+    certificates = []
+    for cert in value["certificates"][:100]:
+        if not isinstance(cert, dict) or not isinstance(cert.get("domains"), list):
+            continue
+        expires, installed = cert.get("expiresAt"), cert.get("installedAt")
+        if type(expires) is not int or not 0 < expires < 4102444800000 or type(installed) is not int or not 0 < installed < 4102444800000:
+            continue
+        domains = sorted({name.lower() for name in cert["domains"][:100] if isinstance(name, str) and _CERT_NAME.fullmatch(name)})
+        if domains:
+            certificates.append({"domains": domains, "expiresAt": expires, "installedAt": installed})
+    attempt = value.get("renewal")
+    renewal = None
+    if isinstance(attempt, dict) and type(attempt.get("ok")) is bool and type(attempt.get("at")) is int and 0 < attempt["at"] < 4102444800000:
+        names = attempt.get("domains")
+        renewal = {"ok": attempt["ok"], "at": attempt["at"], "domains": sorted({
+            name.lower() for name in (names[:100] if isinstance(names, list) else [])
+            if isinstance(name, str) and _CERT_NAME.fullmatch(name)})}
+    return {"certificates": certificates, "renewal": renewal}
+
+
+def _store_certificate_health(node_id: str, health: dict | None) -> None:
+    saved = _certificate_map(_CERT_HEALTH_KEY)
+    if health is None:
+        if node_id not in saved:
+            return
+        saved.pop(node_id)
+    else:
+        if saved.get(node_id) == health:
+            return
+        saved[node_id] = health
+    kv_set(_CERT_HEALTH_KEY, json.dumps(saved, separators=(",", ":")))
+
+
+def _panel_certificate_module():
+    from importlib.util import spec_from_file_location, module_from_spec
+    module = getattr(_panel_certificate_module, "module", None)
+    if module is None:
+        path = Path(INSTALL_ROOT) / "node/agent/services/cert_health.py"
+        if not path.is_file():
+            return None
+        spec = spec_from_file_location("reignovax_cert_health", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _panel_certificate_module.module = module
+    return module
+
+
+def _certificate_reports() -> dict:
+    reports = _certificate_map(_CERT_HEALTH_KEY)
+    module = _panel_certificate_module()
+    if module:
+        root = Path("/etc/autoscript/certs")
+        paths = [root / "fullchain.pem", *(root / "hosts" / host / "fullchain.pem" for host in _vpn_cert_hostnames()[:64]
+                                          if _CERT_NAME.fullmatch(host) and "*" not in host)]
+        local = _clean_certificate_health(module.report(paths, _CERT_LOCAL_STATE))
+        if local:
+            remote_local = reports.get(LOCAL_NODE_ID, {})
+            certs = local["certificates"] + remote_local.get("certificates", [])
+            unique = {(tuple(cert["domains"]), cert["expiresAt"]): cert for cert in certs}
+            attempts = [attempt for attempt in (local["renewal"], remote_local.get("renewal")) if attempt]
+            reports[LOCAL_NODE_ID] = {"certificates": list(unique.values()),
+                                      "renewal": max(attempts, key=lambda attempt: attempt["at"], default=None)}
+    return reports
+
+
+@app.get("/certificates/health")
+def certificate_health(node: str = LOCAL_NODE_ID, _: str = Depends(require_auth)):
+    node_id = _node_slug(node)
+    if node_id == LOCAL_NODE_ID:
+        return _certificate_reports().get(node_id)
+    return _certificate_map(_CERT_HEALTH_KEY).get(node_id)
+
+
+def _certificate_alerts(now: int | None = None) -> list[dict]:
+    now = int(time.time() * 1000) if now is None else now
+    acks = _certificate_map(_CERT_ACK_KEY)
+    alerts = []
+    for node, health in _certificate_reports().items():
+        if not isinstance(health, dict):
+            continue
+        def append(kind: str, detail: str, level: str, at: int, identity: str = "") -> None:
+            digest = hashlib.sha256(f"{node}|{kind}|{identity}".encode()).hexdigest()[:24]
+            alert_id = "cert-" + digest
+            stamp = datetime.fromtimestamp(at / 1000, timezone.utc).isoformat()
+            alerts.append({"id": alert_id, "ts": stamp, "level": level, "source": "Certificates", "nodeId": node,
+                           "message": detail, "acknowledged": alert_id in acks})
+
+        certs = health.get("certificates", [])
+        attempt = health.get("renewal")
+        updated = {name for cert in certs if attempt and cert["installedAt"] > attempt["at"] for name in cert["domains"]}
+        recovered = attempt and bool(attempt.get("domains")) and set(attempt["domains"]).issubset(updated)
+        if attempt and not attempt["ok"] and not recovered:
+            append("renewal", f"TLS certificate renewal failed on {node}. Review the latest result in Hosts.",
+                   "warn", attempt["at"], str(attempt["at"]))
+        for cert in certs:
+            remaining = cert["expiresAt"] - now
+            if remaining > 14 * _CERT_DAY_MS:
+                continue
+            stage = "expired" if remaining <= 0 else "urgent" if remaining <= 3 * _CERT_DAY_MS else "expiring"
+            subject = ", ".join(cert["domains"][:3])
+            more = len(cert["domains"]) - 3
+            if more > 0:
+                subject += f" and {more} more"
+            action = "expired" if stage == "expired" else "expires"
+            limit = datetime.fromtimestamp(cert["expiresAt"] / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            append(stage, f"TLS certificate for {subject} on {node} {action} {limit}.",
+                   "warn" if stage == "expiring" else "critical",
+                   min(now, cert["expiresAt"]), f"{cert['expiresAt']}:{','.join(cert['domains'])}")
+    return alerts
+
+
+def _ack_certificate_alerts(ids: list[str]) -> None:
+    if not ids:
+        return
+    acks = _certificate_map(_CERT_ACK_KEY)
+    now = int(time.time() * 1000)
+    acks = {key: at for key, at in acks.items() if type(at) is int and now - at < 180 * _CERT_DAY_MS}
+    acks.update({key: now for key in ids})
+    kv_set(_CERT_ACK_KEY, json.dumps(dict(list(acks.items())[-2000:])))
+
+
 @app.get("/alerts")
 def alerts_list(_: str = Depends(require_auth)):
-    alerts = []
+    alerts = _certificate_alerts()
     for svc in ("xray", "autoscript-ssh-ws", "nginx"):
         if run(["systemctl", "is-active", svc]).stdout.strip() != "active":
             alerts.append({"id": svc, "ts": datetime.now(timezone.utc).isoformat(), "level": "critical",
@@ -18816,7 +18958,16 @@ def alerts_list(_: str = Depends(require_auth)):
 
 @app.post("/alerts/{aid}/ack")
 def alerts_ack(aid: str, user: str = Depends(require_auth)):
+    if aid.startswith("cert-") and any(alert["id"] == aid for alert in _certificate_alerts()):
+        _ack_certificate_alerts([aid])
     log("audit", "alert.ack", f"Alert acknowledged {aid}", actor=user)
+    return {"ok": True}
+
+
+@app.post("/alerts/ack-all")
+def alerts_ack_all(user: str = Depends(require_auth)):
+    _ack_certificate_alerts([alert["id"] for alert in _certificate_alerts() if not alert["acknowledged"]])
+    log("audit", "alert.ack", "Acknowledged active certificate alerts", actor=user)
     return {"ok": True}
 
 
@@ -24288,6 +24439,11 @@ async def public_node_heartbeat(request: Request):
         "ip": _client_addr(request),
     }
     _NODE_BEATS[node_id] = entry
+    certificate_health = _clean_certificate_health(body.get("certificateHealth"))
+    if certificate_health is not None:
+        entry["certificateHealth"] = certificate_health
+        if certificate_health != prev.get("certificateHealth"):
+            _store_certificate_health(node_id, certificate_health)
     # Physical uplink bytes moved since this node's previous beat. Booked here,
     # server-side, so NIC history exists even with no browser tab open — the
     # NIC cards read these columns exclusively and showed 0 B while nothing
@@ -24752,6 +24908,7 @@ async def public_node_heartbeat_purge(request: Request, _: str = Depends(require
         _NODE_USER_BASE.pop(node_id, None)
         _NODE_BEATS.pop(node_id, None)
         _NODE_PINS.pop(node_id, None)
+        _store_certificate_health(node_id, None)
         try:
             kv_set(_node_pin_key(node_id), "")
             kv_set(_node_users_key(node_id), "")
@@ -26935,7 +27092,12 @@ def _reissue_vpn_cert(actor: str = "system") -> dict:
 def settings_vpn_cert(user: str = Depends(require_auth)):
     """Issue/renew the TLS cert covering every VPN-facing hostname (panel,
     vpn.domain, per-transport overrides, and CDN origins) and reload xray."""
-    return _reissue_vpn_cert(actor=user)
+    result = _reissue_vpn_cert(actor=user)
+    module = _panel_certificate_module()
+    if module:
+        module.record(result.get("ok") is True and not result.get("failed"), _CERT_LOCAL_STATE,
+                      result.get("failed") or result.get("hostnames"))
+    return result
 
 
 
@@ -27078,6 +27240,21 @@ def _local_protocol_module(name: str):
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@app.post("/xray/profile-check")
+def local_xray_profile_check(body: dict, _: str = Depends(require_auth)):
+    root = Path("/opt/autoscript-node")
+    interpreter = root / "venv/bin/python"
+    if not interpreter.is_file():
+        raise HTTPException(503, "Update the local node agent before checking Xray profiles.")
+    try:
+        result = subprocess.run([str(interpreter), "-c",
+            "import json,sys; from agent.services.xray import profile_check; print(json.dumps(profile_check(json.load(sys.stdin))))"],
+            cwd=root, input=json.dumps(body), capture_output=True, text=True, timeout=45, check=True)
+        return json.loads(result.stdout.splitlines()[-1])
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        raise HTTPException(503, "The local Xray validation service did not complete.")
 
 
 class FleetZivpnSettings(BaseModel):

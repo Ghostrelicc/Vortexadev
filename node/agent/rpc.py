@@ -702,7 +702,7 @@ def build_app(cfg: Config) -> FastAPI:
         import re
         import ssl
         from pathlib import Path
-        from .services import svcoff
+        from .services import cert_health, svcoff
 
         body = json.loads(raw or b"{}")
         requested = body.get("domains")
@@ -796,8 +796,16 @@ def build_app(cfg: Config) -> FastAPI:
                     raise RuntimeError(f"The installed certificate is untrusted or does not cover {domain}")
             lines.append(f'SAN_DOMAINS="{" ".join(domains)}"')
             env.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            if run("bash", str(renderer), timeout=50) != 0 or run("nginx", "-t") != 0:
-                raise RuntimeError("The generated node configuration failed validation")
+            node_config = configs[0]
+            source = node_config.read_text(encoding="utf-8") if node_config.is_file() else ""
+            updated, matches = re.subn(r"(?m)^([ \t]*server_name)[ \t]+[^;\n]+;",
+                                       lambda match: match[1] + " " + " ".join(domains) + ";", source)
+            if matches:
+                node_config.write_text(updated, encoding="utf-8")
+            elif run("bash", str(renderer), timeout=50) != 0:
+                raise RuntimeError("Could not render the node configuration: " + " ".join(output[-1].splitlines()[-2:])[-350:])
+            if run("nginx", "-t") != 0:
+                raise RuntimeError("Nginx rejected the node configuration: " + " ".join(output[-1].splitlines()[-3:])[-440:])
             if run("systemctl", "reload", "nginx") != 0:
                 raise RuntimeError("nginx could not reload the new configuration")
             for service in ("xray", "zivpn"):
@@ -809,6 +817,7 @@ def build_app(cfg: Config) -> FastAPI:
                     restarted.append(service)
                     if run("systemctl", "restart", service) != 0:
                         raise RuntimeError(f"{service} failed to restart")
+            cert_health.record(True, domains=domains)
             return {"ok": True, "nodeId": cfg.node_id, "kind": "letsencrypt", "issued": domains, "log": "\n\n".join(output)[-8000:]}
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             if saved:
@@ -826,6 +835,7 @@ def build_app(cfg: Config) -> FastAPI:
                         run(*command)
                     except (OSError, subprocess.SubprocessError):
                         log.exception("Could not restore service after TLS rollback")
+            cert_health.record(False, domains=requested)
             return {"ok": False, "error": str(exc), "issued": [], "log": "\n\n".join(output)[-8000:]}
         finally:
             try:

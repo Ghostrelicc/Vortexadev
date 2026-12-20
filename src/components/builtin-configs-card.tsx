@@ -58,23 +58,25 @@ export function BuiltinConfigsCard({ row, global = false }: { row: NodeRow; glob
   const facts = cleanNodeReality(data?.[row.uuid] ?? data?.[row.id]);
   const fleet = useNodes();
   const scope = global ? GLOBAL_CONFIG_SCOPE : row.id;
-  const slots = groupSlots(global ? fleet.flatMap((node) => nodeBuiltins(node, cleanNodeReality(data?.[node.uuid] ?? data?.[node.id]))) : nodeBuiltins(row, facts));
+  const slots = groupSlots((global ? fleet : [row]).flatMap((node) =>
+    nodeBuiltins(node.isMaster && !node.protocols?.length ? { ...node, protocols: ["xray"] } : node,
+      cleanNodeReality(data?.[node.uuid] ?? data?.[node.id]))));
   if (!slots.length) return null;
   const protos = [...new Set(slots.map((s) => s.proto))];
 
   return (
-    <SectionCard icon={Layers} title={global ? "Fleet built-in defaults" : "Built-in profiles"} meta={<Badge variant="outline">{global ? "Inherited by nodes" : "Node overrides"}</Badge>}>
+    <SectionCard icon={Layers} title={global ? "Default profiles for all nodes" : "Default profiles"} meta={<Badge variant="outline">{global ? "Fleet defaults" : "Editable on this node"}</Badge>}>
       <div className="space-y-4">
         {protos.map((p) => (
           <div key={p} className="space-y-1.5">
             <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{p.toUpperCase()}</div>
-            <div className="divide-y divide-border/60 rounded-lg border border-border/60">
+            <div className="grid gap-2 xl:grid-cols-2">
               {slots.filter((s) => s.proto === p).map((s) => {
                 const address = getSlotDomain(scope, s.proto as Proto, slotNet(s), slotSec(s));
                 const own = getSlotOpts(scope, s.proto as Proto, slotNet(s), slotSec(s));
                 const directAddress = !global && s.net === "tcp" && !own.host ? facts?.directAddress : undefined;
                 return (
-                  <div key={`${s.proto}-${s.net}-${s.sec}`} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+                  <div key={`${s.proto}-${s.net}-${s.sec}`} className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border bg-background/45 px-3 py-2.5">
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm font-semibold">{`${s.proto.toUpperCase()} - ${TRANSPORT_LABEL[s.net]} - ${SECURITY_LABEL[s.sec]}`}</div>
                       <div className="truncate font-mono text-xs text-muted-foreground">
@@ -180,8 +182,8 @@ function BuiltinDialog({ row, slot, global, onClose }: { row: NodeRow; slot: Slo
             </div>
           ))}
         </div>
-        <div className="space-y-3 rounded-xl border p-3">
-          <h3 className="text-sm font-semibold">Client connection options</h3>
+        <details className="space-y-3 rounded-xl border bg-background/55 p-3" open={jsonError ? true : undefined}>
+          <summary className="cursor-pointer text-sm font-medium">Advanced client settings</summary>
           <div className="grid gap-3 sm:grid-cols-2">
             {tls && <label className="space-y-1.5 text-sm"><span>TLS fingerprint</span>
               <select className="h-9 w-full rounded-md border bg-background px-2" value={fingerprint} onChange={(event) => setFingerprint(event.target.value)}>
@@ -211,7 +213,7 @@ function BuiltinDialog({ row, slot, global, onClose }: { row: NodeRow; slot: Slo
             {jsonError && <p role="alert" className="text-xs text-destructive">{jsonError}</p>}
           </details>
           <p className="text-xs text-muted-foreground">Advanced client settings are included in the account’s Xray JSON. The built-in listener keeps its managed path and shared port.</p>
-        </div>
+        </details>
         {listenerNet && <details className="rounded-xl border bg-background/55 p-3">
           <summary className="cursor-pointer text-sm font-medium">Shared listener tuning</summary>
           <p className="my-3 text-xs text-muted-foreground">

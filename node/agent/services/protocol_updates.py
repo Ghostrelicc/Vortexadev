@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -26,16 +27,26 @@ def _run(*args: str, timeout: int = 8) -> subprocess.CompletedProcess:
 
 def _package(service: str) -> dict | None:
     package = PACKAGES[service]
+    binary = "wg" if service == "wireguard" else "awg"
     try:
         result = _run("apt-cache", "policy", package)
         installed = re.search(r"^\s*Installed:\s+(\S+)", result.stdout, re.MULTILINE)
         candidate = re.search(r"^\s*Candidate:\s+(\S+)", result.stdout, re.MULTILINE)
-        if not installed or not candidate or "(none)" in (installed[1], candidate[1]):
-            return None
-        newer = _run("dpkg", "--compare-versions", candidate[1], "gt", installed[1]).returncode == 0
-        return {"current": installed[1], "latest": candidate[1], "available": newer}
+        if installed and installed[1] != "(none)":
+            latest = candidate[1] if candidate and candidate[1] != "(none)" else ""
+            newer = bool(latest) and _run("dpkg", "--compare-versions", latest, "gt", installed[1]).returncode == 0
+            return {"current": installed[1], "latest": latest, "available": newer,
+                    **({"detail": "No candidate in the node's APT package index"} if not latest else {})}
     except (OSError, subprocess.SubprocessError):
-        return None
+        pass
+    if not shutil.which(binary):
+        return {"current": "", "latest": "", "available": False, "detail": "Not installed"}
+    try:
+        version = _run(binary, "--version", timeout=4).stdout.strip().splitlines()
+    except (OSError, subprocess.SubprocessError):
+        version = []
+    return {"current": version[0][:100] if version else "Installed", "latest": "", "available": False,
+            "detail": "This binary is not managed by the supported APT updater"}
 
 
 def _get(url: str, maximum: int) -> bytes:
@@ -81,8 +92,11 @@ def status() -> dict:
     try:
         if (result := _mtproto()):
             updates["mtproto"] = {key: value for key, value in result.items() if key != "commit"}
+        else:
+            updates["mtproto"] = {"current": "", "latest": "", "available": False, "detail": "Not installed"}
     except (OSError, ValueError, TypeError, KeyError):
-        pass
+        updates["mtproto"] = {"current": "Installed", "latest": "", "available": False,
+                              "detail": "Could not check the upstream release"}
     return updates
 
 

@@ -30,6 +30,7 @@ from . import banner as banner_writer
 from .services import xray as xray_svc
 from .services import ssh as ssh_svc
 from .services import zivpn as zivpn_svc
+from .services import cert_health
 from .services import wg as wg_svc
 from .services import mtproto as mtp_svc
 from .webhook import fire_webhook
@@ -1895,6 +1896,7 @@ def _snapshot_blocking(agent_port: int | None = None) -> dict:
         # REALITY public parameters only (publicKey/shortId/serverName/fp).
         # The private keys never leave the node.
         "reality": _reality_public(),
+        "certificateHealth": cert_health.node_report(),
         # WireGuard/AmneziaWG public server facts (public key, port, AWG
         # obfuscation values) so the panel can build client configs. The
         # server private key never leaves the node.
@@ -2172,6 +2174,7 @@ async def run(cfg: Config, interval: float = 3.0) -> None:
                     "installed": _install_complete(),
                     **_install_domains(),
                     "reality": _reality_public(),
+                    "certificateHealth": snap.get("certificateHealth"),
                     "configStatus": _config_status(),
                     "wireguard": _wireguard_public(),
                     "mtproto": _mtproto_public(),

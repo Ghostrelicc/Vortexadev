@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { AlertTriangle, CheckCheck, CheckCircle2, Info, Search } from "lucide-react";
@@ -27,7 +27,7 @@ type Filter = "open" | "all" | "critical" | "warn" | "info";
 function AlertsPage() {
   const qc = useQueryClient();
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["alerts"], queryFn: () => api.alerts.list(), staleTime: 30_000, placeholderData: (p) => p,
+    queryKey: ["alerts"], queryFn: () => api.alerts.list(), staleTime: 30_000, refetchInterval: 60_000, placeholderData: (p) => p,
   });
   const [filter, setFilter] = useState<Filter>("open");
   const [q, setQ] = useState("");
@@ -116,6 +116,7 @@ function AlertsPage() {
                     <div className="mono mt-0.5 flex flex-wrap gap-x-3 text-[11px] text-muted-foreground">
                       <span>{a.source}</span>
                       <span>{new Date(a.ts).toLocaleString()}</span>
+                      {a.nodeId && a.source === "Certificates" && <Link className="underline" to="/hosts" search={{ node: a.nodeId }}>View certificates</Link>}
                     </div>
                   </div>
                   {a.acknowledged ? (

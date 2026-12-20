@@ -327,7 +327,8 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
     const currentNodes = new Map(listNodes().map((node) => [node.uuid || node.id, node]));
     const moves = Object.entries(assignments).flatMap(([nodeKey, planId]) => {
       const node = currentNodes.get(nodeKey);
-      return node && plans.some((plan) => plan.id === planId) ? [{ node, planId }] : [];
+      return node && (planId === "without-plan" || plans.some((plan) => plan.id === planId))
+        ? [{ node, planId: planId === "without-plan" ? undefined : planId }] : [];
     });
     if (moves.length !== Object.keys(assignments).length) {
       toast.error("A selected node or plan changed. Check the assignments and try again.");
@@ -413,10 +414,10 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
                   </div>
                 </div>
               ))}
-              {plans.length === 0 && <p className="text-xs text-muted-foreground">No plans yet. Add a plan to attach nodes.</p>}
+              {plans.length === 0 && <p className="text-xs text-muted-foreground">No plans yet. You can still attach existing nodes below.</p>}
             </div>
           </div>
-          {plans.length > 0 && existingNodes.length > 0 && (
+          {existingNodes.length > 0 && (
             <fieldset className="space-y-2 rounded-lg border p-3">
               <legend className="px-1 text-sm font-medium">Attach existing nodes</legend>
               <div className="grid gap-2 sm:grid-cols-2">
@@ -433,6 +434,7 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
                       <SelectTrigger id={`provider-plan-${nodeKey}`}><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="unchanged">Keep current assignment</SelectItem>
+                        <SelectItem value="without-plan">Assign to this provider without a plan</SelectItem>
                         {plans.map((plan) => <SelectItem key={plan.id} value={plan.id}>{plan.name.trim() || "Unnamed plan"}</SelectItem>)}
                       </SelectContent>
                     </Select>

@@ -396,7 +396,6 @@ export function assignedNodesFor(a: Account): NodeRow[] {
     (n) =>
       n.status !== "disabled" &&
       scopeAllowsNode(a, n.id, n) &&
-      nodeRuns(n, group) &&
       scopeAllowsProtocol(a, n.id, group),
   );
 }

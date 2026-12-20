@@ -14,8 +14,9 @@ import { useNodes } from "@/lib/nodes-store";
 import { BuiltinConfigsCard } from "@/components/builtin-configs-card";
 
 export const Route = createFileRoute("/_authed/configs")({
-  validateSearch: (s: Record<string, unknown>): { node?: string } => ({
+  validateSearch: (s: Record<string, unknown>): { node?: string; host?: string } => ({
     node: typeof s.node === "string" && s.node ? s.node : undefined,
+    host: typeof s.host === "string" && /^[a-z0-9.-]{1,253}$/i.test(s.host) ? s.host : undefined,
   }),
   head: () => ({
     meta: [
@@ -32,10 +33,11 @@ export const Route = createFileRoute("/_authed/configs")({
 
 function ConfigsPage() {
   const nodes = useNodes();
-  const { node } = Route.useSearch();
+  const { node, host } = Route.useSearch();
   const navigate = useNavigate({ from: "/configs" });
   const global = !node || node === GLOBAL_CONFIG_SCOPE;
-  const row = nodes.find((n) => n.id === node) ?? nodes[0];
+  const row = nodes.find((n) => n.id === node || n.uuid === node ||
+    (node === "admin" || node === "local-01") && n.isMaster) ?? nodes[0];
   const [syncing, setSyncing] = useState(false);
   const sync = async () => {
     if (!row) return;
@@ -50,7 +52,7 @@ function ConfigsPage() {
 
   return (
     <PageBody className="space-y-6">
-      <PageHeader icon={Layers} title="Configs" />
+      <PageHeader icon={Layers} title="Connection profiles" />
       <SectionCard icon={Server} title="Profile scope">
         {nodes.length === 0 ? (
           <p className="text-sm text-muted-foreground">No nodes yet. Add a node first.</p>
@@ -68,8 +70,9 @@ function ConfigsPage() {
         )}
       </SectionCard>
 
-      {row && <BuiltinConfigsCard key={global ? GLOBAL_CONFIG_SCOPE : row.id} row={row} global={global} />}
-      {row && <NodeConfigsCard key={global ? GLOBAL_CONFIG_SCOPE : row.id} row={row} global={global} />}
+      {row && <BuiltinConfigsCard key={`builtin:${global ? GLOBAL_CONFIG_SCOPE : row.id}`} row={row} global={global} />}
+      {row && <NodeConfigsCard key={`custom:${global ? GLOBAL_CONFIG_SCOPE : row.id}:${host ?? ""}`} row={row} global={global}
+        initialHost={!global ? host : undefined} onInitialHostUsed={() => void navigate({ search: { node: row.id }, replace: true })} />}
     </PageBody>
   );
 }
