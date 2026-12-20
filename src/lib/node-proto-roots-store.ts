@@ -1,5 +1,7 @@
 import { GLOBAL_CONFIG_SCOPE } from "./node-configs";
 import { listNodeHosts } from "./node-host-entries-store";
+import { changedTransportPaths, mergeTransportOverrides, type TransportObjects } from "./xray-transport-options";
+import { BUILTIN_LISTENER_KEY, builtinListenerSlot, type BuiltinListenerTransport } from "./builtin-listeners";
 // Per-protocol / per-slot TLS domain overrides for a node.
 //
 // Three levels of specificity, most specific wins:
@@ -28,7 +30,7 @@ const SLOT_OPTS_KEY = "grvpn.nodeSlotOpts.v1";
 // changed the browser looked exactly like "the node update wiped my config".
 const KV_KEY = "nodeProtoRoots.v1";
 const KV_SLOT_KEY = "nodeSlotDomains.v1";
-const KV_SLOT_OPTS_KEY = "nodeSlotOpts.v1";
+const KV_SLOT_OPTS_KEY = BUILTIN_LISTENER_KEY;
 
 /** xHTTP is configured per mode; every other transport has a single slot. */
 export type XhttpSlotMode = "auto" | "packet-up" | "stream-up" | "stream-one";
@@ -39,6 +41,11 @@ export interface SlotOpts {
   sni?: string;
   host?: string;
   allowInsecure?: boolean;
+  fingerprint?: string;
+  alpn?: string;
+  vmessCipher?: string;
+  clientOptions?: TransportObjects;
+  listener?: Record<string, number>;
 }
 type SlotOptsMap = Record<string, SlotOpts>;
 
@@ -156,7 +163,13 @@ export function getSlotOpts(
   const all = readSlotOpts();
   const baseKey = slotKey(proto, transport, sec);
   const modeKey = mode ? slotKey(proto, transport, sec, mode) : baseKey;
-  return { ...all[GLOBAL_CONFIG_SCOPE]?.[baseKey], ...all[GLOBAL_CONFIG_SCOPE]?.[modeKey], ...all[nodeId]?.[baseKey], ...all[nodeId]?.[modeKey] };
+  return [all[GLOBAL_CONFIG_SCOPE]?.[baseKey], all[GLOBAL_CONFIG_SCOPE]?.[modeKey],
+    all[nodeId]?.[baseKey], all[nodeId]?.[modeKey]].reduce<SlotOpts>((current, next) => {
+    if (!next?.clientOptions) return { ...current, ...next };
+    return { ...current, ...next, clientOptions: mergeTransportOverrides(
+      current.clientOptions, next.clientOptions, changedTransportPaths({}, next.clientOptions),
+    ) };
+  }, {});
 }
 
 /** Raw (non-inherited) options stored for exactly this slot. */
@@ -173,7 +186,10 @@ export function setSlotOpts(
   const s = readSlotOpts();
   const cur = { ...(s[nodeId] ?? {}) };
   const k = slotKey(proto, transport, sec, mode);
-  const clean: SlotOpts = {};
+  const clean: SlotOpts = { ...cur[k] };
+  delete clean.sni;
+  delete clean.host;
+  delete clean.allowInsecure;
   if (opts.sni?.trim()) clean.sni = opts.sni.trim();
   if (opts.host?.trim()) clean.host = opts.host.trim();
   if (opts.allowInsecure) clean.allowInsecure = true;
@@ -221,13 +237,19 @@ export function ownSlotDomain(nodeId: string, proto: Proto, transport: Transport
   return readSlots()[nodeId]?.[slotKey(proto, transport, sec)] ?? "";
 }
 
-export async function saveBuiltinSlot(nodeId: string, proto: Proto, transport: Transport, sec: Sec, address: string, options: SlotOpts): Promise<boolean> {
+export function ownBuiltinListener(nodeId: string, proto: Proto, transport: BuiltinListenerTransport): Record<string, number> {
+  return readSlotOpts()[nodeId]?.[builtinListenerSlot(proto, transport)]?.listener ?? {};
+}
+
+export async function saveBuiltinSlot(nodeId: string, proto: Proto, transport: Transport, sec: Sec, address: string, options: SlotOpts, listener?: Record<string, number>): Promise<boolean> {
   const { kvPatch } = await import("./panel-kv");
   const key = slotKey(proto, transport, sec);
   const opts = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined && value !== ""));
+  const listenerPatch = listener && (transport === "ws" || transport === "xhttp")
+    ? { [builtinListenerSlot(proto, transport)]: Object.keys(listener).length ? { listener } : null } : {};
   const results = await Promise.all([
     kvPatch(KV_SLOT_KEY, { [nodeId]: { [key]: address.trim() || null } }),
-    kvPatch(KV_SLOT_OPTS_KEY, { [nodeId]: { [key]: Object.keys(opts).length ? opts : null } }),
+    kvPatch(KV_SLOT_OPTS_KEY, { [nodeId]: { [key]: Object.keys(opts).length ? opts : null, ...listenerPatch } }),
   ]);
   try {
     if (results[0]) localStorage.setItem(SLOT_KEY, JSON.stringify(results[0]));

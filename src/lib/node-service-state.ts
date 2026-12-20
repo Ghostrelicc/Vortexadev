@@ -40,7 +40,7 @@ export const PROTOCOL_STATE_LABEL: Record<ProtocolState, string> = {
 
 export type AddonProtocol = "wireguard" | "amneziawg" | "mtproto";
 export type ManagedService = "ssh" | "xray" | "zivpn" | "wireguard" | "amneziawg" | "mtproto";
-export type ServiceAction = "install" | "reinstall" | "uninstall" | "enable" | "disable" | "restart";
+export type ServiceAction = "install" | "reinstall" | "uninstall" | "enable" | "disable" | "restart" | "upgrade";
 
 /** Install-time env flags for the optional protocols. Empty when the row
  *  predates the choice, so the installer keeps asking on the terminal. */
@@ -52,6 +52,7 @@ export function addonInstallEnv(addons: readonly AddonProtocol[] | undefined): s
 
 /** SSH is how the operator logs in, so it is only ever repaired/restarted. */
 export function serviceActionAllowed(service: ManagedService, action: ServiceAction): boolean {
+  if (action === "upgrade") return service === "wireguard" || service === "amneziawg" || service === "mtproto";
   if (service === "ssh") return action === "install" || action === "reinstall" || action === "restart";
   return true;
 }

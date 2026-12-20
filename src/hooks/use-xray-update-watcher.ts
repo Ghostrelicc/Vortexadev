@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { subscribeFeed, type XrayUpdateInfo, type FeedSnapshot } from "@/lib/node-feed";
+import { subscribeFeed, protocolUpdateLabels, type UpgradableProtocol, type XrayUpdateInfo, type FeedSnapshot } from "@/lib/node-feed";
 import { raiseNodeAlert, clearNodeAlert } from "@/lib/node-alerts-store";
 import { compareXrayVersions, normalizeXrayVersion } from "@/lib/xray-version";
 
@@ -9,6 +9,17 @@ export function useXrayUpdateWatcher() {
       const update = snap.xrayUpdate as XrayUpdateInfo | undefined;
       if (!update) return;
 
+      for (const [key, label] of Object.entries(protocolUpdateLabels)) {
+        const protocol = key as UpgradableProtocol;
+        const available = Object.entries(update.protocols ?? {}).flatMap(([node, checks]) =>
+          checks[protocol]?.available ? [`${node} → ${checks[protocol]?.latest}`] : []);
+        if (available.length && update.alertsEnabled !== false) {
+          raiseNodeAlert({
+            id: `protocol:update:${protocol}`, nodeId: "*", severity: "warning",
+            label: `${label} update available`, detail: available.join(", "),
+          });
+        } else clearNodeAlert(`protocol:update:${protocol}`);
+      }
       const latest = normalizeXrayVersion(update.available?.length ? update.available[0] : update.current);
       if (!latest || typeof latest !== 'string') return;
 
@@ -17,7 +28,7 @@ export function useXrayUpdateWatcher() {
         ([_, ver]) => normalizeXrayVersion(ver) && compareXrayVersions(latest, ver) > 0
       );
 
-      if (outdated.length) {
+      if (outdated.length && update.alertsEnabled !== false) {
         raiseNodeAlert({
           id: "xray:update",
           nodeId: "*",

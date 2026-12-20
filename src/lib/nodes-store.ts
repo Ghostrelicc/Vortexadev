@@ -995,7 +995,6 @@ export async function pushNodeConfig(row: NodeRow): Promise<{ ok: boolean; detai
   if (row.id.trim().toLowerCase() !== "local-01") {
     return { ok: true, detail: "remote node — config push disabled (local node only)" };
   }
-  const { getZivpnObfs } = await import("./zivpn-obfs-store");
   const host = row.panelDomain || row.ip;
   if (!host || !row.agentPort) {
     return { ok: false, detail: "missing panelDomain / agentPort" };
@@ -1023,7 +1022,6 @@ export async function pushNodeConfig(row: NodeRow): Promise<{ ok: boolean; detai
           status: row.status,
           vpnDomain: row.vpnDomain,
           // One shared OBFS password across the whole fleet.
-          zivpnObfs: row.protocols.includes("zivpn") ? getZivpnObfs() : undefined,
         },
       }),
     });
@@ -2010,7 +2008,7 @@ export async function issueNodeCerts(
  */
 export async function exportNodeCert(
   row: NodeRow,
-): Promise<{ ok: boolean; detail: string; fullchain: string; issuedAt?: number }> {
+): Promise<{ ok: boolean; detail: string; fullchain: string; issuedAt?: number; domains?: string[] }> {
   const host = row.panelDomain || row.vpnDomain || row.ip;
   if (!host || !row.agentPort) return { ok: false, detail: "missing host / agentPort", fullchain: "" };
   try {
@@ -2025,11 +2023,11 @@ export async function exportNodeCert(
       }),
     });
     const j = await res.json().catch(() => ({} as any));
-    const node = (j?.node ?? {}) as { fullchain?: string; issuedAt?: number; error?: string };
+    const node = (j?.node ?? {}) as { fullchain?: string; issuedAt?: number; domains?: string[]; error?: string };
     if (!res.ok || !j?.ok || !node.fullchain) {
       return { ok: false, detail: node.error || j?.error || `HTTP ${j?.status ?? res.status}`, fullchain: "" };
     }
-    return { ok: true, detail: "certificate exported", fullchain: node.fullchain, issuedAt: node.issuedAt };
+    return { ok: true, detail: "certificate exported", fullchain: node.fullchain, issuedAt: node.issuedAt, domains: node.domains };
   } catch (e) {
     return { ok: false, detail: (e as Error).message || "network error", fullchain: "" };
   }
@@ -2565,17 +2563,6 @@ export async function forEachNode(
   return { ok, failed, details };
 }
 
-
-/** Push the fleet-wide ZIVPN OBFS password to every node that runs ZIVPN. */
-export async function pushZivpnObfsToAllNodes(): Promise<{ ok: number; failed: number; details: string[] }> {
-  const rows = listNodes().filter((r) => !r.isMaster && r.protocols.includes("zivpn"));
-  const out = await Promise.all(rows.map(async (r) => ({ r, res: await pushNodeConfig(r) })));
-  return {
-    ok: out.filter((o) => o.res.ok).length,
-    failed: out.filter((o) => !o.res.ok).length,
-    details: out.map((o) => `${o.r.id}: ${o.res.detail}`),
-  };
-}
 
 /** Human label for a node's location: city + its per-city sequence, e.g. "MIL 02". */
 export function cityLabel(city?: string | null, seq?: number | null): string {

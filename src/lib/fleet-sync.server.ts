@@ -362,7 +362,11 @@ export function startFleetSync(source: () => FleetSyncSource): void {
       if (now - watcherState.lastXrayCheck > 6 * 3600_000) {
         const { internalAgentCall, agentFetch } = await import("./fleet.server");
         const call = internalAgentCall();
-        const versions = await agentFetch<{ available: string[]; current: string }>(call, "/xray/versions");
+        const [versions, settings, localProtocols] = await Promise.all([
+          agentFetch<{ available: string[]; current: string }>(call, "/xray/versions"),
+          agentFetch<{ xrayUpdateAlerts?: boolean }>(call, "/settings"),
+          agentFetch<{ updates?: import("./node-feed").ProtocolUpdates }>(call, "/protocol/updates"),
+        ]);
         if (versions) {
           const { readNodeRows } = await import("./fleet.server");
           // The NodeRow fields the RPC proxy needs (CapacityNode is structural
@@ -377,7 +381,9 @@ export function startFleetSync(source: () => FleetSyncSource): void {
             agentPort?: number;
             bearerSecret?: string;
           };
-          const nodes = (readNodeRows() as unknown as XrayNodeRow[]).filter(
+          const registry = readNodeRows() as unknown as XrayNodeRow[];
+          const master = registry.find((node) => node.isMaster);
+          const nodes = registry.filter(
             (n) => !n.isMaster && n.status !== "disabled" && !!n.agentPort,
           );
           const nodeVers: Record<string, string> = {};
@@ -391,10 +397,8 @@ export function startFleetSync(source: () => FleetSyncSource): void {
             async (node) => {
               const host = node.panelDomain || node.vpnDomain || node.ip || "";
               if (!host) return null;
-              return await agentFetch<{ ok?: boolean; node?: { version?: string } }>(
-                call,
-                "/public/node-rpc",
-                {
+              const rpc = <T>(method: string, payload: object, timeoutMs: number) =>
+                agentFetch<T>(call, "/public/node-rpc", {
                   method: "POST",
                   body: JSON.stringify({
                     nodeId: node.id,
@@ -403,20 +407,27 @@ export function startFleetSync(source: () => FleetSyncSource): void {
                     ip: node.ip || undefined,
                     port: node.agentPort,
                     bearer: node.bearerSecret || undefined,
-                    method: "xray.version",
-                    payload: { withReleases: false },
-                    timeoutMs: 8_000,
+                    method, payload, timeoutMs,
                   }),
-                },
-              );
+                });
+              const [xray, protocols] = await Promise.all([
+                rpc<{ ok?: boolean; node?: { version?: string } }>("xray.version", { withReleases: false }, 8_000),
+                rpc<{ ok?: boolean; node?: { updates?: import("./node-feed").ProtocolUpdates } }>("protocol.updates", {}, 26_000),
+              ]);
+              return { xray, protocols };
             },
-            { timeoutMs: 15_000, label: "xray/version", fallback: () => null },
+            { timeoutMs: 32_000, label: "protocols/versions", fallback: () => null },
           );
-          versionRows.forEach((res, i) => {
-            const ver = res?.node?.version;
-            if (res?.ok && ver) nodeVers[nodes[i].id] = String(ver);
+          if (master && versions.current) nodeVers[master.id] = versions.current;
+          const protocols: Record<string, import("./node-feed").ProtocolUpdates> = {};
+          if (master && localProtocols?.updates) protocols[master.id] = localProtocols.updates;
+          versionRows.forEach((result, i) => {
+            const ver = result?.xray?.node?.version;
+            if (result?.xray?.ok && ver) nodeVers[nodes[i].id] = String(ver);
+            const updates = result?.protocols?.node?.updates;
+            if (result?.protocols?.ok && updates) protocols[nodes[i].id] = updates;
           });
-          watcherState.xrayUpdate = { ...versions, nodes: nodeVers };
+          watcherState.xrayUpdate = { ...versions, nodes: nodeVers, protocols, checkedAt: now, alertsEnabled: settings?.xrayUpdateAlerts !== false };
           watcherState.lastXrayCheck = now;
         }
       }

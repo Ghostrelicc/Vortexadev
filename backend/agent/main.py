@@ -42,7 +42,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from passlib.hash import argon2
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 # ---------------------------------------------------------------------------
 # Config
@@ -2406,6 +2406,8 @@ def _clean_reality(raw: Any) -> dict:
         port = zivpn.get("port")
         if type(port) is int and 0 < port <= 65535:
             out["zivpn"] = {"port": port, "obfs": str(zivpn.get("obfs") or "zivpn")[:128]}
+            if isinstance(zivpn.get("ready"), bool):
+                out["zivpn"]["ready"] = zivpn["ready"]
     front_ports = raw.get("tcpTlsPorts")
     if isinstance(front_ports, list):
         out["tcpTlsPorts"] = [p for p in front_ports[:16] if type(p) is int and 0 < p <= 65535]
@@ -2815,7 +2817,7 @@ def _reality_uri(username: str, dial: str, uid: str, network: str, params: dict,
 def _xray_uri(proto: str, username: str, host: str, port: int, uid: str, *, tls: bool,
               network: str = "ws", mode: str = "",
               address: Optional[str] = None, sni: Optional[str] = None,
-              remark: Optional[str] = None, flow: str = "") -> str:
+              remark: Optional[str] = None, flow: str = "", slot: Optional[dict] = None) -> str:
     """`host` is the Host header (origin). `address` (if given) is what the
     client dials — used for CDN variants where the client connects to the CDN
     but the origin still needs the real Host + SNI. `sni` overrides the TLS
@@ -2836,21 +2838,23 @@ def _xray_uri(proto: str, username: str, host: str, port: int, uid: str, *, tls:
         # after import.
         query = f"encryption=none&{query}"
     if tls:
+        tls_options = slot or {}
         query += f"&sni={quote(sni_val)}"
         # WS / HTTPUpgrade tunnels must negotiate HTTP/1.1 at the TLS layer.
         # If the client advertises h2 first and nginx accepts it, upgraded WS
         # traffic can fail back or crawl even though the VPS speedtest is fast.
-        if network in {"tcp", "ws", "httpupgrade"}:
-            query += f"&alpn={quote('http/1.1', safe='')}"
+        alpn = tls_options.get("alpn") or (
+            "h2" if network == "grpc" else "http/1.1" if network in {"tcp", "ws", "httpupgrade"} else ""
+        )
+        if alpn:
+            query += f"&alpn={quote(alpn, safe='')}"
         # Cloudflare frequently blocks default Go/Xray TLS fingerprints on raw
         # edge-IP dials with "WebSocket Connection Blocked". Xray-based clients
         # understand fp=chrome and use uTLS, which keeps IP-as-address CDN links
         # compatible while Host/SNI remain pinned to the real domain.
-        query += "&fp=chrome"
+        query += "&fp=" + quote(tls_options.get("fingerprint") or "chrome", safe="")
     if network == "grpc":
         query += f"&serviceName={quote(path, safe='')}&mode=gun&authority={quote(host)}"
-        if tls:
-            query += f"&alpn={quote('h2', safe='')}"
     elif path:
         query += f"&path={quote(path, safe='')}"
     if network == "xhttp" and mode:
@@ -2866,7 +2870,7 @@ def _xray_uri(proto: str, username: str, host: str, port: int, uid: str, *, tls:
 
 def _vmess_link_tcp(username: str, host: str, port: int, uid: str, *, tls: bool, network: str,
                     mode: str = "", address: Optional[str] = None, sni: Optional[str] = None,
-                    remark: Optional[str] = None, flow: str = "") -> str:
+                    remark: Optional[str] = None, flow: str = "", slot: Optional[dict] = None) -> str:
     # `flow` is accepted (callers pass it uniformly) and ignored: VMess has no
     # XTLS flow. Rejecting it used to raise TypeError for every VMess profile.
     del flow
@@ -2874,15 +2878,16 @@ def _vmess_link_tcp(username: str, host: str, port: int, uid: str, *, tls: bool,
     ps = remark or (username if not mode else f"{username}-{mode}")
     dial = address or host
     sni_val = sni or host
+    options = slot or {}
     cfg = {
         "v": "2", "ps": ps, "add": dial, "port": str(port), "id": uid,
-        "aid": "0", "scy": "auto", "net": network, "type": "none",
+        "aid": "0", "scy": options.get("vmessCipher") or "auto", "net": network, "type": "none",
         "host": host, "tls": "tls" if tls else "", "sni": sni_val if tls else "",
     }
     if path:
         cfg["path"] = path
     if tls:
-        cfg["fp"] = "chrome"
+        cfg["fp"] = options.get("fingerprint") or "chrome"
         if network in {"tcp", "ws", "httpupgrade"}:
             cfg["alpn"] = "http/1.1"
     if network == "grpc":
@@ -2890,6 +2895,8 @@ def _vmess_link_tcp(username: str, host: str, port: int, uid: str, *, tls: bool,
         cfg["type"] = "gun"
         if tls:
             cfg["alpn"] = "h2"
+    if tls and options.get("alpn"):
+        cfg["alpn"] = options["alpn"]
     if network == "xhttp" and mode:
         cfg["mode"] = mode
     return "vmess://" + base64.b64encode(json.dumps(cfg, separators=(",", ":")).encode()).decode()
@@ -3423,6 +3430,13 @@ def _clean_builtin_slots(raw: Any) -> dict[str, dict]:
                 slot[field] = host
         if value.get("allowInsecure") is True:
             slot["allowInsecure"] = True
+        for field, accepted in (
+            ("fingerprint", ("chrome", "firefox", "safari", "ios", "android", "edge", "random", "randomized")),
+            ("alpn", ("h2", "http/1.1", "h2,http/1.1")),
+            ("vmessCipher", ("auto", "aes-128-gcm", "chacha20-poly1305")),
+        ):
+            if value.get(field) in accepted:
+                slot[field] = value[field]
         slots[key] = slot
     return slots
 
@@ -3544,6 +3558,14 @@ def _fleet_nodes_for_account(a: dict, skip_hosts: set[str], by_host: bool = True
     return out
 
 
+def _zivpn_local_refs() -> set[str]:
+    refs = {LOCAL_NODE_ID}
+    for node in _fleet_nodes_all():
+        if node["master"] or node["id"] == LOCAL_NODE_ID:
+            refs.update([node["id"], *node.get("aliases", [])])
+    return refs
+
+
 
 # Raw-TCP VMess cannot be fronted by nginx (no fallback support in Xray), so it
 # gets dedicated ports. Mirrors src/lib/transport-ports.ts.
@@ -3626,11 +3648,11 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
                 if proto == "vmess":
                     link = _vmess_link_tcp(username, slot_host, port, uid, tls=tls, network=net,
                                            mode=mode, address=dial, sni=sni if tls else "",
-                                           remark=tag, flow=(a.get("flow") or ""))
+                                           remark=tag, flow=(a.get("flow") or ""), slot=slot)
                 else:
                     link = _xray_uri(proto, username, slot_host, port, uid, tls=tls, network=net,
                                      mode=mode, address=dial, sni=sni if tls else "",
-                                     remark=tag, flow=(a.get("flow") or ""))
+                                     remark=tag, flow=(a.get("flow") or ""), slot=slot)
             transport_label = {"ws": "WS", "xhttp": "xHTTP", "httpupgrade": "HTTPUpgrade",
                                "tcp": "TCP", "grpc": "gRPC",
                                "reality-tcp": "REALITY (TCP)",
@@ -3785,10 +3807,12 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         # keep working. Username is a panel reference only — not on the wire.
         z_pass = (a.get("password") or "").strip()
 
-        def _zi_profile(nhost: str, nlabel: str, nid: str, aliases: tuple[str, ...] = ()) -> dict[str, Any]:
+        def _zi_profile(nhost: str, nlabel: str, nid: str, aliases: tuple[str, ...] = ()) -> dict[str, Any] | None:
             local = nid == LOCAL_NODE_ID
             facts = _reality_for_node(nid, aliases)
             reported = facts.get("zivpn") or {}
+            if reported.get("ready") is False:
+                return None
             dial = facts.get("directAddress") or nhost
             z_port = int(reported.get("port") or (zi.get("port") if local else None) or 5667)
             z_obfs = reported.get("obfs") or zi.get("obfs") or "zivpn"
@@ -3813,12 +3837,18 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
                 row["nodeId"] = nid
             return row
 
-        rows = [_zi_profile(host, "", LOCAL_NODE_ID)] if _fleet_local_allowed(a) else []
+        if not z_pass:
+            return []
+        allowed = _fleet_scope_for_account(a)
+        if not allowed:
+            return []
+        local_ids = _zivpn_local_refs()
+        rows = [_zi_profile(host, "", LOCAL_NODE_ID, tuple(sorted(local_ids - {LOCAL_NODE_ID})))] if local_ids & allowed else []
         for fnode in _fleet_nodes_for_account(a, set(), by_host=False):
             rows.append(_zi_profile(fnode["host"],
                                     fnode["label"] or node_display_label(fnode["host"]),
                                     fnode["id"], tuple(fnode.get("aliases") or ())))
-        return rows
+        return [row for row in rows if row]
 
 
 
@@ -3846,11 +3876,11 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         if proto == "vmess":
             link = _vmess_link_tcp(a["username"], origin_host, port, uid, tls=tls, network=network,
                                    mode=mode, address=link_dial_host, sni=sni, remark=remark,
-                             flow=(a.get("flow") or ""))
+                                   flow=(a.get("flow") or ""), slot=slot)
         else:
             link = _xray_uri(proto, a["username"], origin_host, port, uid, tls=tls, network=network,
                              mode=mode, address=link_dial_host, sni=sni, remark=remark,
-                             flow=(a.get("flow") or ""))
+                             flow=(a.get("flow") or ""), slot=slot)
         transport_label = {"ws": "WS", "xhttp": "xHTTP", "httpupgrade": "HTTPUpgrade", "tcp": "TCP", "grpc": "gRPC", "reality-tcp": "REALITY (TCP)", "reality-xhttp": "REALITY (xHTTP)"}[network]
         sec = "TLS" if tls else "nTLS"
         label = f"{proto.upper()} · {transport_label}"
@@ -4038,11 +4068,11 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
         if proto == "vmess":
             link = _vmess_link_tcp(a["username"], endpoint_host, port, uid, tls=tls, network=network,
                                    mode=mode, address=dial, sni=sni, remark=remark,
-                             flow=(a.get("flow") or ""))
+                                   flow=(a.get("flow") or ""), slot=slot)
         else:
             link = _xray_uri(proto, a["username"], endpoint_host, port, uid, tls=tls, network=network,
                              mode=mode, address=dial, sni=sni, remark=remark,
-                             flow=(a.get("flow") or ""))
+                             flow=(a.get("flow") or ""), slot=slot)
         label = f"{proto.upper()} · {_TP_LABEL.get(network, network.upper())}"
         if mode:
             label += f" · {mode}"
@@ -7923,7 +7953,7 @@ def _repair_ssh_accounts_startup() -> None:
 # ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
-app = FastAPI(title="Autoscript Panel Agent", version="1.1.0")
+app = FastAPI(title="Autoscript Panel Agent", version="1.2.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"],
                    allow_headers=["*"], allow_credentials=True)
 
@@ -24466,6 +24496,8 @@ async def public_node_heartbeat(request: Request):
         # Addresses the node must record but never DROP (admin SSH/panel IPs).
         "ipBanSafe": sorted(safe_ips),
     }
+    if zivpn_obfs := kv_get("routing.zivpn.obfs", ""):
+        resp["zivpnSettings"] = {"obfs": zivpn_obfs}
     try:
         # Ports / MTU / AmneziaWG obfuscation chosen in Settings; the node
         # rewrites its interfaces only when something actually changed.
@@ -26200,7 +26232,7 @@ def settings_get(_: str = Depends(require_auth)):
         },
 
         "vpnCertStatus":             kv_get("vpn.certStatus", ""),
-        "xrayUpdateAlerts":          kv_get("xray.updateAlerts", "0") == "1",
+        "xrayUpdateAlerts":          kv_get("xray.updateAlerts", "1") == "1",
         # Edition — "basic" hides reseller-only surface, "advanced" shows all.
         "panelEdition":              panel_edition(),
 
@@ -27037,6 +27069,52 @@ def xray_status(_: str = Depends(require_auth)):
             "config_path": "/usr/local/etc/xray/config.json"}
 
 
+def _local_protocol_module(name: str):
+    from importlib.util import module_from_spec, spec_from_file_location
+    path = Path("/opt/autoscript-node/agent/services") / (name + ".py")
+    if not path.is_file():
+        raise HTTPException(503, "Update the local node agent before managing protocols.")
+    spec = spec_from_file_location("reignovax_local_" + name, path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class FleetZivpnSettings(BaseModel):
+    obfs: str = Field(min_length=1, max_length=128)
+
+
+@app.get("/routing/zivpn")
+def fleet_zivpn_settings(_: str = Depends(require_auth)):
+    return {"obfs": kv_get("routing.zivpn.obfs", "") or "", "managed": bool(kv_get("routing.zivpn.obfs", ""))}
+
+
+@app.patch("/routing/zivpn")
+def fleet_zivpn_save(body: FleetZivpnSettings, user: str = Depends(require_auth)):
+    if not re.fullmatch(r"[\x21-\x7e]{1,128}", body.obfs):
+        raise HTTPException(400, "Use 1–128 printable ASCII characters without spaces.")
+    kv_set("routing.zivpn.obfs", body.obfs)
+    log("audit", "routing.zivpn", "Saved the fleet ZiVPN OBFS password", actor=user)
+    return {"ok": True}
+
+
+@app.get("/protocol/updates")
+def local_protocol_updates(_: str = Depends(require_auth)):
+    return {"ok": True, "updates": _local_protocol_module("protocol_updates").status()}
+
+
+@app.post("/protocol/upgrade/{service}")
+def local_protocol_upgrade(service: str, _: str = Depends(require_auth)):
+    if service not in {"wireguard", "amneziawg", "mtproto"}:
+        raise HTTPException(400, "Unsupported protocol upgrade.")
+    return _local_protocol_module("svcmanage").start(service, "upgrade")
+
+
+@app.get("/protocol/upgrade-status")
+def local_protocol_upgrade_status(_: str = Depends(require_auth)):
+    return {"ok": True, "job": _local_protocol_module("svcmanage").status(), "off": []}
+
+
 @app.get("/xray/versions")
 def xray_versions(refresh: int = 0, _: str = Depends(require_auth)):
     if refresh:
@@ -27350,9 +27428,11 @@ def _zivpn_account_passwords() -> list[str]:
     now_iso = datetime.now(timezone.utc).isoformat()
     out: list[str] = []
     try:
+        scopes = _read_fleet_scopes()
+        local_ids = _zivpn_local_refs()
         with db() as c:
             rows = c.execute(
-                "SELECT id, account_uuid, password, expires_at, plan_node_ids FROM accounts "
+                "SELECT id, account_uuid, username, password, expires_at, plan_node_ids FROM accounts "
                 "WHERE protocol='zivpn' AND status IN ('active','trial') "
                 "AND password IS NOT NULL AND password <> ''"
             ).fetchall()
@@ -27361,9 +27441,10 @@ def _zivpn_account_passwords() -> list[str]:
             if exp and exp < now_iso:
                 continue
             plan_nodes = [node for node in (r["plan_node_ids"] or "").split(",") if node]
-            if plan_nodes and not _fleet_local_allowed({
-                "id": r["id"], "accountUuid": r["account_uuid"], "planNodeIds": plan_nodes,
-            }):
+            allowed = _fleet_scope_for_account({
+                "id": r["id"], "accountUuid": r["account_uuid"], "username": r["username"], "planNodeIds": plan_nodes,
+            }, scopes)
+            if not allowed or not (local_ids & allowed):
                 continue
             pw = (r["password"] or "").strip()
             if pw:
@@ -27400,6 +27481,8 @@ def _zivpn_reconcile() -> None:
 
 
 def zivpn_sync_users() -> None:
+    if _local_agent_active():
+        return
     script = SCRIPTS / "zivpn_users_sync.sh"
     if not script.exists() or not _TUN_FILES["zivpn"].exists():
         return

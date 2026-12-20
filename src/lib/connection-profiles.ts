@@ -11,7 +11,7 @@
 // vmess:// / trojan:// / ssh:// strings.
 
 import type { Account, ConnectionProfile } from "@/lib/api";
-import { buildConfigLink, buildConfigOutbound, configLabel, managedReverse, effectiveHost, effectiveSni } from "@/lib/node-configs";
+import { ALPN_OPTIONS, FINGERPRINTS, buildConfigLink, buildConfigOutbound, configLabel, managedReverse, effectiveHost, effectiveSni, normalizeConfig, type ConfigProtocol, type ConfigXhttpMode } from "@/lib/node-configs";
 import { accountConfigIds, listNodeConfigs } from "@/lib/node-configs-store";
 import { REAL_PATHS, XHTTP_MODE_PATHS } from "@/lib/client-paths";
 import { sshLoginName } from "@/lib/ssh-login";
@@ -38,6 +38,7 @@ import {
   getSlotOpts,
   getSlotDomain,
   type Proto as ProtoName,
+  type SlotOpts,
   type Transport as SlotTransport,
 } from "@/lib/node-proto-roots-store";
 import { resolveAddress as resolveGlobalAddress } from "@/lib/address-profiles-store";
@@ -176,7 +177,7 @@ function displayName(a: Account, node: NodeRow, net: string, sec: Sec, aliasName
 /** Extra, non-address knobs a slot may carry. `sni` doubles as the Host header:
  *  on a CDN/fronted path the TLS name and the HTTP host must stay the node's
  *  real domain even when the connect ADDRESS points somewhere else. */
-type LinkOpts = { sni?: string; host?: string; path?: string; xhttpMode?: string; reality?: { publicKey: string; shortId: string; serverName: string; fingerprint?: string } };
+type LinkOpts = { sni?: string; host?: string; path?: string; xhttpMode?: string; client?: SlotOpts; reality?: { publicKey: string; shortId: string; serverName: string; fingerprint?: string } };
 
 function xrayLink(
   a: Account,
@@ -204,6 +205,9 @@ function xrayLink(
   // broke every CDN-fronted config.
   const serverName = (opts.sni || "").trim() || (opts.host || "").trim() || host;
   const hostHeader = (opts.host || "").trim() || serverName;
+  const alpn = ALPN_OPTIONS.find((value) => value === opts.client?.alpn) || (net === "grpc" ? "h2" : net === "tcp" ? "http/1.1" : "");
+  const fingerprint = FINGERPRINTS.find((value) => value === opts.client?.fingerprint);
+  const cipher = opts.client?.vmessCipher;
   // allowInsecure only means anything for TLS — an NTLS config never
   // validates a certificate in the first place.
   if (a.protocol === "vmess") {
@@ -222,8 +226,9 @@ function xrayLink(
       ...(serviceName ? { path: serviceName } : path ? { path } : {}),
       tls: sec === "tls" ? "tls" : "",
       sni: sec === "tls" ? serverName : "",
-      ...(sec === "tls" && net === "grpc" ? { alpn: "h2" } : {}),
-      ...(sec === "tls" && net === "tcp" ? { alpn: "http/1.1" } : {}),
+      ...(sec === "tls" && alpn ? { alpn } : {}),
+      ...(sec === "tls" && fingerprint ? { fp: fingerprint } : {}),
+      ...(cipher === "auto" || cipher === "aes-128-gcm" || cipher === "chacha20-poly1305" ? { scy: cipher } : {}),
       ...(net === "xhttp" && opts.xhttpMode ? { mode: opts.xhttpMode } : {}),
     };
     try {
@@ -255,11 +260,10 @@ function xrayLink(
   if (a.protocol === "vless" && net === "tcp" && sec === "tls" && flow) params.set("flow", flow);
   if (sec === "tls" && !reality) {
     params.set("sni", serverName);
-    params.set("fp", "chrome");
+    params.set("fp", fingerprint || "chrome");
     // gRPC is HTTP/2 only: without an h2 ALPN offer the TLS front negotiates
     // http/1.1 and the gRPC stream is rejected before any frame is sent.
-    if (net === "grpc") params.set("alpn", "h2");
-    if (net === "tcp") params.set("alpn", "http/1.1");
+    if (alpn) params.set("alpn", alpn);
   }
   // URLSearchParams already percent-encodes; passing a pre-encoded path made
   // clients see %252F instead of /.
@@ -281,11 +285,23 @@ function xrayProfile(
 ): ConnectionProfile {
   const link = xrayLink(a, node, host, port, net, sec, aliasName, opts);
   const qualifier = [aliasName, opts.xhttpMode].filter(Boolean).join(" · ") || undefined;
+  const path = net === "tcp" ? "" : net === "grpc" ? grpcServiceName(a.protocol) :
+    (opts.path ?? pathFor(a.protocol, net, opts.xhttpMode));
+  const { client, ...endpoint } = opts;
+  const cipher = client?.vmessCipher;
+  const setting = client?.clientOptions?.outbound && net !== "reality-tcp" && net !== "reality-xhttp" ? normalizeConfig(node.id, {
+    id: "builtin-profile", protocol: a.protocol as ConfigProtocol, transport: net,
+    security: sec, address: host, host: opts.host || opts.sni || host, sni: opts.sni || opts.host || host,
+    headerHost: opts.host || opts.sni || host, port, path, xhttpMode: opts.xhttpMode as ConfigXhttpMode,
+    fingerprint: client.fingerprint, alpn: client.alpn,
+    vmessCipher: cipher === "aes-128-gcm" || cipher === "chacha20-poly1305" ? cipher : "auto",
+    advancedTransport: { outbound: client.clientOptions.outbound },
+  }) : null;
   return {
     id: `xray-${node.id}-${net}-${opts.xhttpMode || "default"}-${sec}-${aliasName || "default"}`,
     name: displayName(a, node, net, sec, qualifier),
     type: a.protocol,
-    params: { ...opts } as any,
+    params: endpoint as any,
     uri: link,
     label: displayName(a, node, net, sec, qualifier),
     network: net,
@@ -293,16 +309,12 @@ function xrayProfile(
     host,
     port,
     // TCP has no path; gRPC advertises a serviceName instead of one.
-    path:
-      net === "tcp"
-        ? ""
-        : net === "grpc"
-          ? grpcServiceName(a.protocol)
-          : (opts.path ?? pathFor(a.protocol, net, opts.xhttpMode)),
+    path,
     nodeId: node.id,
     country: node.country,
     link,
     text: link,
+    ...(setting ? { xrayOutbound: buildConfigOutbound(setting, { ...a, protocol: setting.protocol }, host) } : {}),
   };
 
 }
@@ -777,6 +789,7 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
           sni: sec === "tls" ? (slotTls.sni || slotTls.host || perSlotFallback) : perSlotFallback,
           host: slotTls.host || undefined,
           xhttpMode,
+          client: slotTls,
         };
         // The node's OWN address always comes first. Host aliases are EXTRA
         // addresses advertised on top of it — never a replacement, otherwise a
@@ -825,6 +838,7 @@ export function buildProfilesFor(a: Account): ConnectionProfile[] {
                       path: slotOpts.path,
                       sni: sec === "tls" ? (s.sni || slotTls.sni || undefined) : undefined,
                       xhttpMode,
+                      client: slotTls,
                     }
                   : slotOpts),
             );

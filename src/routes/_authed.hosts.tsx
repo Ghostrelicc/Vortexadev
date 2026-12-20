@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -74,7 +74,6 @@ import {
   listNodeHosts,
   upsertNodeHost,
   deleteNodeHost,
-  setNodeHostSlot,
   setNodeHostValidation,
   hostSlotKey,
   type NodeHostEntry,
@@ -86,6 +85,9 @@ import { DomainCombobox } from "@/components/domain-combobox";
 import { nodeDomainOptions, hostUsages } from "@/lib/node-host-entries-store";
 
 export const Route = createFileRoute("/_authed/hosts")({
+  validateSearch: (search: Record<string, unknown>): { node?: string } => ({
+    node: typeof search.node === "string" ? search.node : undefined,
+  }),
   head: () => ({
     meta: [
       { title: "Hosts — ReignovaX VPN" },
@@ -161,22 +163,6 @@ const DEFAULT_COMBOS = ["vless", "vmess", "trojan"].flatMap((p) =>
   TRANSPORT_ORDER.map((t) => `${p}-${t}`),
 );
 
-function slotsForNode(node: NodeRow): Slot[] {
-  void node;
-  const list = DEFAULT_COMBOS;
-
-  const out: Slot[] = [];
-  for (const c of list) {
-    const [proto, transport] = String(c).split("-");
-    if (!proto || !transport) continue;
-    for (const sec of ["tls", "ntls"] as HostSec[]) {
-      out.push({ proto, transport, sec, key: hostSlotKey(proto, transport, sec) });
-    }
-  }
-  return out;
-}
-
-/** Matrix slots: xHTTP fans out into one TLS + one NTLS row per mode. */
 function matrixSlots(proto: string): Slot[] {
   const out: Slot[] = [];
   for (const transport of TRANSPORT_ORDER) {
@@ -220,7 +206,8 @@ function isPanelBox(node: NodeRow) {
 
 function HostsPage() {
   const nodes = useMemo(() => listNodes(), []);
-  const [nodeId, setNodeId] = useState<string>(nodes[0]?.id ?? "");
+  const { node: requestedNode } = Route.useSearch();
+  const [nodeId, setNodeId] = useState<string>(nodes.find((row) => row.id === requestedNode)?.id ?? nodes[0]?.id ?? "");
   const node = nodes.find((n) => n.id === nodeId);
   const [version, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((v) => v + 1), []);
@@ -923,7 +910,7 @@ function AddHostDialog({
         }
       }
       const sanList = [
-        ...listTlsDomains(node.id, rootDomain),
+        rootDomain,
         wildRoot ? `*.${wildRoot}` : addr,
       ];
       const issued = reuse
@@ -1164,28 +1151,6 @@ function HostCard({
 }) {
   const [checking, setChecking] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [slot, setSlot] = useState<Slot | null>(null);
-  const [openConfigs, setOpenConfigs] = useState(false);
-  const [openProto, setOpenProto] = useState<string | null>(null);
-  const slots = useMemo(() => slotsForNode(node), [node]);
-
-  // One group per protocol + transport, e.g. "VLESS · WebSocket", each holding
-  // its own TLS and NTLS card on separate lines.
-  const grouped = useMemo(() => {
-    const map = new Map<string, Slot[]>();
-    for (const s of slots) {
-      const k = `${s.proto}-${s.transport}`;
-      const arr = map.get(k) ?? [];
-      arr.push(s);
-      map.set(k, arr);
-    }
-    return [...map.values()].map((list) => ({
-      proto: list[0].proto,
-      transport: list[0].transport,
-      list: list.slice().sort((a, b) => (a.sec === "tls" ? -1 : 1) - (b.sec === "tls" ? -1 : 1)),
-    }));
-  }, [slots]);
-
   const validate = async () => {
     if (!host.tls) {
       toast.info("NTLS host — no validation needed");
@@ -1214,7 +1179,7 @@ function HostCard({
 
   const reissue = async () => {
     setChecking(true);
-    const res = await issueNodeCerts(node, [...listTlsDomains(node.id, node.vpnDomain || ""), host.address]);
+    const res = await issueNodeCerts(node, [node.vpnDomain || "", host.address]);
     if (!res.ok) {
       setChecking(false);
       const detail = `Certificate could not be issued: ${res.detail || "unknown error"}`;
@@ -1226,10 +1191,6 @@ function HostCard({
     toast.success(`Certificate issued for ${host.address}`);
     await validate();
   };
-
-  // A TLS config can only be edited once this node is proven to terminate TLS
-  // for the domain. NTLS configs only ever need the host, so they stay open.
-  const tlsLocked = host.tls && host.validation.state !== "valid";
 
   return (
     <Card className="p-4 bg-card/60 backdrop-blur border-border/60 space-y-4">
@@ -1341,80 +1302,9 @@ function HostCard({
         </div>
       )}
 
-      <div className="space-y-3">
-        <button
-          type="button"
-          onClick={() => setOpenConfigs((v) => !v)}
-          className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg border border-border/60 bg-muted/10 px-3 py-2 text-left"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <ChevronDown
-              className={`h-4 w-4 shrink-0 transition-transform ${openConfigs ? "" : "-rotate-90"}`}
-            />
-            <span className="truncate text-sm font-semibold">Per-config overrides</span>
-          </span>
-          <Badge variant="outline" className="shrink-0 text-[10px]">
-            {slots.length} configs
-          </Badge>
-        </button>
-
-        {openConfigs &&
-          (["vless", "vmess", "trojan"] as const).map((proto) => {
-            const protoGroups = grouped.filter((g) => g.proto === proto);
-            if (!protoGroups.length) return null;
-            const pOpen = openProto === proto;
-            return (
-              <div key={proto} className={`rounded-xl border p-3 ${PROTO_TONE[proto]}`}>
-                <button
-                  type="button"
-                  onClick={() => setOpenProto(pOpen ? null : proto)}
-                  className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-left"
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <ChevronDown
-                      className={`h-3.5 w-3.5 shrink-0 transition-transform ${pOpen ? "" : "-rotate-90"}`}
-                    />
-                    <Globe2 className="h-3.5 w-3.5 shrink-0 text-primary" />
-                    <span className="truncate text-sm font-semibold">{PROTO_LABEL[proto]}</span>
-                  </span>
-                  <Badge variant="outline" className="shrink-0 text-[10px]">
-                    {protoGroups.length} transports
-                  </Badge>
-                </button>
-                {pOpen && (
-                  <div className="mt-3 space-y-3">
-                    {protoGroups.map(({ transport, list }) => (
-                      <div
-                        key={`${proto}-${transport}`}
-                        className="rounded-lg border border-border/60 bg-background/50 p-3"
-                      >
-                        <div className="mb-2 flex flex-wrap items-center gap-2">
-                          <span className="text-xs font-semibold text-muted-foreground">
-                            {TRANSPORT_LABEL[transport] ?? transport.toUpperCase()}
-                          </span>
-                          <Badge variant="outline" className="text-[10px]">
-                            {list.length} config{list.length === 1 ? "" : "s"}
-                          </Badge>
-                        </div>
-                        <div className="space-y-2">
-                          {list.map((s) => (
-                            <ConfigCard
-                              key={s.key}
-                              host={host}
-                              slot={s}
-                              locked={s.sec === "tls" && tlsLocked}
-                              onEdit={() => setSlot(s)}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-      </div>
+      <Button asChild size="sm" variant="outline">
+        <Link to="/configs" search={{ node: node.id }}>Use in a connection profile</Link>
+      </Button>
 
       {editing && (
         <EditHostDialog
@@ -1424,121 +1314,9 @@ function HostCard({
           onSaved={onChange}
         />
       )}
-      {slot && (
-        <EditSlotDialog
-          node={node}
-          host={host}
-          slot={slot}
-          locked={slot.sec === "tls" && tlsLocked}
-          onClose={() => setSlot(null)}
-          onSaved={onChange}
-        />
-      )}
     </Card>
   );
 }
-
-function ConfigCard({
-  host,
-  slot,
-  locked,
-  onEdit,
-}: {
-  host: NodeHostEntry;
-  slot: Slot;
-  locked: boolean;
-  onEdit: () => void;
-}) {
-  const ov = host.slots[slot.key];
-  const addr = ov?.address || host.address;
-  const sni = slot.sec === "tls" ? ov?.sni || host.sni || addr : "";
-
-  const isTls = slot.sec === "tls";
-
-  return (
-    <button
-      type="button"
-      onClick={onEdit}
-      disabled={locked}
-      className="block w-full text-left disabled:cursor-not-allowed"
-    >
-      <Card
-        className={`flex flex-wrap items-center gap-3 border-l-4 p-3 transition-colors ${
-          locked
-            ? "border-destructive/40 bg-destructive/5 opacity-80"
-            : SEC_TONE[slot.sec]
-        }`}
-      >
-        <span
-          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${SEC_CHIP[slot.sec]}`}
-        >
-          {isTls ? <Lock className="h-4 w-4" /> : <LockOpen className="h-4 w-4" />}
-        </span>
-
-        <div className="min-w-0 sm:min-w-[180px]">
-          <div className="text-sm font-semibold">
-            {PROTO_LABEL[slot.proto] ?? slot.proto.toUpperCase()}{" "}
-            {TRANSPORT_LABEL[slot.transport] ?? slot.transport.toUpperCase()} —{" "}
-            {isTls ? "TLS" : "NTLS"}
-          </div>
-          <div
-            className={`text-[10px] font-medium ${isTls ? "text-success" : "text-warning"}`}
-          >
-            {isTls ? "TLS · port 443" : "NTLS · port 80"}
-          </div>
-        </div>
-
-        <div className="min-w-[200px] flex-1">
-          <div className="text-[10px] font-medium text-muted-foreground">Host</div>
-          <div className="truncate font-mono text-xs">{addr}</div>
-          {sni && (
-            <div className="truncate font-mono text-[11px] text-muted-foreground">SNI {sni}</div>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {isTls ? (
-            <Badge variant="outline" className={`gap-1 text-[10px] ${SEC_CHIP.tls}`}>
-              <Lock className="h-2.5 w-2.5" /> TLS
-            </Badge>
-          ) : (
-            <Badge variant="outline" className={`gap-1 text-[10px] ${SEC_CHIP.ntls}`}>
-              <LockOpen className="h-2.5 w-2.5" /> NTLS
-            </Badge>
-          )}
-          {ov?.allowInsecure && isTls && (
-            <Badge variant="outline" className="text-[10px]">
-              allowInsecure
-            </Badge>
-          )}
-          {ov?.address && (
-            <Badge variant="outline" className="text-[10px]">
-              custom host
-            </Badge>
-          )}
-          {ov?.disabled ? (
-            <Badge variant="outline" className="text-[10px] text-muted-foreground">
-              disabled
-            </Badge>
-          ) : (
-            <Badge variant="outline" className="border-success/30 text-[10px] text-success">
-              active
-            </Badge>
-          )}
-          <Pencil className="ml-1 h-3.5 w-3.5 text-muted-foreground" />
-        </div>
-
-        {locked && (
-          <div className="inline-flex w-full items-center gap-1 text-[11px] text-destructive">
-            <ShieldAlert className="h-3 w-3" /> node does not serve TLS for this domain
-          </div>
-        )}
-      </Card>
-    </button>
-  );
-}
-
-/* ------------------------------- dialogs -------------------------------- */
 
 function EditHostDialog({
   node,
@@ -1654,155 +1432,6 @@ function EditHostDialog({
             Cancel
           </Button>
           <Button onClick={save}>Save</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function EditSlotDialog({
-  node,
-  host,
-  slot,
-  locked,
-  onClose,
-  onSaved,
-}: {
-  node: NodeRow;
-  host: NodeHostEntry;
-  slot: Slot;
-  locked: boolean;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const ov = host.slots[slot.key];
-  const [address, setAddress] = useState(ov?.address ?? "");
-  const [sni, setSni] = useState(ov?.sni ?? "");
-  const [allowInsecure, setAllowInsecure] = useState(!!ov?.allowInsecure);
-  const [disabled, setDisabled] = useState(!!ov?.disabled);
-  const isTls = slot.sec === "tls";
-
-  useEffect(() => {
-    if (locked) toast.error("This node does not serve TLS for that domain yet — verify it first");
-  }, [locked]);
-
-  const save = () => {
-    setNodeHostSlot(node.id, host.id, slot.key, {
-      address: address.trim(),
-      // Only a TLS config carries an SNI / allowInsecure; NTLS needs the host alone.
-      sni: isTls ? sni.trim() : "",
-      allowInsecure: isTls ? allowInsecure : false,
-      disabled,
-    });
-    toast.success(`${slotName(slot)} updated`);
-    onSaved();
-    onClose();
-  };
-
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => {
-        if (!o) onClose();
-      }}
-    >
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 flex-wrap">
-            <span>{flagFor(node.country)}</span>
-            <span>{slotName(slot)}</span>
-            <Badge variant="outline" className="text-[10px]">
-              {PROTO_LABEL[slot.proto] ?? slot.proto}
-            </Badge>
-            {isTls ? (
-              <Badge variant="outline" className="text-[10px] gap-1 border-primary/40 text-primary">
-                <Lock className="w-2.5 h-2.5" /> TLS
-              </Badge>
-            ) : (
-              <Badge variant="outline" className="text-[10px] gap-1">
-                <LockOpen className="w-2.5 h-2.5" /> NTLS
-              </Badge>
-            )}
-          </DialogTitle>
-          <DialogDescription>
-            {countryName(node.country) || node.country} · {node.tag || node.id} · {host.address}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <Label>Host</Label>
-            <Input
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder={host.address}
-              className="font-mono"
-              disabled={locked}
-            />
-            <p className="text-xs text-muted-foreground">
-              Blank = use the domain itself ({host.address}).
-            </p>
-          </div>
-
-          {isTls ? (
-            <>
-              <div className="space-y-1.5">
-                <Label>SNI</Label>
-                <Input
-                  value={sni}
-                  onChange={(e) => setSni(e.target.value)}
-                  placeholder={host.sni || host.address}
-                  className="font-mono"
-                  disabled={locked}
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-md border border-border/60 bg-muted/20 px-3 py-2">
-                <div>
-                  <div className="text-sm">Allow insecure</div>
-                  <div className="text-xs text-muted-foreground">
-                    Adds <span className="font-mono">allowInsecure=true</span> to this config only —
-                    the client skips certificate validation.
-                  </div>
-                </div>
-                <Switch
-                  checked={allowInsecure}
-                  onCheckedChange={setAllowInsecure}
-                  disabled={locked}
-                />
-              </div>
-            </>
-          ) : (
-            <div className="rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-              NTLS config — only the host is used. No SNI, no certificate, no allowInsecure.
-            </div>
-          )}
-
-          <div className="flex items-center justify-between rounded-md border border-border/60 bg-muted/20 px-3 py-2">
-            <div className="text-sm">Disable this config for the host</div>
-            <Switch checked={disabled} onCheckedChange={setDisabled} disabled={locked} />
-          </div>
-
-          {locked && (
-            <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive flex items-center gap-2">
-              <ShieldAlert className="w-3.5 h-3.5" />
-              {host.address} is not verified as served by this node — TLS configs cannot be edited
-              or activated.
-            </div>
-          )}
-          {!locked && isTls && (
-            <div className="rounded-md border border-success/30 bg-success/10 px-3 py-2 text-xs text-success flex items-center gap-2">
-              <BadgeCheck className="w-3.5 h-3.5" /> This node serves TLS for {host.address}.
-            </div>
-          )}
-        </div>
-
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button onClick={save} disabled={locked}>
-            Save
-          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

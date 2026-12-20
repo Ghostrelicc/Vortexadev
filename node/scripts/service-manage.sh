@@ -62,7 +62,7 @@ fail() { log "ERROR: $*"; write_status failed "$*"; exit 1; }
 done_ok() { log "done"; write_status ok ""; exit 0; }
 
 case "$SVC" in ssh|xray|zivpn|wireguard|amneziawg|mtproto) ;; *) fail "unknown service '$SVC'";; esac
-case "$ACTION" in install|reinstall|uninstall|enable|disable|restart) ;; *) fail "unknown action '$ACTION'";; esac
+case "$ACTION" in install|reinstall|uninstall|enable|disable|restart|upgrade) ;; *) fail "unknown action '$ACTION'";; esac
 
 write_status running ""
 log "$ACTION $SVC"
@@ -463,6 +463,21 @@ if [ "$SVC" = ssh ]; then
 fi
 
 case "$ACTION" in
+  upgrade)
+    present || fail "$SVC is not installed on this server"
+    case "$SVC" in
+      wireguard|amneziawg)
+        [ "$PKG" = apt-get ] || fail "Package upgrades from the panel require APT"
+        package=wireguard-tools
+        [ "$SVC" != amneziawg ] || package=amneziawg-tools
+        DEBIAN_FRONTEND=noninteractive apt-get update >>"$JOB_LOG" 2>&1 || fail "Could not refresh signed package lists"
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade "$package" >>"$JOB_LOG" 2>&1 || fail "Could not upgrade $package"
+        ;;
+      mtproto)
+        python3 "$ROOT/agent/services/protocol_updates.py" >>"$JOB_LOG" 2>&1 || fail "Could not upgrade MTProto. See the job log."
+        ;;
+      *) fail "Use Protocol updates for Xray" ;;
+    esac ;;
   install|reinstall)
     case "$SVC" in
       xray) xray_install ;; zivpn) zivpn_install ;;

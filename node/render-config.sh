@@ -42,7 +42,7 @@ _panel_ports() {
   local f
   for f in /etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*; do
     [ -f "$f" ] || continue
-    case "$f" in */grvpn-node.conf) continue ;; esac
+    case "$f" in */grvpn-node.conf|*/reignovax-acme-check.conf) continue ;; esac
     sed -nE 's/^[[:space:]]*listen[[:space:]]+([^;#]*);.*/\1/p' "$f" \
       | tr -d '[]' \
       | sed -E 's#.*:##; s/[^0-9].*$//' \

@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { startStaggeredPoll } from "@/lib/use-staggered-poll";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useBeatsQuery } from "@/lib/panel-queries";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -17,14 +15,13 @@ import {
 import { SectionCard } from "@/components/patterns/section-card";
 import {
   ChevronDown, Download, Package, Play, ScrollText, Terminal, Radio, Cpu, Globe, Trash2,
-  Settings2, RefreshCw, Eye, EyeOff, Shield, ShieldHalf, Send, MoreHorizontal, Loader2,
+  Shield, ShieldHalf, Send, MoreHorizontal, Loader2,
   CheckCircle2, XCircle, RotateCw, Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
-  getAll, setInstalled, setOn, clearLogs, appendLog, type SvcId, type SvcState,
+  getAll, setInstalled, setOn, clearLogs, type SvcId, type SvcState,
 } from "@/lib/node-services-store";
-import { api } from "@/lib/api";
 import {
   listNodes, fetchNodeLogs, liveStatus, isNodeUp, patchNode, restartNodeService,
   manageNodeService, getNodeServiceJob, serviceActionAllowed,
@@ -34,10 +31,6 @@ import {
   protocolState, protocolPresent, PROTOCOL_STATE_LABEL,
   type LiveServiceReport, type ProtocolState,
 } from "@/lib/node-service-state";
-import { getZivpnObfs, rotateZivpnObfs } from "@/lib/zivpn-obfs-store";
-import {
-  getZivpnNodeConfig, setZivpnNodeConfig, resolveZivpnConfig,
-} from "@/lib/zivpn-node-config-store";
 
 type RowId = ManagedService | "nginx";
 
@@ -54,11 +47,11 @@ const ORDER: RowId[] = ["ssh", "xray", "zivpn", "wireguard", "amneziawg", "mtpro
 
 const ACTION_LABEL: Record<ServiceAction, string> = {
   install: "Installing", reinstall: "Reinstalling", uninstall: "Uninstalling",
-  enable: "Turning on", disable: "Turning off", restart: "Restarting",
+  enable: "Turning on", disable: "Turning off", restart: "Restarting", upgrade: "Updating",
 };
 const ACTION_DONE: Record<ServiceAction, string> = {
   install: "installed", reinstall: "reinstalled", uninstall: "uninstalled",
-  enable: "turned on", disable: "turned off", restart: "restarted",
+  enable: "turned on", disable: "turned off", restart: "restarted", upgrade: "updated",
 };
 
 /** Live systemd state pushed by the node agent (heartbeat -> node feed). */
@@ -97,8 +90,6 @@ export function NodeServicesCard({ nodeId }: { nodeId: string }) {
   const row = listNodes().find((n) => n.id === nodeId);
   const reachable = row ? isNodeUp(liveStatus(row)) : false;
   const isMaster = !!row?.isMaster;
-  const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: () => api.settings.get() });
-  const vpnRoot = (settings?.vpnUsePanelDomain === false ? settings?.vpnDomain : settings?.domain) || settings?.domain || "";
 
   const [job, setJob] = useState<ServiceJob | null>(null);
   const [showJobLog, setShowJobLog] = useState(false);
@@ -165,11 +156,6 @@ export function NodeServicesCard({ nodeId }: { nodeId: string }) {
 
   const run = async (svc: ManagedService, action: ServiceAction) => {
     if (!row) return;
-    if (svc === "zivpn" && (action === "install" || action === "reinstall")) {
-      const cur = getZivpnNodeConfig(nodeId);
-      getZivpnObfs();
-      setZivpnNodeConfig(nodeId, { host: cur.host || vpnRoot, sni: cur.sni || vpnRoot, obfsSource: cur.obfsSource || "panel" });
-    }
     const res = await manageNodeService(row, svc, action);
     if (!res.ok) { toast.error(`${META[svc].label}: ${res.detail}`); return; }
     const started: ServiceJob = { service: svc, action, state: "running", startedAt: Math.floor(Date.now() / 1000), log: "" };
@@ -270,9 +256,6 @@ export function NodeServicesCard({ nodeId }: { nodeId: string }) {
               if (r.ok) toast.success("NGINX restarted"); else toast.error(`NGINX: ${r.detail}`);
             }}
             onClear={LOCAL_SVC[svc] ? () => { clearLogs(nodeId, LOCAL_SVC[svc]!); setState(getAll(nodeId)); } : undefined}
-            extra={svc === "zivpn" && protocolPresent(protocolState(live?.zivpn ?? null))
-              ? <ZivpnConfigPanel nodeId={nodeId} vpnRoot={vpnRoot} />
-              : null}
           />
         ))}
       </div>
@@ -421,12 +404,12 @@ function SvcRow({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => onAction("reinstall")}>
+                {(svc === "ssh" || svc === "zivpn") && <DropdownMenuItem onClick={() => onAction("reinstall")}>
                   <Wrench className="mr-2 h-3.5 w-3.5" />Reinstall
-                </DropdownMenuItem>
+                </DropdownMenuItem>}
                 {allowed("uninstall") ? (
                   <>
-                    <DropdownMenuSeparator />
+                    {svc === "zivpn" && <DropdownMenuSeparator />}
                     <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => onAction("uninstall")}>
                       <Trash2 className="mr-2 h-3.5 w-3.5" />Uninstall
                     </DropdownMenuItem>
@@ -484,101 +467,3 @@ function SvcRow({
     </div>
   );
 }
-
-function ZivpnConfigPanel({ nodeId, vpnRoot }: { nodeId: string; vpnRoot: string }) {
-  const [cfg, setCfg] = useState(() => getZivpnNodeConfig(nodeId));
-  const [panelObfs, setPanelObfs] = useState<string>(() => getZivpnObfs());
-  const [showObfs, setShowObfs] = useState(false);
-  const [dirty, setDirty] = useState(false);
-  const effective = resolveZivpnConfig(nodeId, vpnRoot);
-
-  const save = () => {
-    const next = setZivpnNodeConfig(nodeId, {
-      host: cfg.host?.trim() || undefined,
-      sni: cfg.sni?.trim() || undefined,
-      obfsSource: cfg.obfsSource,
-      customObfs: cfg.obfsSource === "custom" ? (cfg.customObfs || "") : undefined,
-    });
-    setCfg(next);
-    setDirty(false);
-    appendLog(nodeId, "zivpn", `config updated: host=${next.host || vpnRoot || "unset"} sni=${next.sni || next.host || vpnRoot || "unset"} obfs=${next.obfsSource}`);
-    toast.success("ZIVPN config saved & pushed to node");
-  };
-
-  const rotatePanel = () => {
-    const v = rotateZivpnObfs();
-    setPanelObfs(v);
-    toast.success("Panel OBFS rotated — synced to every node using panel source");
-  };
-
-  return (
-    <div className="rounded-lg border border-success/20 bg-success/[0.03] p-3 space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-success">
-          <Settings2 className="h-3.5 w-3.5" /> ZIVPN config
-        </div>
-        <span className="mono text-xs text-muted-foreground">
-          effective host <span className="text-foreground/80">{effective.host || "—"}</span> · sni <span className="text-foreground/80">{effective.sni || "—"}</span>
-        </span>
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1">
-          <Label className="text-xs">Host (address)</Label>
-          <Input className="mono h-8 text-xs" placeholder={vpnRoot || "vpn.example.com"}
-            value={cfg.host ?? ""}
-            onChange={(e) => { setCfg({ ...cfg, host: e.target.value }); setDirty(true); }} />
-          <p className="text-xs text-muted-foreground">Blank = VPN root domain <span className="mono">{vpnRoot || "unset"}</span></p>
-        </div>
-        <div className="space-y-1">
-          <Label className="text-xs">SNI (TLS)</Label>
-          <Input className="mono h-8 text-xs" placeholder={cfg.host || vpnRoot || "sni.example.com"}
-            value={cfg.sni ?? ""}
-            onChange={(e) => { setCfg({ ...cfg, sni: e.target.value }); setDirty(true); }} />
-          <p className="text-xs text-muted-foreground">Blank = host, then VPN root</p>
-        </div>
-      </div>
-
-      <div className="space-y-2">
-        <Label className="text-xs">OBFS password source</Label>
-        <div className="flex gap-2">
-          <Button size="sm" variant={cfg.obfsSource === "panel" ? "default" : "outline"}
-            onClick={() => { setCfg({ ...cfg, obfsSource: "panel" }); setDirty(true); }}>
-            Panel (synced)
-          </Button>
-          <Button size="sm" variant={cfg.obfsSource === "custom" ? "default" : "outline"}
-            onClick={() => { setCfg({ ...cfg, obfsSource: "custom", customObfs: cfg.customObfs || panelObfs }); setDirty(true); }}>
-            Custom (this node only)
-          </Button>
-        </div>
-        {cfg.obfsSource === "panel" ? (
-          <div className="flex items-center gap-2 rounded-md border border-border/50 bg-background/60 p-2">
-            <span className="text-[10px] font-medium text-muted-foreground">panel</span>
-            <Input readOnly className="mono h-7 text-xs" type={showObfs ? "text" : "password"} value={panelObfs} />
-            <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setShowObfs((s) => !s)}>
-              {showObfs ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-            </Button>
-            <Button size="sm" variant="outline" onClick={rotatePanel} title="Rotate & sync to every node using panel source">
-              <RefreshCw className="mr-1 h-3.5 w-3.5" />Rotate
-            </Button>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2">
-            <Input className="mono h-8 text-xs" type={showObfs ? "text" : "password"}
-              placeholder="Per-node OBFS password"
-              value={cfg.customObfs ?? ""}
-              onChange={(e) => { setCfg({ ...cfg, customObfs: e.target.value }); setDirty(true); }} />
-            <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => setShowObfs((s) => !s)}>
-              {showObfs ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-            </Button>
-          </div>
-        )}
-      </div>
-
-      <div className="flex justify-end">
-        <Button size="sm" onClick={save} disabled={!dirty}>Save & push</Button>
-      </div>
-    </div>
-  );
-}
-

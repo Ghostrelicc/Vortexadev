@@ -50,6 +50,7 @@ export const METHOD_TIMEOUT_MS: Record<string, number> = {
   // Starts a detached job on the node; the node answers right away.
   "service.manage": 30_000,
   "service.manage.status": 15_000,
+  "protocol.updates": 30_000,
   ping: 3_000,
 };
 

@@ -7,7 +7,8 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
-import { ArrowDownUp, RefreshCw, Package, Download } from "lucide-react";
+import { ArrowDownUp, RefreshCw, Package } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import {
   fetchNodeXrayVersion, installNodeXrayVersion, type NodeRow,
 } from "@/lib/nodes-store";
@@ -79,7 +80,7 @@ export function NodeXrayVersionCard({ row }: { row: NodeRow }) {
   const direction = xrayInstallDirection(chosen, current);
 
   const apply = async () => {
-    if (!chosen) { toast.error("Pick a version first"); return; }
+    if (!current || direction !== "downgrade") return;
     setBusy(true);
     setLog("");
     if (row.isMaster) {
@@ -119,20 +120,18 @@ export function NodeXrayVersionCard({ row }: { row: NodeRow }) {
 
   const options = sortXrayVersions([
     ...(releases.length ? releases : FALLBACK),
-    ...(current ? [current] : []),
-  ]);
+  ]).filter((version) => current && compareXrayVersions(version, current) < 0);
 
   return (
     <Card className="p-5">
       <div className="flex flex-wrap items-center gap-2">
         <Package className="h-4 w-4 text-primary" />
-        <h2 className="font-display text-sm font-semibold tracking-tight text-foreground">Xray-core version</h2>
+        <h2 className="font-display text-sm font-semibold tracking-tight text-foreground">Xray rollback</h2>
         {current && <Badge className="mono text-xs">running v{current}</Badge>}
         {row.isMaster && <Badge variant="outline" className="text-xs">panel master</Badge>}
       </div>
       <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-        Changing the version briefly disconnects active sessions. A build that fails validation or
-        does not restart is rolled back automatically.
+        Rollback briefly disconnects active sessions. Manage upgrades in <Link to="/protocols" search={{ tab: "updates" }} className="underline">Protocol updates</Link>.
       </p>
 
       <div className="mt-4 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
@@ -160,11 +159,9 @@ export function NodeXrayVersionCard({ row }: { row: NodeRow }) {
             <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Refresh
           </Button>
-          <Button size="sm" disabled={busy || !chosen} onClick={apply}>
-            {direction === "downgrade"
-              ? <ArrowDownUp className="mr-1.5 h-3.5 w-3.5" />
-              : <Download className={`mr-1.5 h-3.5 w-3.5 ${busy ? "animate-pulse" : ""}`} />}
-            {busy ? "Installing…" : direction === "downgrade" ? "Downgrade" : direction === "reinstall" ? "Reinstall" : "Upgrade"}
+          <Button size="sm" disabled={busy || !current || direction !== "downgrade"} onClick={apply}>
+            <ArrowDownUp className="mr-1.5 h-3.5 w-3.5" />
+            {busy ? "Installing…" : "Downgrade"}
           </Button>
         </div>
       </div>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, Clock, Copy, Info, KeyRound, Layers, Pencil, Plus, RotateCcw, Trash2, XCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -87,7 +87,9 @@ import {
 } from "@/lib/node-configs-store";
 import { changedTransportPaths, parseTransportObjects, transportObjectLimit, transportSchema } from "@/lib/xray-transport-options";
 import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
-import { copyForNode } from "@/lib/config-sync";
+import { copyForNode, mergeLinkedProfile } from "@/lib/config-sync";
+import { ProfileCertificate } from "@/components/profile-certificate";
+import { XraySettingControls } from "@/components/xray-setting-controls";
 
 export function domainOptionsFor(row: NodeRow, security: ConfigSecurity): NodeDomainOption[] {
   const root = row.vpnDomain || "";
@@ -583,7 +585,6 @@ function NodeConfigDialog({
   const [nodePortChoices, setNodePortChoices] = useState<Record<string, string>>({});
   const [routeCheck, setRouteCheck] = useState<{ version: string; rows: Array<{ nodeId: string; port: number; direct: boolean; errors: string[]; routes: Array<{ match: string; target: string }> }> } | null>(null);
   const [checkingRoutes, setCheckingRoutes] = useState(false);
-  const routeVersion = JSON.stringify([c, nodePortChoices, confirmedFrontendPort]);
   const [destError, setDestError] = useState("");
   const set = <K extends keyof NodeConfig>(k: K, v: NodeConfig[K]) => setC((p) => ({ ...p, [k]: v }));
   const errors: ConfigErrors = validateConfig(c, siblings);
@@ -635,6 +636,18 @@ function NodeConfigDialog({
     [],
   );
   const others = global || localOverride ? [] : fleet.filter((n) => n.id !== row.id && !ownNodeConfigs(n.id).some((profile) => profile.groupId && profile.groupId === initial.groupId));
+  const [syncLinked, setSyncLinked] = useState(false);
+  const linked = !global && !localOverride && initial.groupId ? fleet.flatMap((node) => {
+    if (node.id === row.id || node.status === "disabled") return [];
+    const prior = ownNodeConfigs(node.id).find((profile) => profile.groupId === initial.groupId);
+    return prior ? [{ node, prior }] : [];
+  }) : [];
+  const sharedChanges = syncLinked ? linked.flatMap(({ node, prior }) => {
+    const profile = mergeLinkedProfile(initial, c, prior, fleet);
+    return profile ? [{ node, profile }] : [];
+  }) : [];
+  const routeVersion = JSON.stringify([c, nodePortChoices, confirmedFrontendPort, targets, syncLinked,
+    syncLinked ? linked.map(({ prior }) => [prior.nodeId, prior.id, prior.updatedAt]) : []]);
 
   useEffect(() => {
     if (reality && !(c.realityShortIds ?? []).length) set("realityShortIds", [newShortId(8), newShortId(4)]);
@@ -699,7 +712,7 @@ function NodeConfigDialog({
       ? template && (mask.length
         ? await saveNodeConfig({ ...normalized, localOverrides: mask, localTransportOverrides })
         : await resetNodeConfigOverrides(row.id, base.id))
-      : await saveNodeConfigs([base, ...fleetChanges]);
+      : await saveNodeConfigs([base, ...fleetChanges, ...sharedChanges.map(({ profile }) => profile)]);
     // Apply the config on THIS node too. It used to be pushed only to the
     // additional target nodes, so a freshly added config sat "Pending" on its
     // own node until some unrelated account/policy push happened to run.
@@ -709,6 +722,7 @@ function NodeConfigDialog({
       return;
     }
     applyChange(row, global);
+    for (const { node } of sharedChanges) syncPolicyToNodes(node.id);
     const skipped: string[] = [];
     for (const nid of targets) {
       const node = fleet.find((n) => n.id === nid);
@@ -716,13 +730,14 @@ function NodeConfigDialog({
       const list = listNodeConfigs(nid);
       const prev = list.find((x) => x.groupId === groupId);
       if (prev) continue;
+      if (base.security === "tls" && !node.vpnDomain?.trim()) { skipped.push(nid); continue; }
       if (base.vlessDecryption || base.echMode === "node" || base.realityMldsaSeed) { skipped.push(nid); continue; }
       const copy = copyForNode(base, row, node);
       if (Object.keys(validateConfig(copy, list.filter((x) => x.id !== copy.id))).length) { skipped.push(nid); continue; }
       if (await saveNodeConfig(copy)) syncPolicyToNodes(nid);
       else skipped.push(nid);
     }
-    if (skipped.length) toast.warning(`Not pushed to ${skipped.join(", ")} — name or port conflicts there`);
+    if (skipped.length) toast.warning(`Could not copy to ${skipped.join(", ")}. Check the node VPN domain, managed keys, and name or port conflicts.`);
     setSaving(false);
     toast.success(`${c.name.trim()} saved — applying on ${global ? "the fleet" : row.id}`);
     onSaved();
@@ -742,15 +757,22 @@ function NodeConfigDialog({
     setCheckingRoutes(true);
     const rows: NonNullable<typeof routeCheck>["rows"] = [];
     const nodes = global ? fleet.filter((node) => node.status !== "disabled") : [row];
-    const tasks = nodes.flatMap((node) => {
+    const tasks = [...nodes.flatMap((node) => {
       const stored = fleetConfigRows[node.id]?.find((profile) => profile.id === c.id && profile.localOverrides?.length);
       const profile = global ? mergeGlobalProfile(node.id, c, fleetChanges.find((override) => override.nodeId === node.id) || stored) : c;
       return profile.enabled ? [{ node, profile }] : [];
-    });
+    }), ...sharedChanges.filter(({ profile }) => profile.enabled)];
     try {
       let cursor = 0;
       await Promise.all(Array.from({ length: Math.min(tasks.length, 4) }, async () => {
         for (let task = tasks[cursor++]; task; task = tasks[cursor++]) {
+          if (sharedChanges.some(({ node }) => node.id === task.node.id)) {
+            const localErrors = Object.values(validateConfig(task.profile, listNodeConfigs(task.node.id).filter((profile) => profile.id !== task.profile.id)));
+            if (localErrors.length) {
+              rows.push({ nodeId: task.node.id, port: task.profile.port, direct: task.profile.directFrontend === true, errors: localErrors, routes: [] });
+              continue;
+            }
+          }
           const result = await nodeRpc(task.node, "xray.profile_check", { profile: task.profile });
           const reply = result.data?.node ?? result.data;
           rows.push({
@@ -779,11 +801,13 @@ function NodeConfigDialog({
     }));
   const resetReality = () =>
     setC((p) => ({ ...p, realityDest: p.realityDefaultDest || "", realityServerNames: p.realityDefaultServerNames ?? [] }));
+  const sectionId = useId();
+  const editorSections = [["protocol", "Protocol"], ["endpoint", "Endpoint & security"], ["transport", "Transport options"], ["delivery", "Save & deploy"]];
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[92vh] max-w-4xl gap-0 overflow-y-auto p-0">
-        <DialogHeader className="border-b border-border/70 bg-muted/20 px-6 py-5 pr-14">
+      <DialogContent className="max-h-[92dvh] max-w-4xl gap-0 overflow-y-auto p-0">
+        <DialogHeader className="border-b border-border/70 bg-muted/20 px-4 py-5 pr-14 sm:px-6 sm:pr-14">
           <div className="flex flex-wrap items-center gap-2">
             <DialogTitle>{isNew ? (global ? "Add global profile" : `Add config on ${row.id}`) : `Edit ${initial.name}`}</DialogTitle>
             <Badge variant="outline">{c.protocol.toUpperCase()}</Badge>
@@ -791,7 +815,7 @@ function NodeConfigDialog({
             <Badge variant={reality ? "secondary" : "outline"}>{SECURITY_LABEL[c.security]}</Badge>
           </div>
           <DialogDescription>
-            {row.id} · {isNew ? "New custom config" : "Custom config"}
+            {global ? "Global scope" : row.tag || row.id} · Custom profile
           </DialogDescription>
           {localOverride && template && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -808,11 +832,14 @@ function NodeConfigDialog({
             </div>
           )}
         </DialogHeader>
-        <div className="space-y-5 px-6 py-5">
-          <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+        <nav aria-label="Profile editor sections" className="flex flex-wrap gap-1 border-b px-4 py-2 sm:px-6">
+          {editorSections.map(([key, label]) => <Button type="button" key={key} variant="ghost" size="sm"
+            onClick={() => document.getElementById(`${sectionId}-${key}`)?.scrollIntoView({ block: "start" })}>{label}</Button>)}
+        </nav>
+        <div className="space-y-4 px-3 py-4 sm:space-y-5 sm:px-6 sm:py-5">
+          <section id={`${sectionId}-protocol`} className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
             <div>
               <h3 className="text-sm font-semibold">Protocol</h3>
-              
             </div>
             <Field label="Name" error={err("name")}>
               <Input aria-label="Config name" value={c.name} onChange={(e) => set("name", e.target.value)} placeholder="VLESS WS TLS Cloudflare" />
@@ -869,7 +896,7 @@ function NodeConfigDialog({
             </div>
           </section>
 
-          <section className="grid gap-4 rounded-xl border border-border/70 bg-muted/10 p-4 sm:grid-cols-2">
+          <section id={`${sectionId}-endpoint`} className="grid gap-4 rounded-xl border border-border/70 bg-muted/10 p-4 sm:grid-cols-2">
             <div className="sm:col-span-2">
               <h3 className="text-sm font-semibold">Connection</h3>
               
@@ -1080,7 +1107,9 @@ function NodeConfigDialog({
             </div>
           </section>
 
-          <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+          {c.security === "tls" && <ProfileCertificate node={row} global={global}
+            hostname={c.sni || c.host} onUse={(name) => setC((profile) => ({ ...profile, sni: name }))} />}
+          <section id={`${sectionId}-transport`} className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
             <div>
               <h3 className="text-sm font-semibold">Transport options</h3>
             </div>
@@ -1131,7 +1160,11 @@ function NodeConfigDialog({
                   Shared fields apply to both ends. Inbound fields apply on the node. Outbound fields are included in Xray JSON exports.
                   Fields entered here take precedence over the transport controls below.
                 </p>
-                <Label>Transport JSON ({transportSchema[c.transport].settings})</Label>
+                {!transportJsonError && <XraySettingControls transport={c.transport} security={c.security}
+                  sharedFrontend={sharesFront(c)} value={c.advancedTransport ?? {}}
+                  onChange={(value) => editTransportJson(JSON.stringify(value, null, 2))} />}
+                <details className="space-y-2" open={transportJsonError ? true : undefined}>
+                <summary className="cursor-pointer text-sm font-medium">Raw transport JSON ({transportSchema[c.transport].settings})</summary>
                 <Textarea aria-label="Advanced Xray transport JSON" value={transportJson} onChange={(event) => editTransportJson(event.target.value)}
                   maxLength={transportObjectLimit * 2} spellCheck={false} className="min-h-44 font-mono text-xs" />
                 {errors.advancedTransport && <p className="text-xs text-destructive">{errors.advancedTransport}</p>}
@@ -1149,6 +1182,7 @@ function NodeConfigDialog({
                   const fields = Object.keys(transportSchema[c.transport][direction]);
                   return fields.length > 0 && <p key={direction} className="break-words text-xs text-muted-foreground"><code className="text-foreground">{direction}</code> · {fields.join(", ")}</p>;
                 })}
+                </details>
               </div>
             </details>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -1694,6 +1728,13 @@ function NodeConfigDialog({
                 </p>
               </section>
           )}
+          {linked.length > 0 && <label className="flex items-start gap-3 rounded-xl border p-4">
+            <Checkbox checked={syncLinked} onCheckedChange={(value) => setSyncLinked(value === true)} className="mt-0.5" />
+            <span>
+              <span className="block text-sm font-semibold">Sync shared edits to linked profiles</span>
+              <span className="text-xs text-muted-foreground">Send changed settings and shared dial addresses to {linked.length} linked {linked.length === 1 ? "node" : "nodes"}. Each node keeps its TLS identity, listener port, and path.</span>
+            </span>
+          </label>}
           {others.length > 0 && (
             <section className="space-y-3 rounded-xl border border-border/70 bg-muted/10 p-4">
               <div className="flex items-center justify-between">
@@ -1724,7 +1765,7 @@ function NodeConfigDialog({
               setNodePortChoices((choices) => ({ ...choices, [result.nodeId]: "skip" }))}>Skip {result.nodeId}</Button>}
           </div>)}
         </div>}
-        <DialogFooter className="sticky bottom-0 border-t border-border/70 bg-popover px-6 py-4">
+        <DialogFooter id={`${sectionId}-delivery`} className="sticky bottom-0 border-t border-border/70 bg-popover px-4 py-4 sm:px-6">
           <div className="mr-auto text-xs text-muted-foreground">
             {row.id} · port {c.port || "—"} · {c.enabled ? "enabled" : "disabled"}
           </div>

@@ -78,7 +78,14 @@ export interface XrayUpdateInfo {
   available: string[];
   current: string;
   nodes: Record<string, string>;
+  protocols?: Record<string, ProtocolUpdates>;
+  alertsEnabled?: boolean;
+  checkedAt?: number;
 }
+
+export type UpgradableProtocol = "wireguard" | "amneziawg" | "mtproto";
+export const protocolUpdateLabels = { wireguard: "WireGuard tools", amneziawg: "AmneziaWG tools", mtproto: "Telegram MTProto proxy" };
+export type ProtocolUpdates = Partial<Record<UpgradableProtocol, { current: string; latest: string; available: boolean }>>;
 
 /** Server-synced presence row — mirrors fleet-sync.server.ts. */
 export interface SyncPresenceRaw {

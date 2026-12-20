@@ -1,69 +1,74 @@
 import { useState } from "react";
-import { Eye, EyeOff, Radio, RefreshCw } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Eye, EyeOff, Radio } from "lucide-react";
 import { toast } from "sonner";
-import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { getZivpnObfs, setZivpnObfs, rotateZivpnObfs } from "@/lib/zivpn-obfs-store";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { SectionCard } from "@/components/patterns/section-card";
+import { req } from "@/lib/api";
+import { useNodes } from "@/lib/nodes-store";
 
-/** ZiVPN OBFS password shared by every ZiVPN server (Protocols → ZiVPN). */
 export function ZivpnObfsCard() {
-  const [pwd, setPwd] = useState<string>(() => (typeof window === "undefined" ? "" : getZivpnObfs()));
+  const nodes = useNodes();
+  const qc = useQueryClient();
+  const [draft, setDraft] = useState<string>();
   const [show, setShow] = useState(false);
-  const [dirty, setDirty] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [report, setReport] = useState<string[]>([]);
-
-  const push = async () => {
-    setBusy(true);
-    const { pushZivpnObfsToAllNodes } = await import("@/lib/nodes-store");
-    const r = await pushZivpnObfsToAllNodes();
-    setBusy(false);
-    setReport(r.details);
-    if (r.failed === 0) toast.success(`OBFS applied on ${r.ok} ZIVPN node(s)`);
-    else toast.error(`${r.ok} applied · ${r.failed} failed`);
-  };
-
-  const rotate = async () => {
-    const v = rotateZivpnObfs();
-    setPwd(v);
-    setDirty(false);
-    await push();
-  };
-  const save = async () => {
-    setZivpnObfs(pwd);
-    setDirty(false);
-    await push();
-  };
-
-  return (
-    <Card className="p-6 space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h3 className="flex items-center gap-2 text-sm font-medium"><Radio className="h-4 w-4" /> ZIVPN OBFS password</h3>
-        </div>
-        <Button size="sm" variant="outline" onClick={rotate} disabled={busy}>
-          <RefreshCw className={`mr-1 h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} /> Randomize
+  const settings = useQuery({
+    queryKey: ["protocols", "zivpn"],
+    queryFn: () => req<{ obfs: string; managed: boolean }>("/routing/zivpn"),
+  });
+  const facts = useQuery({
+    queryKey: ["reality-nodes"],
+    queryFn: () => req<Record<string, { zivpn?: { port: number; ready?: boolean }; directAddress?: string }>>("/reality/nodes"),
+    refetchInterval: 30_000,
+  });
+  const value = draft ?? settings.data?.obfs ?? "";
+  const save = useMutation({
+    mutationFn: () => req("/routing/zivpn", { method: "PATCH", body: JSON.stringify({ obfs: value }) }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["protocols", "zivpn"] });
+      setDraft(undefined);
+      toast.success("Saved for the fleet. Nodes apply it at their next check-in.");
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+  const reported = nodes.filter((node) => node.protocols.includes("zivpn") || (facts.data?.[node.uuid] ?? facts.data?.[node.id])?.zivpn);
+  return <>
+    <SectionCard icon={Radio} title="ZiVPN UDP settings">
+      <div className="flex flex-wrap items-center gap-2">
+        <Input className="min-w-48 flex-1 font-mono" aria-label="Fleet OBFS password" type={show ? "text" : "password"}
+          value={value} onChange={(e) => setDraft(e.target.value)} maxLength={128}
+          placeholder={settings.data?.managed === false ? "Using each node’s existing password" : "Fleet OBFS password"} />
+        <Button size="icon" variant="outline" onClick={() => setShow(!show)} aria-label={show ? "Hide password" : "Show password"}>
+          {show ? <EyeOff /> : <Eye />}
+        </Button>
+        <Button onClick={() => {
+          if (window.confirm("Apply this OBFS password across the fleet? Clients must use the new value to connect.")) save.mutate();
+        }} disabled={save.isPending || !settings.isSuccess || draft === undefined || !/^[\x21-\x7e]{1,128}$/.test(value)}>
+          {save.isPending ? "Saving…" : "Save for fleet"}
         </Button>
       </div>
-      <div className="flex items-center gap-2">
-        <Input
-          className="mono"
-          type={show ? "text" : "password"}
-          value={pwd}
-          onChange={(e) => { setPwd(e.target.value); setDirty(true); }}
-          placeholder="OBFS password"
-        />
-        <Button size="icon" variant="ghost" onClick={() => setShow((s) => !s)} aria-label={show ? "Hide" : "Show"}>
-          {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-        </Button>
-        <Button size="sm" onClick={save} disabled={busy || !pwd.trim()}>
-          {busy ? "Pushing…" : dirty ? "Save & push" : "Push to nodes"}
-        </Button>
-      </div>
-      {report.length > 0 && (
-        <pre className="mono max-h-32 overflow-auto rounded-md border bg-muted/30 p-2 text-xs leading-relaxed whitespace-pre-wrap">{report.join("\n")}</pre>
-      )}
-    </Card>
-  );
+      {settings.isError && <Button variant="outline" onClick={() => void settings.refetch()}>Retry ZiVPN settings</Button>}
+      <p className="text-xs text-muted-foreground">A fleet password takes effect when each managed ZiVPN node checks in. Refresh connection details after changing it.</p>
+    </SectionCard>
+    <SectionCard title="UDP listeners" meta={<Button variant="outline" size="sm" onClick={() => void facts.refetch()} disabled={facts.isFetching}>Refresh</Button>}>
+      {facts.isError && <p className="text-sm text-destructive">Could not refresh listener reports.</p>}
+      {reported.length ? <ul className="divide-y">
+        {reported.map((node) => {
+          const report = facts.data?.[node.uuid] ?? facts.data?.[node.id];
+          const endpoint = report?.zivpn;
+          return <li key={node.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+            <div>
+              <p className="font-medium">{node.tag || node.id}</p>
+              <p className="text-xs text-muted-foreground">{report?.directAddress || node.vpnDomain || node.ip}{endpoint && ` · UDP ${endpoint.port}`}</p>
+            </div>
+            <Badge variant={endpoint?.ready === true ? "success" : endpoint?.ready === false ? "destructive" : "outline"}>
+              {endpoint?.ready === true ? "Listener bound" : endpoint?.ready === false ? "Listener unavailable" : "Awaiting listener report"}
+            </Badge>
+          </li>;
+        })}
+      </ul> : <p className="text-sm text-muted-foreground">{facts.isPending ? "Loading node reports…" : "No ZiVPN nodes reported."}</p>}
+    </SectionCard>
+  </>;
 }

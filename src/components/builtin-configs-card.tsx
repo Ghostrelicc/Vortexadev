@@ -11,12 +11,17 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { builtinSpiderPaths, nodeBuiltins, type BuiltinConfig } from "@/lib/node-builtins";
 import { realityTcpSpiderPath, FINGERPRINTS, GLOBAL_CONFIG_SCOPE, SECURITY_LABEL, TRANSPORT_LABEL } from "@/lib/node-configs";
-import { getOwnSlotOpts, getSlotDomain, getSlotOpts, ownSlotDomain, saveBuiltinSlot, type Proto, type Transport } from "@/lib/node-proto-roots-store";
+import { getOwnSlotOpts, getSlotDomain, getSlotOpts, ownBuiltinListener, ownSlotDomain, saveBuiltinSlot, type Proto, type Transport } from "@/lib/node-proto-roots-store";
+import { builtinListenerFields } from "@/lib/builtin-listeners";
 import { syncPolicyToNodes, useNodes, type NodeRow } from "@/lib/nodes-store";
 import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
 import { req } from "@/lib/api";
 import { cleanNodeReality } from "@/lib/reality-link";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { ProfileCertificate } from "@/components/profile-certificate";
+import { XraySettingControls } from "@/components/xray-setting-controls";
+import { parseTransportObjects, type TransportObjects } from "@/lib/xray-transport-options";
 
 type Slot = { proto: string; net: BuiltinConfig["net"]; sec: BuiltinConfig["sec"]; ports: number[] };
 
@@ -105,11 +110,38 @@ function BuiltinDialog({ row, slot, global, onClose }: { row: NodeRow; slot: Slo
   const [address, setAddress] = useState(ownSlotDomain(scope, proto, net, sec));
   const [host, setHost] = useState(own.host ?? "");
   const [sni, setSni] = useState(own.sni ?? "");
+  const [fingerprint, setFingerprint] = useState(own.fingerprint ?? "");
+  const [alpn, setAlpn] = useState(own.alpn ?? "");
+  const [vmessCipher, setVmessCipher] = useState(own.vmessCipher ?? "");
+  const listenerNet = net === "ws" || net === "xhttp" ? net : undefined;
+  const listenerFields = listenerNet ? Object.entries(builtinListenerFields[listenerNet]) : [];
+  const [listener, setListener] = useState(() => listenerNet ? ownBuiltinListener(scope, proto, listenerNet) : {});
+  const inheritedListener = !global && listenerNet ? ownBuiltinListener(GLOBAL_CONFIG_SCOPE, proto, listenerNet) : {};
+  const invalidListener = listenerFields.some(([key, { min, max }]) =>
+    key in listener && (!Number.isInteger(listener[key]) || listener[key] < min || listener[key] > max));
+  const [raw, setRaw] = useState(() => JSON.stringify(own.clientOptions ?? {}, null, 2));
+  const [jsonError, setJsonError] = useState("");
+  const [options, setOptions] = useState<TransportObjects>(own.clientOptions ?? {});
   const tls = slot.sec === "tls";
+  const editOptions = (text: string) => {
+    setRaw(text);
+    try {
+      const next = parseTransportObjects(JSON.parse(text || "{}"), slot.net);
+      if (next.inbound || next.shared) throw new Error("Built-in profiles accept client settings here.");
+      if (!tls && next.outbound?.tlsSettings) throw new Error("TLS controls require a TLS profile.");
+      setOptions(next);
+      setJsonError("");
+    } catch (error) {
+      setJsonError(error instanceof SyntaxError ? "Enter valid JSON." : String((error as Error).message));
+    }
+  };
   const [saving, setSaving] = useState(false);
   const save = async () => {
     setSaving(true);
-    const ok = await saveBuiltinSlot(scope, proto, net, sec, address, { ...own, sni: tls ? sni : "", host });
+    const ok = await saveBuiltinSlot(scope, proto, net, sec, address, {
+      ...own, sni: tls ? sni : "", host, fingerprint, alpn, vmessCipher,
+      clientOptions: Object.keys(options.outbound ?? {}).length ? options : undefined,
+    }, listenerNet ? listener : undefined);
     setSaving(false);
     if (!ok) {
       toast.error("Could not save all changes. Try again.");
@@ -122,7 +154,7 @@ function BuiltinDialog({ row, slot, global, onClose }: { row: NodeRow; slot: Slo
   };
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-h-[90dvh] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{`${slot.proto.toUpperCase()} - ${TRANSPORT_LABEL[slot.net]} - ${SECURITY_LABEL[slot.sec]}`}</DialogTitle>
         </DialogHeader>
@@ -148,9 +180,64 @@ function BuiltinDialog({ row, slot, global, onClose }: { row: NodeRow; slot: Slo
             </div>
           ))}
         </div>
+        <div className="space-y-3 rounded-xl border p-3">
+          <h3 className="text-sm font-semibold">Client connection options</h3>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {tls && <label className="space-y-1.5 text-sm"><span>TLS fingerprint</span>
+              <select className="h-9 w-full rounded-md border bg-background px-2" value={fingerprint} onChange={(event) => setFingerprint(event.target.value)}>
+                <option value="">Default</option>{FINGERPRINTS.map((value) => <option key={value}>{value}</option>)}
+              </select>
+            </label>}
+            {tls && <label className="space-y-1.5 text-sm"><span>ALPN</span>
+              <select className="h-9 w-full rounded-md border bg-background px-2" value={alpn} onChange={(event) => setAlpn(event.target.value)}>
+                <option value="">Default</option>
+                {(slot.net === "grpc" ? ["h2"] : slot.net === "ws" || slot.net === "httpupgrade" ? ["http/1.1"] : ["h2", "http/1.1", "h2,http/1.1"])
+                  .map((value) => <option key={value}>{value}</option>)}
+              </select>
+            </label>}
+            {proto === "vmess" && <label className="space-y-1.5 text-sm"><span>VMess cipher</span>
+              <select className="h-9 w-full rounded-md border bg-background px-2" value={vmessCipher} onChange={(event) => setVmessCipher(event.target.value)}>
+                <option value="">Default</option>
+                {["auto", "aes-128-gcm", "chacha20-poly1305"].map((value) => <option key={value}>{value}</option>)}
+              </select>
+            </label>}
+          </div>
+          {!jsonError && <XraySettingControls transport={slot.net} security={slot.sec} clientOnly value={options}
+            onChange={(value) => editOptions(JSON.stringify(value, null, 2))} />}
+          <details className="space-y-2" open={jsonError ? true : undefined}>
+            <summary className="cursor-pointer text-sm font-medium">Raw client JSON</summary>
+            <Textarea aria-label="Built-in Xray client options" value={raw} spellCheck={false} maxLength={12_000}
+              onChange={(event) => editOptions(event.target.value)} className="min-h-28 font-mono text-xs" />
+            {jsonError && <p role="alert" className="text-xs text-destructive">{jsonError}</p>}
+          </details>
+          <p className="text-xs text-muted-foreground">Advanced client settings are included in the account’s Xray JSON. The built-in listener keeps its managed path and shared port.</p>
+        </div>
+        {listenerNet && <details className="rounded-xl border bg-background/55 p-3">
+          <summary className="cursor-pointer text-sm font-medium">Shared listener tuning</summary>
+          <p className="my-3 text-xs text-muted-foreground">
+            These settings apply to this protocol’s TLS and plain profiles{listenerNet === "xhttp" ? " across all xHTTP modes" : ""}.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {listenerFields.map(([key, { label, min, max }]) => <label key={key} className="space-y-1.5 text-sm">
+              <span>{label}</span>
+              <Input type="number" min={min} max={max} value={listener[key] ?? ""} placeholder={String(inheritedListener[key] ?? "Default")}
+                onChange={(event) => {
+                  const { value, valueAsNumber } = event.currentTarget;
+                  setListener((current) => {
+                    const next = { ...current };
+                    if (value) next[key] = valueAsNumber;
+                    else delete next[key];
+                    return next;
+                  });
+                }} />
+            </label>)}
+          </div>
+          {invalidListener && <p role="alert" className="mt-2 text-xs text-destructive">Enter whole numbers within the allowed ranges.</p>}
+        </details>}
+        {tls && <ProfileCertificate node={row} global={global} hostname={sni || host} onUse={setSni} />}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => void save()} disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
+          <Button onClick={() => void save()} disabled={saving || !!jsonError || invalidListener}>{saving ? "Saving…" : "Save"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
