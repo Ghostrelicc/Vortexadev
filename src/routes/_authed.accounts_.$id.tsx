@@ -289,7 +289,8 @@ function AccountDetail() {
   // Scope rows may be keyed by the internal row id, the account UUID or the
   // credential UUID (older builds wrote different aliases). Resolve the same
   // set the panel server resolves when it builds the node user set.
-  const scopeAccount = { id, accountUuid: data?.accountUuid, uuid: data?.uuid, planNodeIds: data?.planNodeIds };
+  const scopeAccount = { id, accountUuid: data?.accountUuid, uuid: data?.uuid,
+    planNodeIds: detail?.assignedNodeIds?.length ? detail.assignedNodeIds : data?.planNodeIds };
   const [f, setF] = useState<Partial<Account>>({});
   // Seed the form once per account id — refetches (every 4s) must NOT clobber
   // in-progress edits like a protocol switch to VMess/Trojan.
@@ -321,8 +322,7 @@ function AccountDetail() {
     scopeEdits.current = false;
     const refresh = () => {
       if (scopeEdits.current) return;
-      const ref = { id, accountUuid: data?.accountUuid, uuid: data?.uuid, planNodeIds: data?.planNodeIds };
-      const stored = getScope(ref);
+      const stored = getScope(scopeAccount);
       const scope = stored.nodes.length || !routeKey || id === routeKey ? stored : getScope(routeKey);
       const nodeIds = new Map(listNodes().map((node) => [node.uuid, node.id]));
       setScopeNodes(Array.from(new Set(scope.nodes.map((key) => nodeIds.get(key) ?? key))));
@@ -334,7 +334,7 @@ function AccountDetail() {
       offScopes();
       window.removeEventListener(NODES_CHANGED, refresh);
     };
-  }, [id, routeKey, data?.accountUuid, data?.uuid, data?.planNodeIds?.join(",")]);
+  }, [id, routeKey, data?.accountUuid, data?.uuid, scopeAccount.planNodeIds?.join(",")]);
   const save = useMutation({
     mutationFn: async () => {
       if (scopeNodes.length === 0) {
@@ -632,20 +632,22 @@ function AccountDetail() {
     data.id,
   );
   const remainingBytes = Math.max(0, limitBytes - usedBytes);
-  const nodeAwareProfiles = buildProfilesFor(data);
+  const profileAccount = { ...data, planNodeIds: scopeAccount.planNodeIds };
+  const nodeAwareProfiles = buildProfilesFor(profileAccount);
   // Host shown to the admin must be the host of the node(s) THIS account is
   // assigned to, never the master's own domain that the backend reports.
   const hostLabel = accountHostLabel(data, detail?.host);
-  // Only fall back to the backend's single-host profiles when the panel knows
-  // of no nodes at all. Otherwise a partial build (e.g. one node temporarily
-  // filtered out) would replace every node config with master-only strings.
-  const knownNodes = listNodes();
-  const profiles = isZivpn ? (detail?.connectionProfiles ?? []) :
-    nodeAwareProfiles.length || knownNodes.length
-      ? nodeAwareProfiles
-      : (detail?.connectionProfiles ?? []);
-  const directProfiles = profiles.filter((profile) => !(profile.cdn || "").trim());
-  const cdnProfiles = buildCdnProfilesFor(data, detail?.cdns as CdnEndpointInput[] | undefined);
+  const backendProfiles = detail?.connectionProfiles ?? [];
+  const realityKey = (profile: ConnectionProfile) =>
+    [profile.nodeId, profile.network, profile.port, profile.path || ""].join("|");
+  const visibleReality = new Set(nodeAwareProfiles.filter((profile) => profile.security === "reality").map(realityKey));
+  const missingReality = backendProfiles.filter((profile) =>
+    profile.security === "reality" && !visibleReality.has(realityKey(profile)));
+  const profiles = isZivpn || !nodeAwareProfiles.length ? backendProfiles : [...nodeAwareProfiles, ...missingReality];
+  const directProfiles = data.cdnOnly ? [] : profiles.filter((profile) => !(profile.cdn || "").trim());
+  const generatedCdn = buildCdnProfilesFor(profileAccount, detail?.cdns as CdnEndpointInput[] | undefined);
+  const publishedCdn = backendProfiles.filter((profile) => !!profile.cdn?.trim());
+  const cdnProfiles = publishedCdn.length ? publishedCdn : generatedCdn;
 
   const hasEverConnected = usedBytes > 0;
   const panelIps = (detail?.activeIps ?? []) as any[];

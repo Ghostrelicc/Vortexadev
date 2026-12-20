@@ -802,6 +802,7 @@ export interface ConnectionProfile {
 
 export interface UserDetail {
   account: Account; planName?: string; subscriptionUrl: string; daysRemaining: number;
+  assignedNodeIds?: string[];
   traffic?: { daily: any[]; hourly?: any[]; today?: number; week?: number; month?: number; [k: string]: any }; liveRate?: { upBps: number; downBps: number };
   hourly?: any[];
 
@@ -817,7 +818,7 @@ export interface UserDetail {
 
 export interface Backup { id: string; createdAt: string; sizeBytes: number; kind: string; destination: string; status: string; }
 export interface RemoteBackupCfg { enabled: boolean; provider: string; hasSecret?: boolean; endpoint?: string; region?: string; bucket?: string; accessKey?: string; accessKeyId?: string; secretAccessKey?: string; prefix?: string; pathStyle?: boolean; }
-export interface Alert { id: string; ts: string; level: string; message: string; acknowledged: boolean; source?: string; }
+export interface Alert { id: string; ts: string; level: string; message: string; acknowledged: boolean; source?: string; nodeId?: string; }
 
 
 
@@ -915,6 +916,7 @@ export const api = {
   accounts: {
     async list(protocol?: string) {
       const rows = await req<Account[]>(protocol ? `/accounts?protocol=${protocol}` : "/accounts");
+      if (!Array.isArray(rows)) throw new Error("The panel returned an invalid account list.");
       return rows;
     },
     async get(id: string) {

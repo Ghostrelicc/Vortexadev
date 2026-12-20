@@ -22,7 +22,8 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { DomainCombobox } from "@/components/domain-combobox";
-import { api } from "@/lib/api";
+import { api, req, type Account } from "@/lib/api";
+import { RESERVED_PORTS } from "@/lib/node-configs";
 import { scopeAllowsNode } from "@/lib/account-node-scope-store";
 import { liveStatus, nodeRpc, pushNodeUsers, syncPolicyToNodes, useNodes, type NodeRow } from "@/lib/nodes-store";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -75,6 +76,7 @@ import {
   type NodeConfig,
 } from "@/lib/node-configs";
 import {
+  accountConfigIds,
   accountsUsingConfig,
   allNodeConfigs,
   deleteNodeConfig,
@@ -82,6 +84,7 @@ import {
   ownNodeConfigs,
   saveNodeConfig,
   saveNodeConfigs,
+  setAccountConfigIds,
   resetNodeConfigOverrides,
   useNodeConfigsVersion,
 } from "@/lib/node-configs-store";
@@ -113,6 +116,20 @@ function freePort(existing: NodeConfig[]): number {
   const used = new Set(existing.map((c) => c.port));
   while (used.has(port)) port++;
   return port;
+}
+
+async function checkNodeProfile(node: NodeRow, payload: Record<string, unknown>) {
+  if (!node.isMaster && node.id !== "local-01") {
+    const result = await nodeRpc(node, "xray.profile_check", payload);
+    return { ...result, data: result.data?.node ?? result.data };
+  }
+  try {
+    const data = await req<{ ok?: boolean; error?: string; ready?: boolean; errors?: string[]; routes?: { match: string; target: string }[]; port?: number }>(
+      "/xray/profile-check", { method: "POST", body: JSON.stringify(payload) });
+    return { ok: data.ok === true, detail: data.error || "Local node validation failed", data };
+  } catch (error) {
+    return { ok: false, detail: error instanceof Error ? error.message : "Local node validation failed", data: undefined };
+  }
 }
 
 function blank(row: NodeRow, existing: NodeConfig[]): NodeConfig {
@@ -197,7 +214,9 @@ function ApplyBadge({ state }: { state: ApplyState }) {
   return <Badge variant="outline" className="gap-1"><Clock className="h-3 w-3" />Pending</Badge>;
 }
 
-export function NodeConfigsCard({ row, global = false }: { row: NodeRow; global?: boolean }) {
+export function NodeConfigsCard({ row, global = false, initialHost, onInitialHostUsed }: {
+  row: NodeRow; global?: boolean; initialHost?: string; onInitialHostUsed?: () => void;
+}) {
   useNodeConfigsVersion();
   const scope = global ? GLOBAL_CONFIG_SCOPE : row.id;
   const configs = global ? ownNodeConfigs(scope) : listNodeConfigs(row.id);
@@ -218,7 +237,8 @@ export function NodeConfigsCard({ row, global = false }: { row: NodeRow; global?
       setRetrying(false);
     }
   };
-  const [editing, setEditing] = useState<NodeConfig | null>(null);
+  const [editing, setEditing] = useState<NodeConfig | null>(() =>
+    initialHost ? { ...blank(row, configs), address: initialHost, host: initialHost } : null);
   const [deleting, setDeleting] = useState<NodeConfig | null>(null);
   const accountsQ = useQuery({ queryKey: ["accounts"], queryFn: () => api.accounts.list() });
   const nameOf = useMemo(() => {
@@ -330,8 +350,9 @@ export function NodeConfigsCard({ row, global = false }: { row: NodeRow; global?
           row={row}
           initial={editing}
           siblings={global ? configs : listNodeConfigs(row.id)}
-          onClose={() => setEditing(null)}
-          onSaved={() => setEditing(null)}
+          assignmentAccounts={initialHost ? accountsQ.data : undefined}
+          onClose={() => { setEditing(null); if (initialHost) onInitialHostUsed?.(); }}
+          onSaved={() => { setEditing(null); if (initialHost) onInitialHostUsed?.(); }}
         />
       )}
 
@@ -483,16 +504,22 @@ function NodeConfigDialog({
   row,
   initial,
   siblings,
+  assignmentAccounts,
   onClose,
   onSaved,
 }: {
   row: NodeRow;
   initial: NodeConfig;
   siblings: NodeConfig[];
+  assignmentAccounts?: Account[];
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [c, setC] = useState<NodeConfig>(initial);
+  const [assignmentId, setAssignmentId] = useState("");
+  const eligibleAccounts = assignmentAccounts?.filter((account) =>
+    account.protocol === c.protocol && !account.cdnOnly && scopeAllowsNode(account, row.id, row)) ?? [];
+  const selectedAccount = eligibleAccounts.find((account) => account.id === assignmentId);
   const [transportJson, setTransportJson] = useState(() => JSON.stringify(initial.advancedTransport ?? {}, null, 2));
   const [transportJsonError, setTransportJsonError] = useState("");
   const editTransportJson = (value: string) => {
@@ -585,6 +612,8 @@ function NodeConfigDialog({
   const [nodePortChoices, setNodePortChoices] = useState<Record<string, string>>({});
   const [routeCheck, setRouteCheck] = useState<{ version: string; rows: Array<{ nodeId: string; port: number; direct: boolean; errors: string[]; routes: Array<{ match: string; target: string }> }> } | null>(null);
   const [checkingRoutes, setCheckingRoutes] = useState(false);
+  const [portFloor, setPortFloor] = useState("");
+  const [findingPort, setFindingPort] = useState(false);
   const [destError, setDestError] = useState("");
   const set = <K extends keyof NodeConfig>(k: K, v: NodeConfig[K]) => setC((p) => ({ ...p, [k]: v }));
   const errors: ConfigErrors = validateConfig(c, siblings);
@@ -721,6 +750,15 @@ function NodeConfigDialog({
       setSaving(false);
       return;
     }
+    if (selectedAccount) {
+      try {
+        const assigned = await setAccountConfigIds(selectedAccount, [...accountConfigIds(selectedAccount), base.id]);
+        if (!assigned) throw new Error("Assignment was not confirmed");
+        await syncFleetToAgent([selectedAccount], { merge: true, force: true });
+      } catch {
+        toast.warning("Profile saved. The account assignment could not be confirmed.");
+      }
+    }
     applyChange(row, global);
     for (const { node } of sharedChanges) syncPolicyToNodes(node.id);
     const skipped: string[] = [];
@@ -743,12 +781,42 @@ function NodeConfigDialog({
     onSaved();
   };
 
-  const save = () => {
+  const save = async () => {
     setTouched(true);
     setDestError("");
-    if (Object.keys(errors).length) return;
-    if (!routeCheck || routeCheck.version !== routeVersion || routeCheck.rows.some((result) => result.errors.length)) return;
-    void doSave();
+    if (Object.keys(errors).length) {
+      toast.error(Object.values(errors)[0] || "Check the profile fields");
+      return;
+    }
+    const result = routeCheck?.version === routeVersion ? routeCheck.rows : await checkRoutes();
+    if (!result || result.some((item) => item.errors.length)) return;
+    await doSave().catch((error) => {
+      setSaving(false);
+      toast.error(error instanceof Error ? error.message : "Could not save this profile");
+    });
+  };
+
+  const findPort = async () => {
+    const minimum = Number(portFloor);
+    if (findingPort || !Number.isInteger(minimum) || minimum < 1 || minimum >= 65535) return;
+    const node = global ? fleet.find((entry) => entry.status !== "disabled" && (entry.isMaster || entry.id === "local-01")) ??
+      fleet.find((entry) => entry.status !== "disabled" && liveStatus(entry) === "online") : row;
+    if (!node) { toast.error("An online node is required to find an available port"); return; }
+    setFindingPort(true);
+    try {
+      const taken = [...new Set([...RESERVED_PORTS, ...siblings.map((profile) => profile.port), ...listNodeConfigs(node.id).map((profile) => profile.port)])];
+      const result = await checkNodeProfile(node, { findPortAbove: minimum, occupiedPorts: taken });
+      if (!result.ok || !result.data?.port) {
+        toast.error(result.detail || "No available port was confirmed");
+        return;
+      }
+      const port = result.data.port;
+      setCustomPort(true);
+      setC((profile) => ({ ...profile, port, directFrontend: false }));
+      toast.success(`Selected port ${port} on ${node.tag || node.id}`);
+    } finally {
+      setFindingPort(false);
+    }
   };
 
   const checkRoutes = async () => {
@@ -773,16 +841,17 @@ function NodeConfigDialog({
               continue;
             }
           }
-          const result = await nodeRpc(task.node, "xray.profile_check", { profile: task.profile });
-          const reply = result.data?.node ?? result.data;
+          const result = await checkNodeProfile(task.node, { profile: task.profile });
+          const reply = result.data;
           rows.push({
             nodeId: task.node.id, port: task.profile.port, direct: task.profile.directFrontend === true,
-            errors: !result.ok ? [result.detail] : reply?.ready === true ? [] : Array.isArray(reply?.errors) ? reply.errors : ["The node did not confirm validation."],
+            errors: !result.ok ? [result.detail] : reply?.ready === true ? [] : reply?.errors?.length ? reply.errors : ["The node did not confirm validation."],
             routes: Array.isArray(reply?.routes) ? reply.routes : [],
           });
         }
       }));
       setRouteCheck({ version: routeVersion, rows: rows.sort((a, b) => a.nodeId.localeCompare(b.nodeId)) });
+      return rows;
     } finally {
       setCheckingRoutes(false);
     }
@@ -802,7 +871,7 @@ function NodeConfigDialog({
   const resetReality = () =>
     setC((p) => ({ ...p, realityDest: p.realityDefaultDest || "", realityServerNames: p.realityDefaultServerNames ?? [] }));
   const sectionId = useId();
-  const editorSections = [["protocol", "Protocol"], ["endpoint", "Endpoint & security"], ["transport", "Transport options"], ["delivery", "Save & deploy"]];
+  const editorSections = [["protocol", "Protocol"], ["endpoint", "Endpoint"], ["transport", "Advanced"], ["delivery", "Save & deploy"]];
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -834,7 +903,11 @@ function NodeConfigDialog({
         </DialogHeader>
         <nav aria-label="Profile editor sections" className="flex flex-wrap gap-1 border-b px-4 py-2 sm:px-6">
           {editorSections.map(([key, label]) => <Button type="button" key={key} variant="ghost" size="sm"
-            onClick={() => document.getElementById(`${sectionId}-${key}`)?.scrollIntoView({ block: "start" })}>{label}</Button>)}
+            onClick={() => {
+              const section = document.getElementById(`${sectionId}-${key}`);
+              if (section instanceof HTMLDetailsElement) section.open = true;
+              section?.scrollIntoView({ block: "start" });
+            }}>{label}</Button>)}
         </nav>
         <div className="space-y-4 px-3 py-4 sm:space-y-5 sm:px-6 sm:py-5">
           <section id={`${sectionId}-protocol`} className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
@@ -901,7 +974,7 @@ function NodeConfigDialog({
               <h3 className="text-sm font-semibold">Connection</h3>
               
             </div>
-            <Field label={<>Address <span className="font-normal text-muted-foreground">(what clients dial)</span></>} error={err("address")}>
+            <Field label="Dial address" error={err("address")}>
               <Input aria-label="Address" value={c.address} onChange={(e) => set("address", e.target.value)} placeholder={c.host || root || "address"} className="font-mono" />
             </Field>
             <Field label="Port" error={err("port")}>
@@ -938,6 +1011,15 @@ function NodeConfigDialog({
                   />
                 )}
               </div>
+              {isNew && <div className="mt-2 flex flex-wrap items-end gap-2">
+                <label className="min-w-36 flex-1 text-xs text-muted-foreground">
+                  Find a port greater than
+                  <Input type="number" min={1} max={65534} value={portFloor} onChange={(event) => setPortFloor(event.target.value)} placeholder="31000" />
+                </label>
+                <Button type="button" size="sm" variant="outline" onClick={() => void findPort()} disabled={findingPort || checkingRoutes || saving || !portFloor}>
+                  {findingPort ? "Checking ports…" : "Find available port"}
+                </Button>
+              </div>}
               {isFrontendPort(c.port) && (
                 <div className="space-y-2 text-xs text-muted-foreground">
                   <p>Port {c.port} is reserved for the public frontend. Sharing uses the profile’s path. Giving it exclusively to Xray interrupts every Nginx route on that node’s port.</p>
@@ -974,7 +1056,7 @@ function NodeConfigDialog({
             </div>}
 
             {!reality && (
-              <Field label={<>Domain / host {c.security === "tls" ? "(domains with a certificate)" : "(all node domains)"}</>} error={err("host")}>
+              <Field label="Relay host" error={err("host")}>
                 <DomainCombobox value={c.host} onChange={(v) => set("host", v)} options={options} placeholder={root || "host.example.com"} />
                 {customNoCert && (
                   <p className="flex items-start gap-1 text-xs text-muted-foreground">
@@ -985,7 +1067,7 @@ function NodeConfigDialog({
               </Field>
             )}
             {reality && (
-              <Field label="Host" error={err("host")}>
+              <Field label="Relay host" error={err("host")}>
                 <Input aria-label="Host" value={c.host} onChange={(e) => set("host", e.target.value)} placeholder={root} className="font-mono" />
               </Field>
             )}
@@ -1109,7 +1191,22 @@ function NodeConfigDialog({
 
           {c.security === "tls" && <ProfileCertificate node={row} global={global}
             hostname={c.sni || c.host} onUse={(name) => setC((profile) => ({ ...profile, sni: name }))} />}
-          <section id={`${sectionId}-transport`} className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+          {assignmentAccounts && <section className="space-y-2 rounded-xl border border-border/70 bg-card/60 p-4">
+            <Label>Assign to an existing account</Label>
+            <Select value={selectedAccount?.id ?? "none"} onValueChange={setAssignmentId}>
+              <SelectTrigger aria-label="Assign to an existing account"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">Leave unassigned</SelectItem>
+                {eligibleAccounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.username}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">Eligible accounts use this protocol and are assigned to this node.</p>
+          </section>}
+          <details id={`${sectionId}-transport`} className="rounded-xl border border-border/70 bg-card/60 p-4"
+            open={touched && errors.advancedTransport ? true : undefined}>
+            <summary className="cursor-pointer text-sm font-semibold">Advanced Xray options</summary>
+            <div className="mt-4 space-y-4">
+          <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
             <div>
               <h3 className="text-sm font-semibold">Transport options</h3>
             </div>
@@ -1728,6 +1825,8 @@ function NodeConfigDialog({
                 </p>
               </section>
           )}
+            </div>
+          </details>
           {linked.length > 0 && <label className="flex items-start gap-3 rounded-xl border p-4">
             <Checkbox checked={syncLinked} onCheckedChange={(value) => setSyncLinked(value === true)} className="mt-0.5" />
             <span>
@@ -1773,8 +1872,8 @@ function NodeConfigDialog({
           <Button type="button" variant="outline" onClick={() => void checkRoutes()} disabled={checkingRoutes || saving}>
             {checkingRoutes ? "Checking…" : "Check routes"}
           </Button>
-          <Button onClick={save} disabled={saving || checkingRoutes || routeCheck?.version !== routeVersion || routeCheck.rows.some((result) => result.errors.length)}>
-            {saving ? "Saving…" : isNew ? "Add config" : "Save changes"}
+          <Button type="button" onClick={() => void save()} disabled={saving || checkingRoutes || findingPort}>
+            {saving ? "Saving…" : checkingRoutes ? "Validating…" : "Save profile"}
           </Button>
         </DialogFooter>
       </DialogContent>

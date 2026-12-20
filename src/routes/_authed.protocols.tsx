@@ -58,7 +58,7 @@ function ProtocolsPage() {
         onValueChange={(v) => navigate({ search: { tab: v as Tab }, replace: true })}
         className="space-y-4"
       >
-        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 sm:grid-cols-3 xl:grid-cols-6">
+        <TabsList className="grid h-auto w-full grid-cols-2 gap-1.5 rounded-xl border border-border/70 bg-card/60 p-1.5 sm:grid-cols-3 xl:grid-cols-6">
           <TabsTrigger value="ssh" className="gap-1"><Terminal className="h-3.5 w-3.5" /> SSH</TabsTrigger>
           <TabsTrigger value="zivpn" className="gap-1"><Network className="h-3.5 w-3.5" /> ZiVPN</TabsTrigger>
           <TabsTrigger value="wireguard" className="gap-1"><KeyRound className="h-3.5 w-3.5" /> WireGuard</TabsTrigger>

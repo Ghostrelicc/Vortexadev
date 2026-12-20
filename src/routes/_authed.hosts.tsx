@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -49,7 +49,7 @@ import {
 
 import { api } from "@/lib/api";
 import {
-  listNodes,
+  useNodes,
   flagFor,
   countryName,
   issueNodeCerts,
@@ -83,6 +83,7 @@ import { checkHostTls, checkHostDns } from "@/lib/host-tls.functions";
 import { canReuseNodeCert } from "@/lib/host-tls-verdict";
 import { DomainCombobox } from "@/components/domain-combobox";
 import { nodeDomainOptions, hostUsages } from "@/lib/node-host-entries-store";
+import { CertificateHealthCard } from "@/components/certificate-health-card";
 
 export const Route = createFileRoute("/_authed/hosts")({
   validateSearch: (search: Record<string, unknown>): { node?: string } => ({
@@ -205,9 +206,11 @@ function isPanelBox(node: NodeRow) {
 }
 
 function HostsPage() {
-  const nodes = useMemo(() => listNodes(), []);
+  const nodes = useNodes();
   const { node: requestedNode } = Route.useSearch();
-  const [nodeId, setNodeId] = useState<string>(nodes.find((row) => row.id === requestedNode)?.id ?? nodes[0]?.id ?? "");
+  const navigate = useNavigate({ from: "/hosts" });
+  const nodeId = nodes.find((row) => row.id === requestedNode || row.uuid === requestedNode ||
+    requestedNode === "local-01" && row.isMaster)?.id ?? nodes[0]?.id ?? "";
   const node = nodes.find((n) => n.id === nodeId);
   const [version, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((v) => v + 1), []);
@@ -267,7 +270,7 @@ function HostsPage() {
         nodes={nodes}
         scope={nodeId}
         onScope={(v) => {
-          setNodeId(v);
+          void navigate({ search: { node: v }, replace: true });
           setTagFilter("");
           bump();
         }}
@@ -283,7 +286,11 @@ function HostsPage() {
       {node && (
         <>
           <RootDomainCard node={node} rootDomain={rootDomain} domains={domains} />
-          <XrayHostMatrix node={node} rootDomain={rootDomain} onChange={bump} />
+          <CertificateHealthCard node={node} rootDomain={rootDomain} />
+          <details className="rounded-xl border border-border/70 bg-card/60 p-4">
+            <summary className="cursor-pointer text-sm font-medium">Advanced host overrides</summary>
+            <div className="mt-4"><XrayHostMatrix node={node} rootDomain={rootDomain} onChange={bump} /></div>
+          </details>
 
           {allTags.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1303,7 +1310,7 @@ function HostCard({
       )}
 
       <Button asChild size="sm" variant="outline">
-        <Link to="/configs" search={{ node: node.id }}>Use in a connection profile</Link>
+        <Link to="/configs" search={{ node: node.id, host: host.address }}>Create a profile for this host</Link>
       </Button>
 
       {editing && (

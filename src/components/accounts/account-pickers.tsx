@@ -29,7 +29,7 @@ export function CdnAccessPicker({
   value: string[];
   cdnOnly: boolean;
   onChange: (ids: string[]) => void;
-  onCdnOnly: (v: boolean) => void;
+  onCdnOnly?: (v: boolean) => void;
 }) {
   const { data: cdns = [] } = useQuery({ queryKey: ["cdns"], queryFn: () => api.cdns.list() });
   const { data: settings } = useQuery({
@@ -56,22 +56,22 @@ export function CdnAccessPicker({
     <div className="md:col-span-2 rounded-xl border border-border/60 bg-muted/20 p-4 space-y-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <Label className="text-sm font-semibold">CDN Access Gateways</Label>
+          <Label className="text-sm font-semibold">CDN endpoints</Label>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Pick which CDN endpoints this account may dial. Leave empty for direct-origin only.
-            {!wildcardOk && " · TLS-over-CDN needs a wildcard certificate on the panel."}
+            {cdnOnly ? "Choose where this account will connect." : "Select endpoints to publish CDN links for this account."}
+            {!wildcardOk && " The CDN origin needs a certificate that covers its TLS server name."}
           </p>
         </div>
-        <label className="inline-flex items-center gap-2 shrink-0 text-xs font-medium cursor-pointer">
+        {onCdnOnly && <label className="inline-flex items-center gap-2 shrink-0 text-xs font-medium cursor-pointer">
           <input
             type="checkbox"
             className="h-4 w-4 rounded"
             disabled={value.length === 0}
-            checked={cdnOnly && value.length > 0}
+            checked={cdnOnly}
             onChange={(e) => onCdnOnly(e.target.checked)}
           />
-          CDN only
-        </label>
+          Publish CDN links only
+        </label>}
       </div>
       {matches.length === 0 ? (
         <div className="text-xs text-muted-foreground">

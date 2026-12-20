@@ -25,6 +25,9 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import json
+from pathlib import Path
+from functools import lru_cache
 
 CHAIN_IN = "AS_ACCT_IN"
 CHAIN_OUT = "AS_ACCT_OUT"
@@ -46,6 +49,28 @@ XRAY_TCP_PORTS = [80, 443, 8080, 8880, 2052, 2082, 2086, 2095,
                   2053, 2083, 2087, 2096, 2443, 2444, 2445, 2446, 2447, 2448, 2449, 2450, 8443]
 SSH_TCP_PORTS = [22]
 ZIVPN_UDP_PORTS = [5667]
+_XRAY_CONFIG = Path("/usr/local/etc/xray/config.json")
+
+
+@lru_cache(maxsize=4)
+def _xray_ports_from_config(revision: int) -> tuple[int, ...]:
+    try:
+        config = json.loads(_XRAY_CONFIG.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    return tuple(sorted({inbound["port"] for inbound in config.get("inbounds", [])
+                        if isinstance(inbound, dict)
+                        and inbound.get("protocol") in {"vless", "vmess", "trojan"}
+                        and inbound.get("listen", "0.0.0.0") not in {"127.0.0.1", "::1", "localhost"}
+                        and type(inbound.get("port")) is int and 1 <= inbound["port"] <= 65535}))
+
+
+def _live_xray_ports() -> list[int]:
+    try:
+        configured = _xray_ports_from_config(_XRAY_CONFIG.stat().st_mtime_ns)
+    except OSError:
+        configured = ()
+    return sorted(set(XRAY_TCP_PORTS).union(configured))
 
 _ready = False
 # None = not probed yet; True/False = `-m addrtype` availability on this kernel.
@@ -125,7 +150,7 @@ def _addrtype_ok() -> bool:
     return bool(_ADDRTYPE)
 
 
-def _needs_rebuild(in_chain: str, out_chain: str) -> bool:
+def _needs_rebuild(in_chain: str, out_chain: str, tcp_ports: list[int] | None = None) -> bool:
     """True when the chains were built by an older agent that billed local
     hops (no loopback exclusion, or no addrtype exclusion) as client traffic.
     Those counters run 2-3x high, so the chains are flushed and re-added
@@ -134,6 +159,8 @@ def _needs_rebuild(in_chain: str, out_chain: str) -> bool:
     for chain, flag, addr in ((in_chain, "-i lo", "--src-type LOCAL"), (out_chain, "-o lo", "--dst-type LOCAL")):
         text = _rules(chain)
         if not text.strip():
+            if tcp_ports:
+                return True
             continue
         for line in text.splitlines():
             if not line.startswith("-A "):
@@ -141,6 +168,11 @@ def _needs_rebuild(in_chain: str, out_chain: str) -> bool:
             if f"! {flag}" not in line:
                 return True
             if want_addrtype and f"! {addr}" not in line:
+                return True
+        if tcp_ports is not None:
+            observed = {int(port) for chunk in re.findall(r"-p tcp .*?--[ds]ports ([0-9,]+)", text)
+                        for port in chunk.split(",")}
+            if observed != set(tcp_ports):
                 return True
     return False
 
@@ -152,7 +184,7 @@ def _ensure_chain_pair(in_chain: str, out_chain: str, tcp_ports: list[int], udp_
         _sh(["iptables", "-N", in_chain])
         _sh(["iptables", "-N", out_chain])
         _add_counter_rules(in_chain, out_chain, tcp_ports, udp_ports)
-    elif _needs_rebuild(in_chain, out_chain):
+    elif _needs_rebuild(in_chain, out_chain, tcp_ports):
         _sh(["iptables", "-F", in_chain])
         _sh(["iptables", "-F", out_chain])
         _add_counter_rules(in_chain, out_chain, tcp_ports, udp_ports)
@@ -193,8 +225,9 @@ def ensure() -> bool:
     # makes Xray reconciliation silently fall back to inflated stream bytes.
     # Re-assert every jump on every sample; `iptables -C` keeps this cheap and
     # idempotent, while `_ensure_chain_pair` repairs a missing hook immediately.
-    _ensure_chain_pair(CHAIN_IN, CHAIN_OUT, TCP_PORTS, UDP_PORTS)
-    _ensure_chain_pair(PROTO_CHAINS["xray"][0], PROTO_CHAINS["xray"][1], XRAY_TCP_PORTS, [])
+    xray_ports = _live_xray_ports()
+    _ensure_chain_pair(CHAIN_IN, CHAIN_OUT, sorted(set(TCP_PORTS).union(xray_ports)), UDP_PORTS)
+    _ensure_chain_pair(PROTO_CHAINS["xray"][0], PROTO_CHAINS["xray"][1], xray_ports, [])
     _ensure_chain_pair(PROTO_CHAINS["ssh"][0], PROTO_CHAINS["ssh"][1], SSH_TCP_PORTS, [])
     _ensure_chain_pair(PROTO_CHAINS["zivpn"][0], PROTO_CHAINS["zivpn"][1], [], ZIVPN_UDP_PORTS)
     _ready = (

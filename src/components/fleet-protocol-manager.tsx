@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Package, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -51,7 +51,10 @@ export function FleetProtocolManager({ rows }: { rows: NodeRow[] }) {
   const [updates, setUpdates] = useState<UpdatesByNode>(() => peekFeed()?.xrayUpdate?.protocols ?? {});
   const [refreshing, setRefreshing] = useState(false);
   const [reports, setReports] = useState<Record<string, string>>({});
+  const [unreachable, setUnreachable] = useState<string[]>([]);
   const [busy, setBusy] = useState<UpgradableProtocol>();
+  const requested = useRef(new Set<string>());
+  const checking = useRef(false);
   const checkedAt = useRef(peekFeed()?.xrayUpdate?.checkedAt ?? 0);
   useEffect(() => subscribeFeed((snapshot) => {
     const feed = snapshot.xrayUpdate;
@@ -61,19 +64,33 @@ export function FleetProtocolManager({ rows }: { rows: NodeRow[] }) {
     }
   }), []);
 
-  const reachable = rows.filter((row) => row.status !== "disabled" && (row.isMaster || liveStatus(row) === "online"));
-  const refresh = async () => {
+  const reachable = useMemo(() => rows.filter((row) => row.status !== "disabled" &&
+    (row.isMaster || liveStatus(row) === "online")), [rows]);
+  const refresh = useCallback(async (nodes: NodeRow[]) => {
+    if (checking.current || !nodes.length) return;
+    checking.current = true;
     setRefreshing(true);
     checkedAt.current = Date.now();
     try {
-      await limited(reachable, async (row) => {
+      const failures: string[] = [];
+      await limited(nodes, async (row) => {
         const result = await fetchUpdates(row);
         if (result) setUpdates((previous) => ({ ...previous, [row.id]: result }));
+        else failures.push(row.tag || row.id);
       });
+      setUnreachable(failures);
     } finally {
+      checking.current = false;
       setRefreshing(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (refreshing || busy) return;
+    const missing = reachable.filter((row) => !updates[row.id] && !requested.current.has(row.id));
+    for (const row of missing) requested.current.add(row.id);
+    void refresh(missing);
+  }, [reachable, updates, refreshing, busy, refresh]);
 
   const apply = async (protocol: UpgradableProtocol, targets: NodeRow[]) => {
     if (busy || !targets.length || !window.confirm(`Update ${protocolUpdateLabels[protocol]} on ${targets.length} eligible nodes?`)) return;
@@ -102,10 +119,11 @@ export function FleetProtocolManager({ rows }: { rows: NodeRow[] }) {
   };
 
   return <SectionCard icon={Package} title="Other protocol updates" meta={
-    <Button size="sm" variant="outline" disabled={refreshing || !!busy || !reachable.length} onClick={() => void refresh()}>
+    <Button size="sm" variant="outline" disabled={refreshing || !!busy || !reachable.length} onClick={() => void refresh(reachable)}>
       <RefreshCw className={refreshing ? "size-4 animate-spin" : "size-4"} />Check versions
     </Button>
   }>
+    {!!unreachable.length && <p role="status" className="text-sm text-warning">Version check failed on {unreachable.join(", ")}. Check the node connection and agent version.</p>}
     <div className="grid gap-3 lg:grid-cols-3">
       {protocols.map((protocol) => {
         const installed = rows.filter((row) => updates[row.id]?.[protocol]);
@@ -124,11 +142,11 @@ export function FleetProtocolManager({ rows }: { rows: NodeRow[] }) {
               const result = reports[`${protocol}|${row.id}`];
               return <li key={row.id} className="min-w-0 space-y-1 py-2">
                 <p className="break-words font-medium">{row.tag || row.id}</p>
-                <p className="break-all text-muted-foreground">{result || (found.available ? `${found.current} → ${found.latest}` : found.current)}</p>
+                <p className="break-words text-muted-foreground">{result || (found.available ? `${found.current} → ${found.latest}` : [found.current, found.detail].filter(Boolean).join(" · ") || "Up to date")}</p>
               </li>;
             })}
           </ul>
-          {!installed.length && <p className="text-xs text-muted-foreground">No installed versions reported.</p>}
+          {!installed.length && <p className="text-xs text-muted-foreground">Waiting for node version reports. Select Check versions to retry.</p>}
         </section>;
       })}
     </div>
