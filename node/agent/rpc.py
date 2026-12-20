@@ -21,6 +21,7 @@ import logging
 import time
 import json
 import os
+import re
 import subprocess
 from threading import Lock, Thread
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
@@ -720,6 +721,10 @@ def build_app(cfg: Config) -> FastAPI:
         configs = (Path("/etc/nginx/conf.d/grvpn-node.conf"), Path("/usr/local/etc/xray/config.json"))
         renderer = Path("/opt/autoscript-node/render-config.sh")
         acme = "/root/.acme.sh/acme.sh"
+        challenge_root = Path("/var/www/acme")
+        challenge_file = challenge_root / ".well-known" / "acme-challenge" / ("reignovax-" + os.urandom(12).hex())
+        challenge_vhost = Path("/etc/nginx/conf.d/reignovax-acme-check.conf")
+        staged_challenge = False
         output, restarted = [], []
         saved = {}
 
@@ -727,6 +732,14 @@ def build_app(cfg: Config) -> FastAPI:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
             output.append(f"{Path(cmd[0]).name}: {result.returncode}\n{((result.stdout or '') + (result.stderr or '')).strip()[-1400:]}")
             return result.returncode
+
+        def challenge_ready(domain: str) -> bool:
+            reply = subprocess.run(
+                ["curl", "-fsS", "--noproxy", "*", "--max-time", "2", "--resolve", f"{domain}:80:127.0.0.1",
+                 f"http://{domain}/.well-known/acme-challenge/{challenge_file.name}"],
+                capture_output=True, text=True, timeout=4, check=False,
+            )
+            return reply.returncode == 0 and reply.stdout == challenge_file.name
 
         try:
             if not Path(acme).is_file() or not renderer.is_file():
@@ -746,14 +759,35 @@ def build_app(cfg: Config) -> FastAPI:
                 raise RuntimeError("Certificate needs between 1 and 100 hostnames")
             if run("nginx", "-t") != 0:
                 raise RuntimeError("The existing nginx configuration needs repair before issuing a certificate")
-            Path("/var/www/acme/.well-known/acme-challenge").mkdir(parents=True, exist_ok=True)
-            args = [acme, "--issue", "--server", "letsencrypt", "-w", "/var/www/acme", "--keylength", "ec-384"]
+            challenge_file.parent.mkdir(parents=True, exist_ok=True)
+            challenge_file.write_text(challenge_file.name, encoding="ascii")
+            challenge_file.chmod(0o644)
+            missing = [name for name in domains if not challenge_ready(name)]
+            if missing:
+                challenge_vhost.write_text(
+                    "server {\nlisten 80;\nlisten [::]:80;\nserver_name " + " ".join(missing) +
+                    ";\nlocation ^~ /.well-known/acme-challenge/ { root /var/www/acme; default_type text/plain; }\n"
+                    "location / { return 404; }\n}\n", encoding="ascii",
+                )
+                staged_challenge = True
+                if run("nginx", "-t") or run("systemctl", "reload", "nginx"):
+                    raise RuntimeError("Could not start the temporary HTTP certificate challenge route.")
+                unavailable = [name for name in missing if not challenge_ready(name)]
+                if unavailable:
+                    raise RuntimeError("Port 80 does not serve the certificate challenge for " + ", ".join(unavailable))
+            args = [acme, "--home", "/root/.acme.sh", "--issue", "--server", "letsencrypt", "-w", str(challenge_root), "--keylength", "ec-384"]
             for domain in domains:
                 args.extend(("-d", domain))
             if run(*args, timeout=145) not in (0, 2):
-                raise RuntimeError("ACME issuance failed. Check DNS and the node's HTTP challenge route.")
+                tail = output[-1].splitlines()[-2:]
+                raise RuntimeError("Let's Encrypt rejected the HTTP challenge. " + " ".join(tail)[-380:])
+            if staged_challenge:
+                challenge_vhost.unlink(missing_ok=True)
+                if run("systemctl", "reload", "nginx"):
+                    raise RuntimeError("Could not clear the temporary certificate challenge route.")
+                staged_challenge = False
             saved = {p: (p.read_bytes(), p.stat().st_mode & 0o777) if p.exists() else None for p in (env, chain, key, *configs)}
-            if run(acme, "--install-cert", "-d", domains[0], "--ecc", "--fullchain-file", str(chain),
+            if run(acme, "--home", "/root/.acme.sh", "--install-cert", "-d", domains[0], "--ecc", "--fullchain-file", str(chain),
                    "--key-file", str(key), "--reloadcmd", "systemctl reload nginx", timeout=30) != 0:
                 raise RuntimeError("The renewed certificate could not be written")
             ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(chain, key)
@@ -794,6 +828,13 @@ def build_app(cfg: Config) -> FastAPI:
                         log.exception("Could not restore service after TLS rollback")
             return {"ok": False, "error": str(exc), "issued": [], "log": "\n\n".join(output)[-8000:]}
         finally:
+            try:
+                challenge_file.unlink(missing_ok=True)
+                if staged_challenge:
+                    challenge_vhost.unlink(missing_ok=True)
+                    run("systemctl", "reload", "nginx")
+            except (OSError, subprocess.SubprocessError):
+                log.exception("Could not clean up the certificate challenge route")
             _CERT_ISSUE_LOCK.release()
 
     @app.post("/rpc/cert.export")
@@ -810,11 +851,22 @@ def build_app(cfg: Config) -> FastAPI:
                 chain = f.read()
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": f"cannot read certificate: {e}"}
+        domains = []
+        try:
+            san = subprocess.run(
+                ["openssl", "x509", "-in", path, "-noout", "-ext", "subjectAltName"],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            if san.returncode == 0:
+                domains = re.findall(r"DNS:([a-zA-Z0-9.-]+)(?=[,\s]|$)", san.stdout)[:100]
+        except (OSError, subprocess.SubprocessError):
+            pass
         return {
             "ok": True,
             "nodeId": cfg.node_id,
             "fullchain": chain[-40000:],
             "issuedAt": int(os.path.getmtime(path)),
+            "domains": domains,
         }
 
     @app.post("/rpc/agent.cert")
@@ -1323,6 +1375,11 @@ def build_app(cfg: Config) -> FastAPI:
         from .services import svcmanage, svcoff
         return {"ok": True, "nodeId": cfg.node_id, "job": svcmanage.status(),
                 "off": svcoff.off_list()}
+
+    @app.post("/rpc/protocol.updates")
+    def protocol_updates(raw: bytes = Depends(_verified_body)):
+        from .services.protocol_updates import status
+        return {"ok": True, "nodeId": cfg.node_id, "updates": status()}
 
     @app.post("/rpc/agent.stop")
     def agent_stop(raw: bytes = Depends(_verified_body)):

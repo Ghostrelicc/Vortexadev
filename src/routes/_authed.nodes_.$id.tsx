@@ -94,7 +94,6 @@ import { useAppliedFleet, deliveredCount } from "@/lib/node-applied-client";
 import { api } from "@/lib/api";
 import { regionForNode } from "@/lib/regions-store";
 import { nodeCapacity, listProviders } from "@/lib/infra-providers-store";
-import { NodeNetworkCard } from "@/components/node-network-card";
 import { NodeSecurityCard } from "@/components/node-security-card";
 import { NodePathAuditCard } from "@/components/node-path-audit-card";
 import { NodeMaintenanceCard } from "@/components/node-maintenance-card";
@@ -1962,8 +1961,13 @@ function NodeDetailPage() {
           <NodeServicesCard nodeId={row.id} />
           <NodeRegionCard nodeId={row.id} />
 
-          <NodeNetworkCard row={row} onRowChange={(n) => setRow(n)} />
-          <SectionCard icon={Layers} title="Configs" meta={<Button asChild size="sm" variant="outline"><Link to="/configs" search={{ node: row.id }}>Open in Configs</Link></Button>} />
+          <SectionCard icon={Layers} title="Network and profiles">
+            <div className="flex flex-wrap gap-2">
+              <Button asChild size="sm" variant="outline"><Link to="/hosts" search={{ node: row.id }}>Hosts and certificates</Link></Button>
+              <Button asChild size="sm" variant="outline"><Link to="/addresses">Addresses</Link></Button>
+              <Button asChild size="sm" variant="outline"><Link to="/configs" search={{ node: row.id }}>Connection profiles</Link></Button>
+            </div>
+          </SectionCard>
           <NodeSecurityCard row={row} />
 
           <NodePathAuditCard row={row} />

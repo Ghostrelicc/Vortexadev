@@ -1,8 +1,62 @@
 import { cn } from "@/lib/utils";
 import { flagFor, countryName, type NodeRow } from "@/lib/nodes-store";
 import { Button } from "@/components/ui/button";
-import { Globe2 } from "lucide-react";
-import type { ReactNode } from "react";
+import { Check, ChevronsUpDown, Globe2, Server } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+
+export function ProfileScopePicker({ nodes, scope, onScope, includeGlobal = true }: {
+  nodes: NodeRow[]; scope: string; onScope: (value: string) => void; includeGlobal?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = nodes.find((node) => node.id === scope);
+  const choose = (value: string) => {
+    onScope(value);
+    setOpen(false);
+  };
+  return <Popover open={open} onOpenChange={setOpen}>
+    <PopoverTrigger asChild>
+      <Button type="button" variant="outline" aria-label={includeGlobal ? "Choose profile scope" : "Choose a node"} aria-expanded={open}
+        className="h-auto min-h-14 w-full justify-start gap-3 px-3 py-2 text-left sm:w-80">
+        <span className="grid size-8 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">
+          {selected || !includeGlobal ? <Server className="size-4" /> : <Globe2 className="size-4" />}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold">{selected?.tag || selected?.id || (includeGlobal ? "Global profiles" : "Choose a node")}</span>
+          <span className="block truncate text-xs font-normal text-muted-foreground">{selected ? selected.vpnDomain || selected.id : includeGlobal ? "Defaults shared across nodes" : "Select a certificate destination"}</span>
+        </span>
+        <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
+      </Button>
+    </PopoverTrigger>
+    <PopoverContent align="start" className="w-[min(22rem,calc(100vw-2rem))] p-0">
+      <Command>
+        <CommandInput placeholder="Search nodes or domains" />
+        <CommandList>
+          <CommandEmpty>No matching nodes.</CommandEmpty>
+          {includeGlobal && <CommandGroup heading="Scope">
+            <CommandItem value="global profiles fleet default" onSelect={() => choose("")}>
+              <Globe2 className="size-4" /> Global profiles
+              {!scope && <Check className="ml-auto size-4 text-primary" />}
+            </CommandItem>
+          </CommandGroup>}
+          <CommandGroup heading="Nodes">
+            {nodes.map((node) => <CommandItem key={node.id}
+              value={[node.id, node.tag, node.vpnDomain, node.country].filter(Boolean).join(" ")}
+              onSelect={() => choose(node.id)}>
+              <span>{flagFor(node.country)}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{node.tag || node.id}</span>
+                <span className="block truncate text-xs text-muted-foreground">{node.vpnDomain || node.id}</span>
+              </span>
+              {scope === node.id && <Check className="size-4 text-primary" />}
+            </CommandItem>)}
+          </CommandGroup>
+        </CommandList>
+      </Command>
+    </PopoverContent>
+  </Popover>;
+}
 
 /**
  * Shared scope selector — identical look & behaviour on Routing, Addresses

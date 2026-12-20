@@ -22,7 +22,7 @@ STATUS = STATE_DIR / "service-manage.json"
 UNIT = "autoscript-node-svc-manage"
 
 SERVICES = ("ssh", "xray", "zivpn", "wireguard", "amneziawg", "mtproto")
-ACTIONS = ("install", "reinstall", "uninstall", "enable", "disable", "restart")
+ACTIONS = ("install", "reinstall", "uninstall", "enable", "disable", "restart", "upgrade")
 # SSH is the operator's own way into the server.
 SSH_ACTIONS = ("install", "reinstall", "restart")
 # A job that never reported back (power loss, OOM) stops blocking new jobs.
@@ -34,6 +34,8 @@ def validate(service: str, action: str) -> str:
         return "unknown service '%s'" % service
     if action not in ACTIONS:
         return "unknown action '%s'" % action
+    if action == "upgrade" and service not in ("wireguard", "amneziawg", "mtproto"):
+        return "use Protocol updates for Xray"
     if service == "ssh" and action not in SSH_ACTIONS:
         return "SSH is also how you log in to this server, so it cannot be turned off or removed from the panel"
     return ""

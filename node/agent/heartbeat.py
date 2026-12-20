@@ -67,18 +67,19 @@ def _install_complete() -> bool:
 
 
 def _reality_public() -> dict:
+    facts = {}
     try:
         from .services import reality
         facts = reality.public_params()
-        address = _own_public_ip()
-        if address:
-            facts["directAddress"] = address
-        info = zivpn_svc.public_info()
-        if info:
-            facts["zivpn"] = info
-        return facts
     except Exception:
-        return {}
+        pass
+    address = _own_public_ip()
+    if address:
+        facts["directAddress"] = address
+    info = zivpn_svc.public_info()
+    if info:
+        facts["zivpn"] = info
+    return facts
 
 
 def _config_warnings() -> list:
@@ -2043,6 +2044,10 @@ async def run(cfg: Config, interval: float = 3.0) -> None:
             # forever. Re-create the unit and start it from the beat loop.
             wd_tick += 1
             if wd_tick % 20 == 0:
+                try:
+                    await asyncio.to_thread(zivpn_svc.ensure_udp_health, bool(_known_zivpn_ids))
+                except Exception as e:
+                    print(f"[warn] ZiVPN UDP health check failed: {e}", flush=True)
 
                 try:
                     if not xray_svc.is_up():
@@ -2339,6 +2344,13 @@ async def run(cfg: Config, interval: float = 3.0) -> None:
                 rk = (data or {}).get("realityKeys")
                 if isinstance(rk, dict) and secret:
                     await asyncio.to_thread(_apply_reality_keys, rk, secret)
+
+                zivpn_settings = (data or {}).get("zivpnSettings")
+                if isinstance(zivpn_settings, dict):
+                    try:
+                        await asyncio.to_thread(zivpn_svc.set_obfs, str(zivpn_settings.get("obfs") or ""))
+                    except Exception as e:
+                        print(f"[warn] ZiVPN settings apply failed: {e}", flush=True)
 
                 wg_settings = (data or {}).get("wireguardSettings")
                 if isinstance(wg_settings, dict):

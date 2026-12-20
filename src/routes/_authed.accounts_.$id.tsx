@@ -640,7 +640,7 @@ function AccountDetail() {
   // of no nodes at all. Otherwise a partial build (e.g. one node temporarily
   // filtered out) would replace every node config with master-only strings.
   const knownNodes = listNodes();
-  const profiles =
+  const profiles = isZivpn ? (detail?.connectionProfiles ?? []) :
     nodeAwareProfiles.length || knownNodes.length
       ? nodeAwareProfiles
       : (detail?.connectionProfiles ?? []);

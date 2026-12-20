@@ -7,7 +7,7 @@ import { syncNodeConfigsToAll } from "@/lib/config-sync";
 import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
 import { PageBody, PageHeader } from "@/components/patterns/page";
 import { SectionCard } from "@/components/patterns/section-card";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ProfileScopePicker } from "@/components/scope-pills";
 import { NodeConfigsCard } from "@/components/node-configs-card";
 import { GLOBAL_CONFIG_SCOPE } from "@/lib/node-configs";
 import { useNodes } from "@/lib/nodes-store";
@@ -34,7 +34,7 @@ function ConfigsPage() {
   const nodes = useNodes();
   const { node } = Route.useSearch();
   const navigate = useNavigate({ from: "/configs" });
-  const global = node === GLOBAL_CONFIG_SCOPE;
+  const global = !node || node === GLOBAL_CONFIG_SCOPE;
   const row = nodes.find((n) => n.id === node) ?? nodes[0];
   const [syncing, setSyncing] = useState(false);
   const sync = async () => {
@@ -45,7 +45,7 @@ function ConfigsPage() {
     void syncFleetToAgent();
     setSyncing(false);
     toast.success(`Synced ${r.pushed} config copies from ${row.id}`);
-    if (r.skipped.length) toast.warning(`Skipped (name or port conflict): ${r.skipped.join(", ")}`);
+    if (r.skipped.length) toast.warning(`Could not copy ${r.skipped.join(", ")}. Check the destination’s VPN domain, managed keys, and port or name conflicts.`);
   };
 
   return (
@@ -56,20 +56,8 @@ function ConfigsPage() {
           <p className="text-sm text-muted-foreground">No nodes yet. Add a node first.</p>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-          <Select value={global ? GLOBAL_CONFIG_SCOPE : row?.id ?? ""} onValueChange={(v) => void navigate({ search: { node: v } })}>
-            <SelectTrigger aria-label="Profile scope" className="max-w-md">
-              <SelectValue placeholder="Select a node" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={GLOBAL_CONFIG_SCOPE}>Global profiles</SelectItem>
-              {nodes.map((n) => (
-                <SelectItem key={n.id} value={n.id}>
-                  {n.id}
-                  {n.vpnDomain ? ` · ${n.vpnDomain}` : ""}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <ProfileScopePicker nodes={nodes} scope={global ? "" : row?.id ?? ""}
+            onScope={(value) => void navigate({ search: { node: value || GLOBAL_CONFIG_SCOPE } })} />
           {row && !global && nodes.length > 1 && (
             <Button variant="outline" size="sm" className="gap-1" disabled={syncing} onClick={() => void sync()}>
               <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} /> Copy missing profiles

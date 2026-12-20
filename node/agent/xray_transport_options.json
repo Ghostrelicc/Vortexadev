@@ -562,6 +562,7 @@
       "sockopt": [
         "object",
         {
+          "tcpMptcp": ["bool"],
           "tcpNoDelay": [
             "bool"
           ],
@@ -658,6 +659,16 @@
       "sockopt": [
         "object",
         {
+          "tcpMptcp": ["bool"],
+          "happyEyeballs": [
+            "object",
+            {
+              "tryDelayMs": ["int", 0, 10000],
+              "prioritizeIPv6": ["bool"],
+              "interleave": ["int", 1, 16],
+              "maxConcurrentTry": ["int", 0, 16]
+            }
+          ],
           "tcpNoDelay": [
             "bool"
           ],

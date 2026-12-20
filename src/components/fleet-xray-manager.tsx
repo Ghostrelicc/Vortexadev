@@ -8,7 +8,7 @@ import {
 } from "@/components/ui/select";
 import { toast } from "sonner";
 import {
-  AlertCircle, CheckCircle2, Download, Loader2, Package, RefreshCw, RotateCcw,
+  AlertCircle, CheckCircle2, Download, Loader2, Package, RefreshCw,
   Server,
 } from "lucide-react";
 import { api } from "@/lib/api";
@@ -18,7 +18,7 @@ import {
 import { peekFeed, subscribeFeed, type XrayUpdateInfo } from "@/lib/node-feed";
 import { liveStatusOf } from "@/lib/fleet-math";
 import {
-  normalizeXrayVersion, sortXrayVersions, xrayVersionState,
+  compareXrayVersions, normalizeXrayVersion, sortXrayVersions, xrayVersionState,
 } from "@/lib/xray-version";
 
 const FALLBACK_RELEASES = ["26.3.27", "25.12.31", "25.9.11", "25.6.8", "25.3.6", "24.12.31", "1.8.24"];
@@ -64,7 +64,6 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
   const [target, setTarget] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [rowStates, setRowStates] = useState<Record<string, RowState>>({});
-  const [rollbackTo, setRollbackTo] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -166,6 +165,8 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
 
   const latest = releases[0] || "";
   const targetVer = normalizeXrayVersion(target);
+  const canUpgrade = (row: NodeRow, version: string) =>
+    controllable(row) && !!version && !!currentOf(row) && compareXrayVersions(version, currentOf(row)) >= 0;
 
   const outdatedIds = useMemo(
     () =>
@@ -193,7 +194,7 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
   const selectIds = (ids: string[]) => setSelected(new Set(ids));
 
   const applyOne = useCallback(
-    async (row: NodeRow, version: string, opts?: { rollback?: boolean }): Promise<boolean> => {
+    async (row: NodeRow, version: string): Promise<boolean> => {
       const want = normalizeXrayVersion(version);
       if (!want) return false;
       setRowStates((prev) => ({ ...prev, [row.id]: { state: "working" } }));
@@ -206,16 +207,6 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
           } | null;
           const after = usableVersion(res?.after ?? res?.version) || want;
           setMasterVersion(after);
-          const before = usableVersion(res?.before);
-          if (opts?.rollback) {
-            setRollbackTo((prev) => {
-              const next = { ...prev };
-              delete next[row.id];
-              return next;
-            });
-          } else if (before) {
-            setRollbackTo((prev) => ({ ...prev, [row.id]: before }));
-          }
           setRowStates((prev) => ({
             ...prev,
             [row.id]: { state: "ok", detail: `v${after}` },
@@ -226,16 +217,6 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
         if (res.ok) {
           const after = usableVersion(res.after) || want;
           setNodeVersions((prev) => ({ ...prev, [row.id]: after }));
-          const before = usableVersion(res.before);
-          if (opts?.rollback) {
-            setRollbackTo((prev) => {
-              const next = { ...prev };
-              delete next[row.id];
-              return next;
-            });
-          } else if (before) {
-            setRollbackTo((prev) => ({ ...prev, [row.id]: before }));
-          }
           setRowStates((prev) => ({
             ...prev,
             [row.id]: { state: "ok", detail: `v${after}` },
@@ -266,10 +247,10 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
       return;
     }
     const ids = ordered
-      .filter((r) => selected.has(r.id) && controllable(r))
+      .filter((r) => selected.has(r.id) && canUpgrade(r, targetVer))
       .map((r) => r.id);
     if (!ids.length) {
-      toast.error("Tick at least one node to include");
+      toast.error("Select a node with a known version at or below the chosen release");
       return;
     }
     setBusy(true);
@@ -298,7 +279,6 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
   const releaseOptions = sortXrayVersions([
     ...(releases.length ? releases : FALLBACK_RELEASES),
     ...ordered.map((r) => currentOf(r)).filter(Boolean),
-    ...Object.values(rollbackTo),
   ]);
 
   const selectableIds = ordered.filter(controllable).map((r) => r.id);
@@ -390,7 +370,6 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
           const live: string = liveStatusOf(row);
           const can = controllable(row);
           const rs = rowStates[row.id];
-          const rollback = rollbackTo[row.id];
           const isSelected = selected.has(row.id);
           const working = rs?.state === "working" || busy;
           const stateBadge =
@@ -448,24 +427,12 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
               </div>
               <div className="col-start-2 sm:col-start-auto">{stateBadge}</div>
               <div className="col-start-2 flex items-center justify-end gap-1 sm:col-start-auto">
-                {rollback && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={working}
-                    onClick={() => void applyOne(row, rollback, { rollback: true })}
-                    title={`Roll back to v${rollback}`}
-                  >
-                    <RotateCcw className="mr-1 h-3 w-3" />
-                    {rollback}
-                  </Button>
-                )}
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!can || working || !targetVer}
+                  disabled={working || !canUpgrade(row, targetVer)}
                   onClick={() => void applyOne(row, targetVer)}
-                  title={targetVer ? `Install v${targetVer} on ${row.id}` : "Pick a release first"}
+                  title={canUpgrade(row, targetVer) ? `Install v${targetVer} on ${row.id}` : "Use node details for rollback"}
                 >
                   {rs?.state === "working" ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -483,9 +450,7 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
       </div>
 
       <p className="text-[11px] leading-relaxed text-muted-foreground">
-        Per-node versions stay independent: upgrading a single node tests a release before rolling it
-        out. Node installs validate the config and restart, restoring the previous binary if the new
-        build fails.
+        Upgrade selected nodes here. Use each node’s Setup page to roll back Xray.
       </p>
     </SectionCard>
   );

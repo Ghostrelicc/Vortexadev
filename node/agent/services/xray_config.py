@@ -1093,6 +1093,9 @@ def build(users: list[dict] | None, policy: dict | None = None, *, build_errors:
         }
     ]
     split_fronts = "directRealityTcp" in front_ports()
+    listener_tuning = policy.get("builtinListeners") or {}
+    if not isinstance(listener_tuning, dict):
+        listener_tuning = {}
     for proto in PROTOS:
         for kind in KINDS:
             # REALITY is VLESS-only and is exposed by the chained public fronts.
@@ -1101,7 +1104,24 @@ def build(users: list[dict] | None, policy: dict | None = None, *, build_errors:
             clients = buckets[(proto, kind)]
             if kind == "tcp" and split_fronts:
                 clients = []
-            inbounds.append(_inbound(proto, kind, clients, sniff, xhttp_mode))
+            inbound = _inbound(proto, kind, clients, sniff, xhttp_mode)
+            stream = inbound["streamSettings"]
+            network = stream["network"]
+            tuning = listener_tuning.get(f"{proto}|{network}")
+            if isinstance(tuning, dict):
+                if network == "ws":
+                    heartbeat = tuning.get("heartbeatPeriod")
+                    if type(heartbeat) is int and 0 <= heartbeat <= 600:
+                        stream["wsSettings"]["heartbeatPeriod"] = heartbeat
+                elif network == "xhttp":
+                    extra = {}
+                    for field, maximum in (("scMaxBufferedPosts", 512), ("serverMaxHeaderBytes", 1048576)):
+                        value = tuning.get(field)
+                        if type(value) is int and 0 <= value <= maximum:
+                            extra[field] = value
+                    if extra:
+                        stream["xhttpSettings"]["extra"] = extra
+            inbounds.append(inbound)
     # Public raw-TCP fronts (443 / 80 / dedicated VMess ports). Appended last so
     # the loopback map above stays byte-stable for the path audit.
     inbounds.extend(_front_inbounds(buckets, sniff))

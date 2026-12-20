@@ -1,6 +1,7 @@
 import json
 import pathlib
 import secrets
+import shutil
 import subprocess
 import tempfile
 import time
@@ -8,7 +9,9 @@ from threading import RLock
 
 CONFIG = pathlib.Path("/etc/zivpn/config.json")
 _CONFIG_LOCK = RLock()
-_FW_PORTS: set[int] = set()
+_FW_CHECKED_AT: dict[int, float] = {}
+_HOP_CHAIN = "REIGNOVAX_ZIVPN"
+_HOP_RANGE = "6000:19999"
 
 
 def _listen_port(cfg: dict) -> int:
@@ -22,8 +25,9 @@ def public_info() -> dict:
     try:
         cfg = json.loads(CONFIG.read_text())
         port = _listen_port(cfg)
-        if port and not svcoff.is_off("zivpn"):
-            return {"port": port, "obfs": str(cfg.get("obfs") or "zivpn")[:128]}
+        if port:
+            return {"port": port, "obfs": str(cfg.get("obfs") or "zivpn")[:128],
+                    "ready": not svcoff.is_off("zivpn") and udp_listening(port)}
     except (OSError, ValueError, AttributeError):
         pass
     return {}
@@ -79,11 +83,20 @@ def is_installed() -> bool:
     return bool(_service_unit())
 
 
-def wait_until_up(timeout: float = 15.0, interval: float = 0.5) -> bool:
+def udp_listening(port: int) -> bool:
+    try:
+        result = subprocess.run(["ss", "-Hlunp", "sport = :%d" % port], capture_output=True, text=True, timeout=3)
+        return result.returncode == 0 and any('("zivpn",' in line for line in result.stdout.splitlines())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def wait_until_up(timeout: float = 15.0, interval: float = 0.5, port: int = 0) -> bool:
     """Give systemd time to finish (re)starting zivpn after a restart."""
     deadline = time.monotonic() + max(0.0, timeout)
     while True:
-        if is_up():
+        ready = udp_listening(port) if port else is_up()
+        if ready:
             return True
         if time.monotonic() >= deadline:
             return False
@@ -105,6 +118,61 @@ def stop() -> None:
         subprocess.run(["systemctl", "stop", unit], check=False, timeout=20)
 
 
+def _ensure_udp(port: int, open_port) -> None:
+    now = time.monotonic()
+    last = _FW_CHECKED_AT.get(port)
+    if last is None or now - last >= 60:
+        open_port(port, 0, proto="udp", label="zivpn")
+        for binary in ("iptables", "ip6tables"):
+            _repair_hop_rule(binary, port)
+        _FW_CHECKED_AT.clear()
+        _FW_CHECKED_AT[port] = now
+
+
+def _repair_hop_rule(binary: str, port: int | None) -> None:
+    if not shutil.which(binary):
+        return
+
+    def run(*args: str) -> bool:
+        result = subprocess.run([binary, "-w", "2", "-t", "nat", *args], capture_output=True, timeout=5)
+        return result.returncode == 0
+
+    jump = ("PREROUTING", "-p", "udp", "--dport", _HOP_RANGE, "-m", "addrtype", "--dst-type", "LOCAL",
+            "-m", "conntrack", "--ctstate", "NEW", "-j", _HOP_CHAIN)
+    if port is None:
+        if run("-C", *jump):
+            run("-D", *jump)
+        return
+    exempt = (_HOP_CHAIN, "-m", "socket", "--nowildcard", "-j", "RETURN")
+    redirect = (_HOP_CHAIN, "-j", "REDIRECT", "--to-ports", str(port))
+    if not (run("-C", *exempt) and run("-C", *redirect)):
+        if run("-C", *jump):
+            run("-D", *jump)
+        run("-N", _HOP_CHAIN)
+        if not run("-F", _HOP_CHAIN) or not run("-A", *exempt) or not run("-A", *redirect):
+            return
+    if not run("-C", *jump):
+        run("-A", *jump)
+
+
+def ensure_udp_health(active_users: bool) -> None:
+    from . import svcoff, wg
+    if svcoff.is_off("zivpn") or not CONFIG.exists():
+        for binary in ("iptables", "ip6tables"):
+            _repair_hop_rule(binary, None)
+        _FW_CHECKED_AT.clear()
+        return
+    if not active_users or not is_installed():
+        return
+    with _CONFIG_LOCK:
+        cfg = json.loads(CONFIG.read_text())
+        port = _listen_port(cfg)
+        if not port:
+            return
+        if udp_listening(port):
+            _ensure_udp(port, wg._fw_open)
+
+
 def set_obfs(value: str) -> bool:
     """Panel-wide ZIVPN OBFS password. One value is shared by every node so a
     client profile works on the whole fleet."""
@@ -118,9 +186,20 @@ def set_obfs(value: str) -> bool:
             return False
         if cfg.get("obfs") == value:
             return False
-        cfg["obfs"] = value
-        _write_config(cfg)
-        restart()
+        from . import svcoff
+        running = not svcoff.is_off("zivpn") and is_up()
+        _write_config({**cfg, "obfs": value})
+        if not running:
+            return True
+        try:
+            restart()
+            if port := _listen_port(cfg):
+                if not wait_until_up(port=port):
+                    raise RuntimeError(f"ZiVPN did not bind UDP port {port} after updating OBFS")
+        except Exception:
+            _write_config(cfg)
+            restart()
+            raise
         return True
 
 
@@ -180,17 +259,15 @@ def _apply_config(users: list[dict], policy: dict, open_port) -> None:
     else:
         cfg.pop("outbound", None)
 
-    if port not in _FW_PORTS:
-        open_port(port, 0, proto="udp", label="zivpn")
-        _FW_PORTS.add(port)
+    _ensure_udp(port, open_port)
     changed = cfg != original
     if changed:
         _write_config(cfg)
-    if changed or (users and not is_up()):
+    if changed or (users and not udp_listening(port)):
         try:
             restart()
-            if users and not wait_until_up():
-                raise RuntimeError("ZiVPN did not start after applying accounts")
+            if users and not wait_until_up(port=port):
+                raise RuntimeError(f"ZiVPN did not bind UDP port {port} after applying accounts")
         except Exception:
             if changed:
                 _write_config(original)

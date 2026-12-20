@@ -55,7 +55,7 @@ import {
   loadOutboundScopes,
 } from "@/lib/account-outbound-store";
 import { PageBody, PageHeader } from "@/components/patterns/page";
-import { ScopeSelector } from "@/components/scope-pills";
+import { ProfileScopePicker } from "@/components/scope-pills";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { kvGet, kvPatch } from "@/lib/panel-kv";
@@ -88,7 +88,7 @@ function writeScope(v: string) {
   } catch {}
 }
 
-type Tab = "ports" | "dns" | "outbounds";
+type Tab = "ports" | "dns" | "outbounds" | "rules";
 
 const PORT_PRESETS: { label: string; tcp?: string[]; udp?: string[]; desc: string }[] = [
   {
@@ -145,34 +145,33 @@ function RoutingPage() {
         description="Port blocks, DNS and custom outbounds — globally or per node."
       />
 
-      <ScopeSelector nodes={nodes} scope={scope} onScope={setScope} hasOverride={id => Object.keys(getNodeRouting(id)).length > 0} />
+      <ProfileScopePicker nodes={nodes} scope={scope} onScope={setScope} />
       <Tabs value={tab} onValueChange={value => setTab(value as Tab)}>
-        <TabsList>
+        <TabsList className="h-auto w-full flex-wrap justify-start sm:w-auto">
           <TabsTrigger value="ports"><Ban className="size-3.5" />Blocked ports</TabsTrigger>
           <TabsTrigger value="dns"><Globe2 className="size-3.5" />DNS</TabsTrigger>
           <TabsTrigger value="outbounds"><RouteIcon className="size-3.5" />Outbounds</TabsTrigger>
+          <TabsTrigger value="rules"><Shield className="size-3.5" />Xray rule files</TabsTrigger>
         </TabsList>
       </Tabs>
 
       {tab === "ports" && <PortsPanel node={scopedNode} />}
       {tab === "dns" && <DnsPanel node={scopedNode} />}
       {tab === "outbounds" && <OutboundsPanel node={scopedNode} />}
-      <XrayRuleSets key={scopedNode?.id ?? XRAY_FLEET_SCOPE} node={scopedNode} />
+      {tab === "rules" && <XrayRuleSets key={scopedNode?.id ?? XRAY_FLEET_SCOPE} node={scopedNode} />}
     </PageBody>
   );
 }
 
 function XrayRuleSets({ node }: { node: NodeRow | null }) {
   const client = useQueryClient();
-  const [open, setOpen] = useState(false);
   const [lastSync, setLastSync] = useState<{ at: number; nodes: NodeRow[] } | null>(null);
   const [, updatePushStatus] = useState(0);
-  useEffect(() => open ? onPushStatusChange(() => updatePushStatus((version) => version + 1)) : undefined, [open]);
+  useEffect(() => onPushStatusChange(() => updatePushStatus((version) => version + 1)), []);
   const queryKey = [XRAY_RULE_SETS_KEY];
   const { data: scopes, isLoading } = useQuery({
     queryKey,
     queryFn: async () => await kvGet<XrayRuleSetScopes>(XRAY_RULE_SETS_KEY) ?? {},
-    enabled: open,
   });
   const id = node?.id ?? XRAY_FLEET_SCOPE;
   const active = effectiveXrayRuleSet(scopes, id);
@@ -201,25 +200,22 @@ function XrayRuleSets({ node }: { node: NodeRow | null }) {
   });
 
   return (
-    <details className="rounded-xl border bg-card p-4" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-sm font-semibold">Advanced Xray rule sets</summary>
-      {open && <div className="mt-4 space-y-4">
+    <section className="space-y-5 rounded-xl border bg-card p-4 sm:p-6">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-base font-semibold">GeoIP and GeoSite rules</h2>
+        <Badge variant="outline">{inherited ? "Inherited" : node ? "Node override" : "Fleet default"}</Badge>
+      </div>
+      <div className="space-y-4">
         <p className="text-sm text-muted-foreground">
           {inherited ? "This node inherits the global rule set. Saving here creates a node override." :
             node ? "This node uses its own rule set." : "Nodes inherit these lists unless they have a node override."}
           {" "}Matching destinations are blocked before account routing is applied.
         </p>
         <div className="grid gap-4 md:grid-cols-2">
-          <Label className="space-y-2">
-            <span>Domain categories</span>
-            <Textarea value={values.domains} placeholder="geosite:category-ads-all" maxLength={8192} spellCheck={false}
-              disabled={isLoading || save.isPending} onChange={(event) => setDraft({ ...values, domains: event.target.value })} />
-          </Label>
-          <Label className="space-y-2">
-            <span>IP categories</span>
-            <Textarea value={values.ips} placeholder="geoip:private" maxLength={8192} spellCheck={false}
-              disabled={isLoading || save.isPending} onChange={(event) => setDraft({ ...values, ips: event.target.value })} />
-          </Label>
+          <RuleCategories title="Domain categories" example="geosite:category-ads-all" value={values.domains}
+            disabled={isLoading || save.isPending} onChange={(domains) => setDraft({ ...values, domains })} />
+          <RuleCategories title="IP categories" example="geoip:private" value={values.ips}
+            disabled={isLoading || save.isPending} onChange={(ips) => setDraft({ ...values, ips })} />
         </div>
         <p className="text-xs text-muted-foreground">Enter one category per line. A custom entry such as ext:custom.dat:category requires that file on each serving node.</p>
         <XrayRuleUpload node={node} />
@@ -250,9 +246,44 @@ function XrayRuleSets({ node }: { node: NodeRow | null }) {
             </li>;
           })}
         </ul>}
-      </div>}
-    </details>
+      </div>
+    </section>
   );
+}
+
+function RuleCategories({ title, example, value, disabled, onChange }: {
+  title: string; example: string; value: string; disabled: boolean; onChange: (value: string) => void;
+}) {
+  const [entry, setEntry] = useState("");
+  const items = [...new Set(value.split(/[\s,]+/).filter(Boolean))];
+  const add = () => {
+    const added = entry.toLowerCase().split(/[\s,]+/).filter(Boolean);
+    if (added.length) onChange([...new Set([...items, ...added])].join("\n"));
+    setEntry("");
+  };
+  return <div className="min-w-0 space-y-3 rounded-lg border bg-background/60 p-3">
+    <div className="flex items-center justify-between gap-2">
+      <h3 className="text-sm font-medium">{title}</h3><Badge variant="outline">{items.length} / 64</Badge>
+    </div>
+    <div className="flex gap-2">
+      <Input aria-label={title} placeholder={example} value={entry} disabled={disabled} onChange={(event) => setEntry(event.target.value)}
+        onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add(); } }} />
+      <Button type="button" variant="outline" disabled={disabled || !entry.trim()} onClick={add}>Add</Button>
+    </div>
+    <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
+      {items.map((item) => <span key={item} className="inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1 text-xs">
+        <code className="truncate" title={item}>{item}</code>
+        <button type="button" aria-label={`Remove ${item}`} disabled={disabled} className="rounded px-0.5 hover:text-destructive"
+          onClick={() => onChange(items.filter((candidate) => candidate !== item).join("\n"))}><X className="size-3" /></button>
+      </span>)}
+      {!items.length && <p className="text-xs text-muted-foreground">No categories configured.</p>}
+    </div>
+    <details>
+      <summary className="cursor-pointer text-xs text-muted-foreground">Edit list as text</summary>
+      <Textarea aria-label={`${title} as text`} className="mt-2 font-mono text-xs" value={value} disabled={disabled}
+        spellCheck={false} maxLength={8192} onChange={(event) => onChange(event.target.value)} />
+    </details>
+  </div>;
 }
 
 function XrayRuleUpload({ node }: { node: NodeRow | null }) {
@@ -317,13 +348,25 @@ function XrayRuleUpload({ node }: { node: NodeRow | null }) {
         <Input value={tag} disabled={uploading} maxLength={64} onChange={(event) => setTag(event.target.value.toLowerCase().trim())} placeholder="example-category" />
       </Label>
     </div>
-    {!node && <div className="flex flex-wrap gap-x-4 gap-y-2" aria-label="Upload target nodes">
-      {nodes.map((row) => <Label key={row.id} className="inline-flex gap-2">
-        <input type="checkbox" checked={selected === null || selected.includes(row.id)} disabled={uploading} onChange={(event) => {
-          const current = selected ?? nodes.map((item) => item.id);
-          setSelected(event.target.checked ? [...current, row.id] : current.filter((id) => id !== row.id));
-        }} />{row.tag || row.id}
-      </Label>)}
+    {!node && <div className="space-y-2" aria-label="Upload target nodes">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm font-medium">Destination nodes <span className="text-muted-foreground">· {targets.length} selected</span></span>
+        <Button type="button" size="sm" variant="ghost" disabled={uploading || !nodes.length}
+          onClick={() => setSelected(targets.length === nodes.length ? [] : null)}>{targets.length === nodes.length ? "Clear selection" : "Select all"}</Button>
+      </div>
+      <div className="grid max-h-48 gap-2 overflow-y-auto sm:grid-cols-2">
+        {nodes.map((row) => <Label key={row.id} className="flex min-w-0 items-center gap-2.5 rounded-md border bg-background/55 px-2.5 py-2">
+          <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={selected === null || selected.includes(row.id)} disabled={uploading} onChange={(event) => {
+            const current = selected ?? nodes.map((item) => item.id);
+            setSelected(event.target.checked ? [...current, row.id] : current.filter((id) => id !== row.id));
+          }} />
+          <span className="min-w-0">
+            <span className="block truncate">{row.tag || row.id}</span>
+            {row.vpnDomain && <span className="block truncate text-xs text-muted-foreground">{row.vpnDomain}</span>}
+          </span>
+        </Label>)}
+      </div>
+      {!nodes.length && <p className="text-xs text-muted-foreground">Add an Xray node before uploading a file.</p>}
     </div>}
     {fileError && <p role="alert" className="text-xs text-destructive">{fileError}</p>}
     <Button type="button" size="sm" variant="outline" disabled={uploading || !file || !!fileError || !targets.length || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(tag)}

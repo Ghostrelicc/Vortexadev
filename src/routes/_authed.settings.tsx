@@ -1,7 +1,7 @@
 import { ErrorState } from "@/components/error-state";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, Suspense } from "react";
+import { useEffect, useState } from "react";
 
 import { Input } from "@/components/ui/input";
 import { NumberField } from "@/components/ui/number-field";
@@ -10,19 +10,16 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
-import { Settings2, Network, Link2, ServerCog, ShieldCheck, ShieldAlert, ShieldX, Shield, RefreshCw, Download, Layers } from "lucide-react";
-import { api, PROTOCOL_LABELS, type PanelSettings, type Protocol,
+import { Settings2, Network, Link2, ServerCog, ShieldCheck, ShieldAlert, ShieldX, Shield, RefreshCw, Layers } from "lucide-react";
+import { api, type PanelSettings,
   currencyPresets, symbolForCurrency, getUserCurrency, setUserCurrency, clearUserCurrency, formatMoney, getPanelCurrency, setPanelCurrency } from "@/lib/api";
 import { toast } from "sonner";
 import { useEdition } from "@/hooks/use-edition";
 import { setPanelEdition } from "@/lib/edition-guard";
-import { listNodes, installNodeXrayVersion } from "@/lib/nodes-store";
-import { clearNodeAlert } from "@/lib/node-alerts-store";
 import { SettingsSkeleton } from "@/components/skeletons";
-import { BRAND_NAME, CLI_NAME, OFFICIAL_REPO_URL, stripAttribution, withAttribution } from "@/lib/brand";
+import { BRAND_NAME, CLI_NAME, OFFICIAL_REPO_URL } from "@/lib/brand";
 import { PageBody, PageHeader } from "@/components/patterns/page";
 import { SectionCard } from "@/components/patterns/section-card";
-import { DEFAULT_REALITY_DESTS } from "@/lib/reality-destinations";
 import { IpStrikeAdminCard } from "@/components/ip-strike-admin-card";
 
 
@@ -65,54 +62,19 @@ export const Route = createFileRoute("/_authed/settings")({
   component: SettingsPage,
 });
 
-const CF_TLS_PORTS   = [443, 2053, 2083, 2087, 2096, 8443];
-const CF_PLAIN_PORTS = [80, 8080, 8880, 2052, 2082, 2086, 2095];
-const PROTOS: Protocol[] = ["ssh","vmess","vless","trojan"];
-
-
 function SettingsPage() {
   const { data: s } = useQuery({ queryKey: ["status"], queryFn: () => api.system.status(), staleTime: 30_000, placeholderData: (prev) => prev });
   const { data: settings, isError: settingsFailed, refetch: refetchSettings } = useQuery({ queryKey: ["settings"], queryFn: () => api.settings.get(), staleTime: 30_000, placeholderData: (prev) => prev });
   const [f, setF] = useState<any>({});
-  const [xrayReleases, setXrayReleases] = useState<string[]>([]);
-  const [xrayTarget, setXrayTarget] = useState("");
-  const [xrayBusy, setXrayBusy] = useState(false);
-  const [xrayDetail, setXrayDetail] = useState("");
+
   const [switchingEdition, setSwitchingEdition] = useState(false);
   const { isBasic } = useEdition();
   useEffect(() => {
     if (!settings) return;
-    // The credit seal is stripped from what the editor shows: it is inserted
-    // again on save (and on every node), so it only ever appears in the client
-    // app, never as something the admin has to look at or edit around.
-    const s: any = { ...settings };
-    if (typeof s.sshBanner === "string") s.sshBanner = stripAttribution(s.sshBanner);
-    if (typeof s.sshServerMessage === "string") s.sshServerMessage = stripAttribution(s.sshServerMessage);
-    setF(s);
+    setF({ ...settings });
   }, [settings]);
 
   const qc = useQueryClient();
-
-  useEffect(() => {
-    let alive = true;
-    api.xray.versions().then((r) => {
-      if (!alive) return;
-      const releases = r.available.length ? r.available : [r.current].filter(Boolean);
-      setXrayReleases(releases);
-      setXrayTarget(releases[0] || "");
-    }).catch(() => {});
-    return () => { alive = false; };
-  }, []);
-
-  // Outdated-node detection is NOT done here any more: the backend fleet
-  // watcher already compares every node's Xray build against the latest
-  // release and ships the result on the feed, where use-xray-update-watcher
-  // raises the alert. Doing it in the browser meant one request per node on
-  // every visit to Settings.
-  useEffect(() => {
-    if (!f.xrayUpdateAlerts) clearNodeAlert("xray:update");
-  }, [f.xrayUpdateAlerts]);
-
 
   const save = useMutation({
     onMutate: () => {
@@ -128,42 +90,11 @@ function SettingsPage() {
       toast.error(e?.message || "Action failed");
     },
     mutationFn: async () => {
-      // Mirror the banner template into the panel-side store so the heartbeat
-      // endpoint can ship it to every node without another admin action. This
-      // is the ONE panel-owned surface that resolves per-account placeholders
-      // ({USERNAME}, {EXPIRES}, {DAYS_LEFT}, {USED_GB}, {QUOTA_GB}, {STATUS})
-      // before the bundle reaches banner.py. Best effort — if the backend
-      // save succeeds but this mirror fails (network blip), the next Settings
-      // save retries the mirror, so we don't block on it.
-      // The attribution line is re-applied here so a banner saved through the
-      // UI can never ship without it, whatever the textarea contained.
-      const payload: any = { ...f };
-      delete payload.referralEnabled;
-      if (typeof f.sshBanner === "string") payload.sshBanner = withAttribution(f.sshBanner);
-      if (typeof f.sshServerMessage === "string" && f.sshServerMessage.trim()) {
-        payload.sshServerMessage = withAttribution(f.sshServerMessage);
-      }
-
+      const payload = { ...f };
+      for (const field of ["referralEnabled", "sshBanner", "sshBannerEnabled", "sshServerMessage",
+        "sshServerMessageEnabled", "tlsPorts", "plainPorts", "endpoints", "xrayUpdateAlerts"]) delete payload[field];
       const editionBefore = settings?.panelEdition ?? "advanced";
-      const saved: any = await api.settings.save(payload);
-      // Banner template, both on/off switches and the post-login server
-      // message travel together, so ONE mirror POST makes the next heartbeat
-      // carry every change to every node.
-      try {
-        await fetch("/api/panel/banner", {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...(typeof payload.sshBanner === "string" ? { template: payload.sshBanner } : {}),
-            enabled: payload.sshBannerEnabled !== false,
-            messageEnabled: payload.sshServerMessageEnabled !== false,
-            ...(typeof payload.sshServerMessage === "string"
-              ? { message: payload.sshServerMessage }
-              : {}),
-          }),
-        });
-      } catch { /* best effort — mirror is idempotent */ }
+      const saved = await api.settings.save(payload);
       const editionChanged = (payload.panelEdition ?? "advanced") !== editionBefore;
       // The backend cycles the agent/bot itself when a saved setting needs a
       // process restart. Wait for it to answer again so the panel never shows
@@ -217,48 +148,7 @@ function SettingsPage() {
     mutationFn: () => (api.settings as any).changePassword(pwd.current, pwd.next),
     onSuccess: () => { toast.success("Password updated"); setPwd({ current: "", next: "" }); },
   });
-  const applyXrayAllNodes = async () => {
-    if (!xrayTarget) { toast.error("Select an Xray version first"); return; }
-    const all = listNodes();
-    const master = all.find((n) => n.isMaster);
-    const nodes = all.filter((n) => !n.isMaster && n.status !== "disabled");
-    if (!nodes.length && !master) { toast.error("No enabled nodes found"); return; }
-    setXrayBusy(true);
-    setXrayDetail(`Applying ${xrayTarget} to ${nodes.length + (master ? 1 : 0)} node(s)...`);
-    const results: string[] = [];
-    if (master) {
-      try {
-        const res = (await api.xray.upgrade(xrayTarget)) as { after?: string } | null;
-        results.push(`${master.id}: ok (${res?.after ?? xrayTarget})`);
-      } catch (e) {
-        results.push(`${master.id}: failed (${(e as Error).message})`);
-      }
-    }
-    for (const node of nodes) {
-      const res = await installNodeXrayVersion(node, xrayTarget);
-      results.push(`${node.id}: ${res.ok ? `ok (${res.after})` : `failed (${res.detail})`}`);
-    }
-    setXrayBusy(false);
-    const detail = results.join("\n");
-    const failed = results.filter((r) => r.includes("failed"));
-    setXrayDetail(detail);
-    await (api.system as any).adminNotify(`Xray ${xrayTarget} applied to all nodes`, detail, failed.length ? "warn" : "info").catch(() => {});
-    if (failed.length) toast.error(`${failed.length} node(s) failed`); else toast.success("Xray version applied to all nodes");
-  };
-
   const restart = (svc: string) => api.system.restartService(svc).then(() => toast.success(`${svc} restarted`));
-
-  const togglePort = (list: "tlsPorts" | "plainPorts", port: number) => {
-    const cur = new Set(f[list] ?? []);
-    if (cur.has(port)) cur.delete(port); else cur.add(port);
-    setF({ ...f, [list]: [...cur].sort((a: any, b: any) => a - b) });
-  };
-  const setEndpoint = (p: Protocol, patch: { host?: string }) => {
-    const eps = { ...(f.endpoints ?? {}) };
-    eps[p] = { ...(eps[p] ?? {}), ...patch };
-    setF({ ...f, endpoints: eps });
-  };
-
 
   if (!settings) {
     if (!settingsFailed) return <SettingsSkeleton />;
@@ -295,7 +185,6 @@ function SettingsPage() {
         <TabsList className="grid w-full grid-cols-2 gap-1 sm:grid-cols-3 xl:grid-cols-6">
           <TabsTrigger value="general" className="gap-1"><Settings2 className="h-3.5 w-3.5" /> General</TabsTrigger>
           <TabsTrigger value="network" className="gap-1"><Network className="h-3.5 w-3.5" /> Network</TabsTrigger>
-          <TabsTrigger value="reality" className="gap-1"><Shield className="h-3.5 w-3.5" /> REALITY</TabsTrigger>
           <TabsTrigger value="accounts" className="gap-1"><ShieldAlert className="h-3.5 w-3.5" /> Accounts &amp; limits</TabsTrigger>
           <TabsTrigger value="subscription" className="gap-1"><Link2 className="h-3.5 w-3.5" /> Subscription</TabsTrigger>
           <TabsTrigger value="system" className="gap-1"><ServerCog className="h-3.5 w-3.5" /> System</TabsTrigger>
@@ -446,13 +335,6 @@ function SettingsPage() {
       </SectionCard>
         </TabsContent>
 
-        {/* Network was nested INSIDE the general tab, so the Network tab
-            rendered blank. It is a sibling panel of the tab list. */}
-        <TabsContent value="reality" className="space-y-4">
-          <RealityKeysCard />
-        </TabsContent>
-
-
         <TabsContent value="network" className="space-y-4">
           <SectionCard title="Panel delivery — direct domain">
 
@@ -498,44 +380,6 @@ function SettingsPage() {
             </div>
           </SectionCard>
 
-          <SectionCard title="Cloudflare multi-port listeners">
-        <div>
-          <div className="mb-2 text-xs font-medium text-muted-foreground">TLS ports (https / wss)</div>
-          <div className="flex flex-wrap gap-2">
-            {CF_TLS_PORTS.map((p) => {
-              const on = (f.tlsPorts ?? []).includes(p);
-              return (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => togglePort("tlsPorts", p)}
-                  className={`mono rounded-md border px-3 py-1.5 text-xs transition-colors ${
-                    on ? "border-primary bg-primary/10 text-primary" : "border-border/60 bg-card/40 text-muted-foreground hover:text-foreground"
-                  }`}
-                >{p}</button>
-              );
-            })}
-          </div>
-        </div>
-        <div>
-          <div className="mb-2 mt-2 text-xs font-medium text-muted-foreground">Plain-HTTP ports (http / ws)</div>
-          <div className="flex flex-wrap gap-2">
-            {CF_PLAIN_PORTS.map((p) => {
-              const on = (f.plainPorts ?? []).includes(p);
-              return (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => togglePort("plainPorts", p)}
-                  className={`mono rounded-md border px-3 py-1.5 text-xs transition-colors ${
-                    on ? "border-accent bg-accent/10 text-accent" : "border-border/60 bg-card/40 text-muted-foreground hover:text-foreground"
-                  }`}
-                >{p}</button>
-              );
-            })}
-          </div>
-        </div>
-      </SectionCard>
         </TabsContent>
 
         <TabsContent value="accounts" className="space-y-4">
@@ -839,31 +683,6 @@ function SettingsPage() {
         </div>
         <Button className="mt-4" onClick={() => changePwd.mutate()} disabled={!pwd.current || !pwd.next}>Update password</Button>
       </SectionCard>
-          <SectionCard
-            title="Xray updates for all nodes"
-            meta={
-              <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={!!f.xrayUpdateAlerts} onChange={(e) => setF({ ...f, xrayUpdateAlerts: e.target.checked })} />
-                Alert me about new Xray releases
-              </label>
-            }
-          >
-            <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
-              <Select value={xrayTarget} onValueChange={setXrayTarget}>
-                <SelectTrigger><SelectValue placeholder="Select Xray version" /></SelectTrigger>
-                <SelectContent className="max-h-72">
-                  {xrayReleases.map((v) => <SelectItem key={v} value={v}>{v}{v === xrayReleases[0] ? " · latest" : ""}</SelectItem>)}
-                </SelectContent>
-              </Select>
-              <Button onClick={applyXrayAllNodes} disabled={xrayBusy || !xrayTarget}>
-                {xrayBusy ? <RefreshCw className="mr-1.5 h-4 w-4 animate-spin" /> : <Download className="mr-1.5 h-4 w-4" />}
-                {xrayBusy ? "Applying..." : "Apply to all nodes"}
-              </Button>
-            </div>
-            {xrayReleases[0] && <p className="text-xs text-muted-foreground">Latest release: <span className="font-mono">{xrayReleases[0]}</span></p>}
-            {xrayDetail && <pre className="max-h-40 overflow-auto rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap">{xrayDetail}</pre>}
-          </SectionCard>
-
           <SectionCard title="Danger zone" className="border-destructive/40">
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => restart("autoscript-agent")}>Restart agent</Button>
@@ -883,115 +702,5 @@ function Field({ label, value }: { label: string; value?: string | number }) {
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className="rounded-md border bg-muted/40 px-3 py-2 font-mono text-sm">{value ?? "—"}</div>
     </div>
-  );
-}
-
-
-
-type RealityInfo = {
-  rev: string; publicKey: string; shortId: string; serverName: string; fingerprint: string; updatedAt: number;
-  extraShortIds?: string[]; extraServerNames?: string[]; dest?: string; xver?: number; spiderX?: string; maxTimeDiff?: number;
-  dests?: RealityDestRow[]; forwardToDest?: boolean;
-};
-type RealityDestRow = { port: 443 | 80; dest: string; serverNames: string[] };
-type DestForm = { port: 443 | 80; dest: string; names: string };
-
-const splitList = (v: string) => v.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
-const randomSid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
-
-function RealitySub({ title, children }: { title: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <section className="space-y-4 border-t border-border pt-5">
-      <div>
-        <h4 className="text-sm font-medium">{title}</h4>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">{children}</div>
-    </section>
-  );
-}
-
-function RealityKeysCard() {
-  const qc = useQueryClient();
-  const { data, isLoading } = useQuery({
-    queryKey: ["panel-reality"],
-    queryFn: async () => {
-      const r = await fetch("/api/panel/reality", { credentials: "include" });
-      const j = (await r.json()) as { ok?: boolean; keys?: RealityInfo; error?: string };
-      if (!j.ok || !j.keys) throw new Error(j.error || "Could not load REALITY keys");
-      return j.keys;
-    },
-  });
-  const empty = { shortId: "", serverName: "", fingerprint: "chrome", extraShortIds: "", extraServerNames: "", dest: "", xver: "0", spiderX: "", maxTimeDiff: "0" };
-  const [form, setForm] = useState(empty);
-  const [dests, setDests] = useState<DestForm[]>([]);
-  const [forward, setForward] = useState(false);
-  useEffect(() => {
-    if (data) {
-      setDests((data.dests ?? []).map((d) => ({ port: d.port, dest: d.dest, names: d.serverNames.join(", ") })));
-      setForward(data.forwardToDest === true);
-    }
-    if (data) setForm({
-      shortId: data.shortId, serverName: data.serverName, fingerprint: data.fingerprint,
-      extraShortIds: (data.extraShortIds ?? []).join(", "), extraServerNames: (data.extraServerNames ?? []).join(", "),
-      dest: data.dest ?? "", xver: String(data.xver ?? 0), spiderX: data.spiderX ?? "", maxTimeDiff: String(data.maxTimeDiff ?? 0),
-    });
-  }, [data]);
-  const set = (k: keyof typeof empty) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
-  const save = useMutation({
-    mutationFn: async (body: Record<string, unknown>) => {
-      const r = await fetch("/api/panel/reality", {
-        method: "POST",
-        credentials: "include",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const j = (await r.json()) as { ok?: boolean; error?: string };
-      if (!j.ok) throw new Error(j.error || "Save failed");
-    },
-    onSuccess: () => {
-      toast.success("Sent to all nodes. Each node applies it on its next check-in.");
-      void qc.invalidateQueries({ queryKey: ["panel-reality"] });
-    },
-    onError: (e) => toast.error((e as Error).message),
-  });
-  const submit = () => save.mutate({
-    shortId: form.shortId, serverName: form.serverName, fingerprint: form.fingerprint,
-    extraShortIds: splitList(form.extraShortIds), extraServerNames: splitList(form.extraServerNames),
-    dest: form.dest, xver: Number(form.xver) || 0, spiderX: form.spiderX, maxTimeDiff: Number(form.maxTimeDiff) || 0,
-    dests: dests.filter((d) => d.dest.trim()).map((d) => ({ port: d.port, dest: d.dest.trim(), serverNames: splitList(d.names) })),
-    forwardToDest: forward,
-    push: true,
-  });
-  return (
-    <SectionCard title="REALITY" subtitle="Keys are managed on each node.">
-      {data ? (
-        <>
-          <RealitySub title="Keys" hint="Short IDs must be the full 16 hex characters. Short or blank IDs are refused.">
-            <div className="space-y-1.5">
-              <Label>Main short ID (16 hex characters)</Label>
-              <div className="flex gap-1.5">
-                <Input className="mono" maxLength={16} value={form.shortId} onChange={set("shortId")} />
-                <Button type="button" size="sm" variant="outline" onClick={() => setForm({ ...form, shortId: randomSid() })}><RefreshCw className="h-3.5 w-3.5" /></Button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label>Extra short IDs (comma separated)</Label>
-              <div className="flex gap-1.5">
-                <Input className="mono" value={form.extraShortIds} placeholder="optional" onChange={set("extraShortIds")} />
-                <Button type="button" size="sm" variant="outline" onClick={() => setForm({ ...form, extraShortIds: [...splitList(form.extraShortIds), randomSid()].join(", ") })}>Add</Button>
-              </div>
-            </div>
-          </RealitySub>
-
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-muted-foreground">Updated {new Date(data.updatedAt).toLocaleString()}</span>
-            <Button size="sm" disabled={save.isPending} onClick={submit}>{save.isPending ? "Pushing…" : "Save settings & push to all nodes"}</Button>
-          </div>
-        </>
-      ) : (
-        <p className="text-xs text-muted-foreground">{isLoading ? "Loading…" : "REALITY keys unavailable."}</p>
-      )}
-    </SectionCard>
   );
 }

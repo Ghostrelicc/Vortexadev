@@ -1,5 +1,5 @@
 import { UserAutomationCard } from "@/components/user-automation-card";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect, useNavigate } from "@tanstack/react-router";
 import { DialogSteps } from "@/components/dialog-steps";
 import { startStaggeredPoll } from "@/lib/use-staggered-poll";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -72,7 +72,6 @@ import {
   DownloadCloud,
   Loader2,
   Ban,
-  Package,
 } from "lucide-react";
 
 import { toast } from "sonner";
@@ -162,7 +161,6 @@ import { accountDelivery, deliverySummary } from "@/lib/node-delivery";
 import { deliveryPendingLabel } from "@/lib/node-applied-reports";
 import { NodeSecuritySection } from "@/components/node-security-section";
 import { GlobalInfraMap } from "@/components/global-infra-map";
-import { FleetXrayManager } from "@/components/fleet-xray-manager";
 import {
   useAppliedFleet,
 
@@ -172,6 +170,9 @@ import {
 export const Route = createFileRoute("/_authed/nodes")({
   validateSearch: (search: Record<string, unknown>): { section?: "security" | "xray" } =>
     search.section === "security" || search.section === "xray" ? { section: search.section } : {},
+  beforeLoad: ({ search, preload }) => {
+    if (!preload && search.section === "xray") throw redirect({ to: "/protocols", search: { tab: "updates" } });
+  },
   loader: ({ context }) => {
     // Prefetch fleet data so it's ready by the time the component mounts.
     // listNodes() is synchronous and returns the last known fleet state from memory.
@@ -956,11 +957,10 @@ function NodesPage() {
       />
 
       <div className="flex gap-1 border-b border-border pb-3" role="tablist" aria-label="Node sections">
-        <Button role="tab" aria-selected={section !== "security"} variant={section !== "security" ? "secondary" : "ghost"} onClick={() => void sectionNavigate({ to: "/nodes", search: {} })}><Server className="mr-2 h-4 w-4" />Nodes</Button>
+        <Button role="tab" aria-selected={!section} variant={!section ? "secondary" : "ghost"} onClick={() => void sectionNavigate({ to: "/nodes", search: {} })}><Server className="mr-2 h-4 w-4" />Nodes</Button>
         <Button role="tab" aria-selected={section === "security"} variant={section === "security" ? "secondary" : "ghost"} onClick={() => void sectionNavigate({ to: "/nodes", search: { section: "security" } })}><ShieldCheck className="mr-2 h-4 w-4" />Security</Button>
-        <Button role="tab" aria-selected={section === "xray"} variant={section === "xray" ? "secondary" : "ghost"} onClick={() => void sectionNavigate({ to: "/nodes", search: { section: "xray" } })}><Package className="mr-2 h-4 w-4" />Xray core</Button>
       </div>
-      {section === "security" ? <NodeSecuritySection /> : section === "xray" ? <FleetXrayManager rows={rows} /> : <>
+      {section === "security" ? <NodeSecuritySection /> : <>
       {view === "map" && <GlobalInfraMap />}
 
       {/* Fleet status channels — click a tile to filter the list below. */}

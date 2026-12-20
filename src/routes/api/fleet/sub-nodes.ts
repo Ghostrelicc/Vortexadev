@@ -47,7 +47,8 @@ export const Route = createFileRoute("/api/fleet/sub-nodes")({
           const localOptions = { ...(uuid ? options?.[uuid] : undefined), ...options?.[node.id] };
           const defaults = domains?.[GLOBAL_CONFIG_SCOPE] ?? {};
           const defaultOptions = options?.[GLOBAL_CONFIG_SCOPE] ?? {};
-          const keys = new Set([...Object.keys(defaults), ...Object.keys(defaultOptions), ...Object.keys(localDomains), ...Object.keys(localOptions)]);
+          const keys = new Set([...Object.keys(defaults), ...Object.keys(defaultOptions), ...Object.keys(localDomains), ...Object.keys(localOptions)]
+            .filter((key) => !key.endsWith("|listener")));
           return {
             ...node,
             builtins: Object.fromEntries([...keys].map((key) => {
