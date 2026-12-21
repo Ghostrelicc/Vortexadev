@@ -92,7 +92,6 @@ import {
   nodeId,
   nextSeq,
   portInUse,
-  flagFor,
   liveStatus,
   isNodeUp,
   downServicesOf,
@@ -925,7 +924,7 @@ function NodesPage() {
             </span>
           </>
         }
-        title="Node Fleet"
+        title="Servers"
         description="Every VPN box is a node. The panel itself registers as local-01."
         actions={
           <>
@@ -964,7 +963,7 @@ function NodesPage() {
       {view === "map" && <GlobalInfraMap />}
 
       {/* Fleet status channels — click a tile to filter the list below. */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+      <div className="compact-stats grid grid-cols-3 gap-2 sm:gap-3 xl:grid-cols-6">
         <MetricCard
           size="compact"
           accent
@@ -1937,7 +1936,7 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
                     className="grid grid-cols-[14px_minmax(0,1fr)_auto_auto] items-center gap-1.5 rounded px-1 py-[3px] hover:bg-background/50"
                   >
                     <span className="shrink-0 text-xs leading-none">
-                      {flagFor(u.country || "") || "🏳️"}
+                      <CountryFlag code={u.country} />
                     </span>
                     <span
                       className="mono truncate text-xs font-medium text-foreground"

@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/command";
 
 export type PaletteItem = {
+  id?: string;
   to: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -27,10 +28,12 @@ export type PaletteGroup = { label: string; items: PaletteItem[] };
  */
 export function CommandPalette({
   groups,
+  onSearch,
   open,
   onOpenChange,
 }: {
   groups: PaletteGroup[];
+  onSearch?: (value: string) => void;
   open: boolean;
   onOpenChange: (v: boolean) => void;
 }) {
@@ -49,17 +52,17 @@ export function CommandPalette({
 
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
-      <CommandInput placeholder="Search pages, accounts and nodes…" />
+      <CommandInput onValueChange={onSearch} maxLength={80} placeholder="Search pages, accounts and nodes…" />
       <CommandList>
         <CommandEmpty>No matches.</CommandEmpty>
         {groups.map((g, i) => (
-          <div key={g.label}>
+          <div key={g.label + i}>
             {i > 0 && <CommandSeparator />}
             <CommandGroup heading={g.label}>
               {g.items.map((item) => (
                 <CommandItem
-                  key={item.to}
-                  value={`${g.label} ${item.label} ${item.to} ${item.hint ?? ""}`}
+                  key={item.id ?? item.to}
+                  value={`${g.label} ${item.label} ${item.to} ${item.hint ?? ""} ${item.id ?? ""}`}
                   onSelect={() => {
                     onOpenChange(false);
                     if (item.onSelect) item.onSelect();

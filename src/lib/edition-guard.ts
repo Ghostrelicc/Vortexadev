@@ -78,6 +78,8 @@ export function isApiDisabledByEdition(path: string): boolean {
  */
 export function disabledApiResult<T>(path: string): T {
   const p = path.split("?")[0];
+  if (p === "/payments/pending-summary") return { count: 0, latest: [] } as T;
+  if (p === "/payments/daily") return [] as T;
   // List endpoints expect an array; everything else gets a benign object.
   if (/(list|txns|codes|redemptions|overview|history|s)$/i.test(p)) {
     return [] as unknown as T;

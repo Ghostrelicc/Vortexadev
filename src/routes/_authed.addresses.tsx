@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/card";
@@ -122,7 +123,7 @@ function AddressesPage() {
           {node ? (
             <>
               <Badge variant="outline" className="gap-1">
-                <span>{flagFor(node.country)}</span> {node.tag || node.id}
+                <span><CountryFlag code={node.country} /></span> {node.tag || node.id}
               </Badge>
               <span>
                 Editing {countryName(node.country) || node.country} only — blank fields fall back to

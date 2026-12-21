@@ -128,9 +128,9 @@ export function allNodeConfigs(): CfgStore {
   return cleanCfg(readJson(LOCAL_CFG));
 }
 
-export function listNodeConfigs(nodeId: string): NodeConfig[] {
+export function listNodeConfigs(nodeId: string, nodeUuid?: string): NodeConfig[] {
   const all = allNodeConfigs();
-  return effectiveNodeConfigs(nodeId, all[nodeId] ?? [], all[GLOBAL_CONFIG_SCOPE] ?? []);
+  return effectiveNodeConfigs(nodeId, all[nodeId] ?? [], all[GLOBAL_CONFIG_SCOPE] ?? [], nodeUuid);
 }
 
 export function ownNodeConfigs(nodeId: string): NodeConfig[] {

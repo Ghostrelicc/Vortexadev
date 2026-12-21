@@ -518,6 +518,7 @@ PLAN_COLUMNS = {
     "max_protocols": "INTEGER NOT NULL DEFAULT 0",
     "allowed_combos": "TEXT NOT NULL DEFAULT ''",
     "cdn_ids": "TEXT NOT NULL DEFAULT ''",
+    "cdn_only": "INTEGER NOT NULL DEFAULT 0",
     "show_raw": "INTEGER NOT NULL DEFAULT 0",
     "node_ids": "TEXT NOT NULL DEFAULT ''",
     "allow_config_chooser": "INTEGER NOT NULL DEFAULT 0",
@@ -1033,6 +1034,9 @@ def _migrate(con: sqlite3.Connection) -> None:
         "ON accounts(protocol, created_at DESC, id DESC)"
     )
     con.execute("CREATE INDEX IF NOT EXISTS idx_accounts_username_lower ON accounts(lower(username))")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_accounts_telegram_created ON accounts(telegram_id, created_at DESC)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_support_unread ON support_messages(telegram_id) "
+                "WHERE sender='user' AND COALESCE(read_at,'')='' AND telegram_id!=''")
     con.execute("CREATE INDEX IF NOT EXISTS idx_accounts_payment_order ON accounts(payment_order_id)")
     # Backfill sub_token for legacy accounts so every account has a working /sub/{tok} link.
     try:
@@ -1414,6 +1418,7 @@ class AccountPatch(BaseModel):
 
 
 class PlanIn(BaseModel):
+    cdnOnly: bool = False
     nodeIds: Optional[list[str]] = None
     name: str
     mode: str
@@ -3214,10 +3219,10 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
         )):
             continue
         root = str(node.get("host") or "")
-        host = c.get("host") or c.get("address") or root
-        dial = c.get("address") or host
         reality = c.get("security") == "reality"
         tls = c.get("security") == "tls"
+        host = c.get("host") or (root if tls and c.get("fleetGlobal") else "") or c.get("address") or root
+        dial = c.get("address") or host
         sni = c.get("sni") or c.get("host") or root
         net = c["transport"]
         path = c.get("path") or ""
@@ -3469,7 +3474,7 @@ def _fleet_nodes_all() -> list[dict[str, Any]]:
         if not host:
             continue
 
-        out.append({
+        entry = {
             "id": str(n.get("id") or host),
             "host": host,
             "builtins": _clean_builtin_slots(n.get("builtins")),
@@ -3487,7 +3492,10 @@ def _fleet_nodes_all() -> list[dict[str, Any]]:
             "city": str(n.get("city") or "").strip(),
             "provider": str(n.get("provider") or "").strip(),
             "providerLogo": str(n.get("providerLogo") or "").strip(),
-        })
+        }
+        if isinstance(n.get("protocols"), list):
+            entry["protocols"] = [str(x).strip().lower() for x in n["protocols"] if str(x).strip()][:8]
+        out.append(entry)
 
     return out
 
@@ -4842,9 +4850,11 @@ def _online_devices_uncached(a: dict) -> list[dict[str, str]]:
 
 
 
+def _csv(v: str) -> list[str]:
+    return [x.strip() for x in (v or "").split(",") if x.strip()]
+
+
 def row_to_plan(r: sqlite3.Row) -> dict:
-    def _csv(v: str) -> list[str]:
-        return [x.strip() for x in (v or "").split(",") if x.strip()]
     return {"id": _col(r, "id"), "name": _col(r, "name", ""), "mode": _col(r, "mode", "prepaid"),
             "priceCents": _col(r, "price_cents", 0),
             "priceUsdCents": _col(r, "price_usd_cents", 0),
@@ -4859,6 +4869,7 @@ def row_to_plan(r: sqlite3.Row) -> dict:
             "maxProtocols": _col(r, "max_protocols", 0) or 0,
             "allowedCombos": _csv(_col(r, "allowed_combos", "") or ""),
             "cdnIds": _csv(_col(r, "cdn_ids", "") or ""),
+            "cdnOnly": bool(_col(r, "cdn_only", 0)),
             "nodeIds": _csv(_col(r, "node_ids", "") or ""),
             "showRaw": bool(_col(r, "show_raw", 0)),
             "allowConfigChooser": bool(_col(r, "allow_config_chooser", 0)),
@@ -9422,6 +9433,7 @@ def _status_payload() -> dict:
         rx = tx = 0.0
     _status_net_prev.update({"t": now, "rx": n.bytes_recv, "tx": n.bytes_sent})
     services = _service_states()
+    _observe_service_alerts(services)
     try:
         os_name = Path("/etc/os-release").read_text().split("PRETTY_NAME=")[1].split("\n")[0].strip('"')
     except Exception:
@@ -10249,6 +10261,21 @@ def _fleet_online_count(view: dict, account_id: object, username: object) -> int
     return len(ips)
 
 
+@app.get("/admin/account-search")
+def admin_account_search(q: str = "", _: str = Depends(require_auth)):
+    prefix = q.strip().lower()
+    if len(prefix) > 80:
+        raise HTTPException(422, "Search by the first 80 characters of a username")
+    columns = "SELECT id, username, protocol, status FROM accounts "
+    with db() as c:
+        if prefix:
+            rows = c.execute(columns + "WHERE lower(username) >= ? AND lower(username) < ? "
+                             "ORDER BY lower(username) LIMIT 40", (prefix, prefix + chr(0x10ffff))).fetchall()
+        else:
+            rows = c.execute(columns + "ORDER BY created_at DESC, id DESC LIMIT 12").fetchall()
+    return [dict(row) for row in rows]
+
+
 @app.get("/accounts")
 def accounts_list(
     protocol: Optional[str] = None,
@@ -10631,6 +10658,19 @@ def accounts_create(inp: AccountIn, user: str = Depends(require_auth)):
 
 def _create_account(inp: AccountIn, user: str, *, payment_order_id: str = "", delivery_node_ids: str = ""):
     proto = inp.protocol.lower().strip()
+    cdn_plan = None
+    if inp.planId:
+        with db() as c:
+            cdn_plan = c.execute("SELECT * FROM plans WHERE id = ?", (inp.planId,)).fetchone()
+    if cdn_plan is not None and _col(cdn_plan, "cdn_only", 0):
+        proto = str(cdn_plan["protocol"])
+        delivery_node_ids = delivery_node_ids or cdn_plan["node_ids"]
+        inp = inp.model_copy(update={"protocol": proto, "cdnIds": _csv(cdn_plan["cdn_ids"]), "cdnOnly": True,
+                                     "transports": _csv(cdn_plan["allowed_transports"]), "xhttpMode": "auto", "flow": ""})
+    if inp.cdnOnly and proto in ("xray", "vless", "vmess", "trojan"):
+        proto, delivery_node_ids, transports = _cdn_delivery_options(
+            _plan_node_ids_csv(inp.cdnIds or []), delivery_node_ids, proto if proto != "xray" else "")
+        inp = inp.model_copy(update={"protocol": proto, "transports": transports, "xhttpMode": "auto", "flow": ""})
     # New unified "xray" alias — always provisioned as VLESS underneath.
     if proto == "xray":
         proto = "vless"
@@ -15439,6 +15479,14 @@ def _tg_api(token: str, method: str, *, timeout: float = 30, **kw) -> dict:
     return j.get("result") or {}
 
 
+@app.get("/admin/support/unread")
+def admin_support_unread(_: str = Depends(require_auth)):
+    with db() as c:
+        count = c.execute("SELECT COUNT(*) FROM (SELECT DISTINCT telegram_id FROM support_messages "
+                          "WHERE sender='user' AND COALESCE(read_at,'')='' AND telegram_id!='')").fetchone()[0]
+    return {"count": count}
+
+
 @app.get("/admin/support/threads")
 def admin_support_threads(_: str = Depends(require_auth)):
     with db() as c:
@@ -15929,7 +15977,7 @@ def cdns_delete(cid: str, user: str = Depends(require_auth)):
                               (new_csv, new_csv, r["id"]))
                     cleaned_accounts += 1
                 else:
-                    c.execute("UPDATE plans SET cdn_ids = ? WHERE id = ?", (new_csv, r["id"]))
+                    c.execute("UPDATE plans SET cdn_ids = ?, active = CASE WHEN cdn_only=1 AND ?='' THEN 0 ELSE active END WHERE id = ?", (new_csv, new_csv, r["id"]))
                     cleaned_plans += 1
     log("audit", "cdn.delete",
         f"Removed CDN {cid} (auto-sync: {cleaned_accounts} accounts, {cleaned_plans} plans updated)",
@@ -17099,6 +17147,53 @@ def _plan_node_ids_csv(node_ids: list[str]) -> str:
     return ",".join(dict.fromkeys(node_ids))
 
 
+def _cdn_delivery_options(cdn_ids: str, node_ids: str, required_protocol: str = "") -> tuple[str, str, list[str]]:
+    ids = _csv(cdn_ids)
+    refs = {ref.lower() for ref in _csv(node_ids)}
+    if not ids:
+        raise HTTPException(422, "Select at least one CDN endpoint.")
+    marks = ",".join("?" for _ in ids)
+    rows = _db_conn().execute(f"SELECT * FROM cdns WHERE id IN ({marks})", ids)
+    endpoints = [_cdn_row(row) for row in rows]
+    if len(endpoints) != len(set(ids)) or any(
+        not cdn["url"] or cdn["accountIds"] or
+        (cdn["protocols"] and "xray" not in cdn["protocols"]) or
+        not (_cdn_transports(cdn) & {"ws", "xhttp"}) for cdn in endpoints
+    ):
+        raise HTTPException(422, "Select available Xray CDN endpoints with WebSocket or xHTTP.")
+    nodes = {n["id"]: {str(ref).lower() for ref in (n["id"], *n["aliases"], *([LOCAL_NODE_ID] if n["master"] else []))}
+             for n in _fleet_nodes_all()
+             if n.get("protocols") is None or "xray" in n["protocols"]}
+    coverage = [
+        {node_id for node_id, aliases in nodes.items()
+         if not cdn["nodeIds"] or aliases.intersection(ref.lower() for ref in cdn["nodeIds"])}
+        for cdn in endpoints
+    ]
+    eligible = set.union(*coverage)
+    selected = {node_id for node_id in eligible if nodes[node_id] & refs}
+    if not refs and len(eligible) == 1:
+        selected = eligible
+    if (not selected or refs - set.union(*(nodes[node_id] for node_id in selected)) or
+            any(not selected.intersection(covered) for covered in coverage)):
+        raise HTTPException(422, "Select serving nodes that cover every CDN endpoint.")
+    protocol = next((p for p in ("vless", "vmess", "trojan")
+                     if (not required_protocol or p == required_protocol) and
+                     all(not cdn["xrayProtocols"] or p in cdn["xrayProtocols"] for cdn in endpoints)), "")
+    if not protocol:
+        raise HTTPException(422, "These CDN endpoints need a shared Xray protocol.")
+    transports = [t for t in ("ws", "xhttp") if any(t in _cdn_transports(cdn) for cdn in endpoints)]
+    return protocol, ",".join(node_id for node_id in nodes if node_id in selected), transports
+
+
+def _normalize_cdn_plan(inp: PlanIn, cdn_ids: str, node_ids: str) -> tuple[PlanIn, str]:
+    if not inp.cdnOnly:
+        return inp, node_ids
+    protocol, node_ids, transports = _cdn_delivery_options(cdn_ids, node_ids)
+    return inp.model_copy(update={"protocol": protocol, "allowedTransports": transports,
+                                  "allowedCombos": [], "allowedXhttpModes": ["auto"],
+                                  "allowConfigChooser": False, "maxProtocols": 0}), node_ids
+
+
 def _require_plan_delivery(node_ids: str) -> str:
     if not node_ids.strip():
         raise HTTPException(409, "This plan needs at least one delivery node. Open Plans and select its nodes before selling it.")
@@ -17110,13 +17205,14 @@ def plans_create(inp: PlanIn, user: str = Depends(require_auth)):
     pid = "plan-" + _uuid.uuid4().hex[:8]
     cdn_csv = ",".join(dict.fromkeys([str(x).strip() for x in (inp.cdnIds or []) if str(x).strip()]))
     node_ids = _plan_node_ids_csv(inp.nodeIds or [])
+    inp, node_ids = _normalize_cdn_plan(inp, cdn_csv, node_ids)
     if inp.active:
         _require_plan_delivery(node_ids)
     with db() as c:
         c.execute("""INSERT INTO plans(id,name,mode,price_cents,price_usd_cents,price_pkr_cents,
                      duration_days,quota_gb,speed_up_kbps,speed_dn_kbps,ip_limit,active,protocol,tier,
-                     allowed_transports,allowed_xhttp_modes,max_protocols,allowed_combos,cdn_ids,show_raw,allow_config_chooser,node_ids)
-                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     allowed_transports,allowed_xhttp_modes,max_protocols,allowed_combos,cdn_ids,show_raw,allow_config_chooser,node_ids,cdn_only)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                   (pid, inp.name, inp.mode, inp.priceCents,
                    inp.priceUsdCents or inp.priceCents, inp.pricePkrCents,
                    inp.durationDays, inp.quotaGb,
@@ -17128,7 +17224,7 @@ def plans_create(inp: PlanIn, user: str = Depends(require_auth)):
                    max(0, int(inp.maxProtocols or 0)),
                    ",".join([x.lower().strip() for x in (inp.allowedCombos or []) if x]),
                    cdn_csv, 1 if inp.showRaw else 0, 1 if inp.allowConfigChooser else 0,
-                   node_ids))
+                   node_ids, int(inp.cdnOnly)))
         r = c.execute("SELECT * FROM plans WHERE id = ?", (pid,)).fetchone()
     log("audit", "plan.create", f"Created plan {inp.name}", actor=user)
     return row_to_plan(r)
@@ -17142,12 +17238,13 @@ def plans_update(pid: str, inp: PlanIn, user: str = Depends(require_auth)):
         if previous is None:
             raise HTTPException(404, "Plan not found")
         node_ids = _plan_node_ids_csv(inp.nodeIds) if inp.nodeIds is not None else previous["node_ids"] or ""
+        inp, node_ids = _normalize_cdn_plan(inp, cdn_csv, node_ids)
         if inp.active:
             _require_plan_delivery(node_ids)
         c.execute("""UPDATE plans SET name=?,mode=?,price_cents=?,price_usd_cents=?,price_pkr_cents=?,
                      duration_days=?,quota_gb=?,speed_up_kbps=?,speed_dn_kbps=?,ip_limit=?,active=?,protocol=?,tier=?,
                      allowed_transports=?,allowed_xhttp_modes=?,max_protocols=?,allowed_combos=?,cdn_ids=?,show_raw=?,allow_config_chooser=?,
-                     node_ids=? WHERE id=?""",
+                     node_ids=?,cdn_only=? WHERE id=?""",
                   (inp.name, inp.mode, inp.priceCents,
                    inp.priceUsdCents or inp.priceCents, inp.pricePkrCents,
                    inp.durationDays, inp.quotaGb,
@@ -17159,7 +17256,7 @@ def plans_update(pid: str, inp: PlanIn, user: str = Depends(require_auth)):
                    max(0, int(inp.maxProtocols or 0)),
                    ",".join([x.lower().strip() for x in (inp.allowedCombos or []) if x]),
                    cdn_csv, 1 if inp.showRaw else 0, 1 if inp.allowConfigChooser else 0,
-                   node_ids, pid))
+                   node_ids, int(inp.cdnOnly), pid))
 
         r = c.execute("SELECT * FROM plans WHERE id = ?", (pid,)).fetchone()
     if not r: raise HTTPException(404, "Not found")
@@ -17834,6 +17931,46 @@ def bot_chats_list(_: str = Depends(require_auth)):
 
 
 # ---- Payments --------------------------------------------------------------
+@app.get("/payments/daily")
+def payments_daily(days: str, _: str = Depends(require_auth)):
+    try:
+        starts = [int(part) for part in days.split(",")]
+        if not 2 <= len(starts) <= 32 or not all(0 <= t < 4102444800000 for t in starts):
+            raise ValueError
+        if any(not 22 * 3600000 <= b - a <= 26 * 3600000 for a, b in zip(starts, starts[1:])):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "Provide up to 31 consecutive day intervals")
+    bounds = [datetime.fromtimestamp(t / 1000, timezone.utc).isoformat() for t in starts]
+    with db() as c:
+        rows = [c.execute("SELECT COUNT(*) AS orders, COALESCE(SUM(amount_cents),0) AS cents "
+                          "FROM payments WHERE status='approved' AND created_at >= ? AND created_at < ?",
+                          (a, b)).fetchone() for a, b in zip(bounds, bounds[1:])]
+    return [dict(row) for row in rows]
+
+
+@app.get("/payments/pending-summary")
+def payments_pending_summary(_: str = Depends(require_auth)):
+    with db() as c:
+        rows = c.execute("SELECT id, proof_path, note, paid_with_points FROM payments "
+                         "WHERE status='pending' ORDER BY created_at DESC, id DESC").fetchall()
+    latest = []
+    count = 0
+    for row in rows:
+        if not _visible_payment(row):
+            continue
+        count += 1
+        if len(latest) < 12:
+            latest.append(row["id"])
+    return {"count": count, "latest": latest}
+
+
+def _visible_payment(row) -> bool:
+    if _infer_pay_method(row["note"] or "", int(_col(row, "paid_with_points", 0) or 0)) != "manual":
+        return True
+    return bool(row["proof_path"] and Path(row["proof_path"]).is_file())
+
+
 @app.get("/payments")
 def payments_list(status: Optional[str] = None, _: str = Depends(require_auth)):
     with db() as c:
@@ -17847,10 +17984,8 @@ def payments_list(status: Optional[str] = None, _: str = Depends(require_auth)):
         method = _infer_pay_method(r["note"] or "", int(r["paid_with_points"] or 0) if "paid_with_points" in r.keys() else 0)
         # Hide pending manual-pay orders that never received a screenshot —
         # avoids empty "payment proof" cards cluttering the admin approve UI.
-        if r["status"] == "pending" and method == "manual":
-            pp = r["proof_path"] or ""
-            if not pp or not Path(pp).exists():
-                continue
+        if r["status"] == "pending" and not _visible_payment(r):
+            continue
         out.append({
             "id": r["id"], "telegramId": r["telegram_id"], "telegramName": r["telegram_name"],
             "planId": r["plan_id"], "planName": plan_map.get(r["plan_id"], r["plan_id"]),
@@ -17954,6 +18089,8 @@ def payments_approve(pid: str, user: str = Depends(require_auth)):
         plan = c.execute("SELECT * FROM plans WHERE id = ?", (p["plan_id"],)).fetchone()
         if not plan: raise HTTPException(404, "Plan not found")
         delivery_nodes = _require_plan_delivery(_col(p, "delivery_node_ids") or _col(plan, "node_ids") or "")
+        if _col(plan, "cdn_only", 0):
+            _cdn_delivery_options(plan["cdn_ids"], delivery_nodes, plan["protocol"])
         # Atomic status flip: only the first caller wins. Prevents duplicate
         # account provisioning if approve is fired twice (race, retry, bot
         # double-tap, or a rogue caller reusing the same order id).
@@ -18946,28 +19083,70 @@ def _ack_certificate_alerts(ids: list[str]) -> None:
     kv_set(_CERT_ACK_KEY, json.dumps(dict(list(acks.items())[-2000:])))
 
 
+_ALERT_LOCK = _threading.RLock()
+_SERVICE_ALERT_KEY = "fleet.service.incidents.v1"
+_WATCHED_SERVICES = {"xray": "Xray", "autoscript-ssh-ws": "SSH WebSocket", "nginx": "Nginx"}
+
+
+def _observe_service_alerts(services: list[dict]) -> None:
+    with _ALERT_LOCK:
+        previous = _certificate_map(_SERVICE_ALERT_KEY)
+        current = dict(previous)
+        for row in services:
+            name = row["name"]
+            if name not in _WATCHED_SERVICES:
+                continue
+            if row["running"]:
+                current.pop(name, None)
+            elif name not in current:
+                current[name] = {"ts": datetime.now(timezone.utc).isoformat(), "acknowledged": False}
+        if previous != current:
+            kv_set(_SERVICE_ALERT_KEY, json.dumps(current))
+
+
 @app.get("/alerts")
 def alerts_list(_: str = Depends(require_auth)):
     alerts = _certificate_alerts()
-    for svc in ("xray", "autoscript-ssh-ws", "nginx"):
-        if run(["systemctl", "is-active", svc]).stdout.strip() != "active":
-            alerts.append({"id": svc, "ts": datetime.now(timezone.utc).isoformat(), "level": "critical",
-                           "source": svc, "message": f"{svc} is not running", "acknowledged": False})
+    system_status()
+    for name, state in _certificate_map(_SERVICE_ALERT_KEY).items():
+        if name in _WATCHED_SERVICES:
+            alerts.append({"id": name, "ts": state["ts"], "level": "critical",
+                           "source": _WATCHED_SERVICES[name], "message": f"{_WATCHED_SERVICES[name]} is not running",
+                           "acknowledged": bool(state.get("acknowledged"))})
     return alerts
+
+
+def _ack_active_alerts(aid: str | None = None) -> None:
+    with _ALERT_LOCK:
+        incidents = _certificate_map(_SERVICE_ALERT_KEY)
+        if aid is None or aid in incidents:
+            changed = False
+            for name, item in incidents.items():
+                if (aid is None or aid == name) and not item.get("acknowledged"):
+                    item["acknowledged"] = True
+                    changed = True
+            if changed:
+                kv_set(_SERVICE_ALERT_KEY, json.dumps(incidents))
+            if aid is not None:
+                return
+        ids = [alert["id"] for alert in _certificate_alerts()
+               if aid is None or alert["id"] == aid]
+        if aid is not None and not ids:
+            raise HTTPException(404, "This alert is no longer active")
+        _ack_certificate_alerts(ids)
 
 
 @app.post("/alerts/{aid}/ack")
 def alerts_ack(aid: str, user: str = Depends(require_auth)):
-    if aid.startswith("cert-") and any(alert["id"] == aid for alert in _certificate_alerts()):
-        _ack_certificate_alerts([aid])
+    _ack_active_alerts(aid)
     log("audit", "alert.ack", f"Alert acknowledged {aid}", actor=user)
     return {"ok": True}
 
 
 @app.post("/alerts/ack-all")
 def alerts_ack_all(user: str = Depends(require_auth)):
-    _ack_certificate_alerts([alert["id"] for alert in _certificate_alerts() if not alert["acknowledged"]])
-    log("audit", "alert.ack", "Acknowledged active certificate alerts", actor=user)
+    _ack_active_alerts()
+    log("audit", "alert.ack", "Acknowledged current service and certificate alerts", actor=user)
     return {"ok": True}
 
 
@@ -20990,6 +21169,8 @@ def bot_order_create(inp: BotOrderIn, _: None = Depends(require_internal)):
     if not plan:
         raise HTTPException(404, "Plan not found or inactive")
     plan_data = row_to_plan(plan)
+    if plan_data.get("cdnOnly"):
+        _cdn_delivery_options(plan["cdn_ids"], plan["node_ids"], plan["protocol"])
     choices, allowed_transports = _bot_plan_options(plan_data)
     requested = ",".join(t.strip().lower() for t in inp.protocol.split(",") if t.strip())
     if requested == "xray":
@@ -21199,8 +21380,11 @@ def _active_checkout_plan(con, plan_id: str, order):
     plan = con.execute("SELECT * FROM plans WHERE id = ? AND active = 1", (plan_id,)).fetchone()
     if not plan:
         raise HTTPException(409, "This plan is no longer available. Start a new order from /plans.")
-    if not _col(order, "delivery_node_ids"):
-        node_ids = _require_plan_delivery(_col(plan, "node_ids") or "")
+    order_nodes = _col(order, "delivery_node_ids") or ""
+    node_ids = _require_plan_delivery(order_nodes or _col(plan, "node_ids") or "")
+    if _col(plan, "cdn_only", 0):
+        _cdn_delivery_options(plan["cdn_ids"], node_ids, plan["protocol"])
+    if not order_nodes:
         con.execute("UPDATE payments SET delivery_node_ids=? WHERE id=?", (node_ids, order["id"]))
     return plan
 
@@ -25590,6 +25774,7 @@ async def fleet_sub_nodes(request: Request, _: str = Depends(require_auth)):
                 "city": str(n.get("city") or "")[:64],
                 "provider": str(n.get("provider") or "")[:64],
                 "providerLogo": str(n.get("providerLogo") or "")[:512],
+                "protocols": [str(x).strip().lower()[:24] for x in (n.get("protocols") or []) if str(x).strip()][:8],
             })
         kv_set(FLEET_NODES_KEY, json.dumps(clean, separators=(",", ":")))
     scopes_in = body.get("scopes")
@@ -27242,19 +27427,38 @@ def _local_protocol_module(name: str):
     return module
 
 
-@app.post("/xray/profile-check")
-def local_xray_profile_check(body: dict, _: str = Depends(require_auth)):
+def _local_xray_profile_operation(operation: str, body: dict) -> dict:
     root = Path("/opt/autoscript-node")
     interpreter = root / "venv/bin/python"
     if not interpreter.is_file():
-        raise HTTPException(503, "Update the local node agent before checking Xray profiles.")
+        raise HTTPException(503, "Update the local node agent before managing Xray profiles.")
+    payload = json.dumps(body)
+    if len(payload) > 20_000:
+        raise HTTPException(413, "Profile is too large.")
+    program = (
+        "import json,sys; from agent.services.xray import profile_check,vlessenc,generate_profile_keys; "
+        "data=json.load(sys.stdin); kind=sys.argv[1]; "
+        "result=profile_check(data) if kind=='check' else vlessenc() if kind=='vless' "
+        "else generate_profile_keys(kind,str(data.get('publicName') or '')); print(json.dumps(result))"
+    )
     try:
-        result = subprocess.run([str(interpreter), "-c",
-            "import json,sys; from agent.services.xray import profile_check; print(json.dumps(profile_check(json.load(sys.stdin))))"],
-            cwd=root, input=json.dumps(body), capture_output=True, text=True, timeout=45, check=True)
+        result = subprocess.run([str(interpreter), "-c", program, operation], cwd=root, input=payload,
+                                capture_output=True, text=True, timeout=45, check=True)
         return json.loads(result.stdout.splitlines()[-1])
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-        raise HTTPException(503, "The local Xray validation service did not complete.")
+        raise HTTPException(503, "The local Xray operation did not complete.")
+
+
+@app.post("/xray/profile-check")
+def local_xray_profile_check(body: dict, _: str = Depends(require_auth)):
+    return _local_xray_profile_operation("check", body)
+
+
+@app.post("/xray/profile-keys/{kind}")
+def local_xray_profile_keys(kind: str, body: dict, _: str = Depends(require_auth)):
+    if kind not in {"vless", "ech", "mldsa65"}:
+        raise HTTPException(400, "Unsupported Xray key operation.")
+    return _local_xray_profile_operation(kind, body)
 
 
 class FleetZivpnSettings(BaseModel):

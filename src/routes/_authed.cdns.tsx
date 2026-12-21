@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { accountsForCdn } from "@/lib/cdn-assignments";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -14,7 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 
 import { api, type Cdn, type CdnTransport, type CdnXrayProto } from "@/lib/api";
-import { listNodes, flagFor } from "@/lib/nodes-store";
+import { listNodes } from "@/lib/nodes-store";
 import { toast } from "sonner";
 import { CdnsSkeleton } from "@/components/skeletons";
 import { runNodePathAudit, cdnModeDrift, type PathAudit } from "@/lib/node-path-audit";
@@ -350,7 +351,7 @@ function CdnsPage() {
                 return (
                   <label key={n.id} className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-sm hover:bg-muted/40">
                     <Checkbox checked={on} onCheckedChange={(v) => setEdit({ ...edit, nodeIds: toggleIn(edit.nodeIds as any, n.id, v) })} />
-                    <span className="text-base leading-none">{flagFor(n.country)}</span>
+                    <span className="text-base leading-none"><CountryFlag code={n.country} /></span>
                     <span className="mono text-xs text-muted-foreground">{n.id}</span>
                     <span className="truncate">{label}</span>
                   </label>

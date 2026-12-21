@@ -30,7 +30,7 @@ function fmtDate(iso?: string) {
 
 export function BuildInfoDialog() {
   const [open, setOpen] = useState(false);
-  const [clickState, setClickState] = useState<"idle" | "checking" | "done">("idle");
+  const [checking, setChecking] = useState(false);
   // A ref, not state: refetch() reuses the queryFn captured on the last
   // render, so a state flag set in the click handler would arrive too late.
   const forceCheck = useRef(false);
@@ -43,7 +43,6 @@ export function BuildInfoDialog() {
     staleTime: 60_000,
   });
 
-  const stars = b?.stars ?? 0;
   const updateAvailable = !!b?.updateAvailable;
 
   const copy = async (t: string, label: string) => {
@@ -52,11 +51,10 @@ export function BuildInfoDialog() {
   };
 
   const handleTriggerClick = async () => {
-    setClickState("checking");
+    setChecking(true);
     forceCheck.current = true;
     try { await refetch(); } catch { /* ignore */ } finally { forceCheck.current = false; }
-    setClickState("done");
-    setTimeout(() => setClickState("idle"), 1200);
+    setChecking(false);
   };
 
   return (
@@ -65,36 +63,12 @@ export function BuildInfoDialog() {
         <button
           type="button"
           onClick={handleTriggerClick}
-          className={`group relative flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs transition-all ${
-            clickState === "done"
-              ? "border-success/50 bg-success/10 text-success"
-              : clickState === "checking"
-              ? "border-primary/50 bg-primary/10 text-primary"
-              : "border-border/60 bg-card/60 hover:border-primary/50 hover:bg-primary/5"
-          }`}
+          className="relative grid size-9 place-items-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
           aria-label="Build info"
-          title={updateAvailable ? "Update available" : "Panel is up to date"}
+          title={updateAvailable ? "Update available" : "Build info and updates"}
         >
-          {clickState === "checking" ? (
-            <>
-              <Activity className="h-3.5 w-3.5 animate-pulse" />
-              <span className="mono font-medium">Checking…</span>
-            </>
-          ) : clickState === "done" ? (
-            <>
-              <Star className="h-3.5 w-3.5" fill="currentColor" />
-              <span className="mono font-medium">{updateAvailable ? "Update ready" : "Up to date"}</span>
-            </>
-          ) : (
-            <>
-              <Github className="h-3.5 w-3.5 text-muted-foreground group-hover:text-primary" />
-              <span className="mono font-medium tabular-nums">{fmt(stars)}</span>
-              <Star className="h-3 w-3 text-warning" fill="currentColor" />
-              {updateAvailable && (
-                <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-warning elev-2" />
-              )}
-            </>
-          )}
+          {checking ? <Activity className="size-4 motion-safe:animate-pulse" /> : <GitBranch className="size-4" />}
+          {updateAvailable && <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-warning" />}
         </button>
       </DialogTrigger>
 

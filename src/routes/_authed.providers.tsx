@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/card";
@@ -15,7 +16,7 @@ import { CardHeaderRow } from "@/components/patterns/card-header";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { PageBody, PageHeader, GRID_3 } from "@/components/patterns/page";
 
-import { listNodes, upsertNode, patchNode, flagFor, cityLabel, type NodeRow } from "@/lib/nodes-store";
+import { listNodes, upsertNode, patchNode, cityLabel, type NodeRow } from "@/lib/nodes-store";
 import {
   listProviders, saveProvider, deleteProvider, providerId as newProviderId, planId as newPlanId,
   fallbackLogo, fallbackLogoAlt, planSpecSummary, monthlyCostForNode, currentMonthTotal, allTimeSpent, historyByMonth,
@@ -173,7 +174,7 @@ function ProvidersPage() {
                                   <Link to="/nodes/$id" params={{ id: n.id }}>
                                     <Badge variant="outline" className="mono text-[10.5px]">
                                       <ServerIcon className="mr-1 h-3 w-3" />
-                                      {flagFor(n.country)} {n.id}
+                                      <CountryFlag code={n.country} /> {n.id}
                                     </Badge>
                                   </Link>
                                   <button
@@ -473,7 +474,7 @@ function AttachNodePicker({ rows, providerId, planId, onAttached }: {
         <SelectContent>
           {candidates.map((n) => (
             <SelectItem key={n.id} value={n.id} className="text-xs">
-              {flagFor(n.country)} {n.id} · {cityLabel(n.city, n.seq)}
+              <CountryFlag code={n.country} /> {n.id} · {cityLabel(n.city, n.seq)}
               {n.providerPlanId ? " (reassign)" : ""}
             </SelectItem>
           ))}

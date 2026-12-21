@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 // "Benchmark All Nodes" bulk action — measures latency, throughput, and
 // records a live CPU/RAM/disk sample per node. One node's failure never
 // stops the run; progress is shown per node as it completes.
@@ -8,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
-import { flagFor, type NodeRow } from "@/lib/nodes-store";
+import { type NodeRow } from "@/lib/nodes-store";
 import { getBeats } from "@/lib/node-feed";
 import {
   benchmarkAllNodes, fmtMbps, SPEEDTEST_PRESETS, type SpeedtestPreset, type SysSample,
@@ -105,7 +106,7 @@ export function BenchmarkAllNodesPanel({ nodes }: { nodes: NodeRow[] }) {
             return (
               <div key={n.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-1.5 text-[11px] sm:flex">
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="shrink-0">{flagFor(n.country)}</span>
+                  <span className="shrink-0"><CountryFlag code={n.country} /></span>
                   <span className="mono min-w-0 truncate text-foreground">{n.tag || n.id}</span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">

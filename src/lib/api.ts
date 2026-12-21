@@ -209,7 +209,8 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   // 2) Same endpoint answered less than 8s ago -> serve instantly from cache.
   // Live server vitals (CPU / RAM / disk) refresh every few seconds; the 8 s
   // micro-cache would make every other poll return the previous sample.
-  const hit = path === "/status" ? undefined : getCache.get(path);
+  const cacheable = path !== "/status" && path !== "/admin/support/unread" && !path.startsWith("/admin/account-search?");
+  const hit = cacheable ? getCache.get(path) : undefined;
   if (hit && Date.now() - hit.at < ENDPOINT_MIN_INTERVAL_MS) return hit.value as T;
 
   // 3) Otherwise hit the network and open a new 8s window for this endpoint.
@@ -219,7 +220,14 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
       // A write landed while this read was in flight: its answer is stale.
       // Read once more instead of handing the old list to the screen.
       if (generation !== readGeneration) value = await rawReq<T>(path, init);
-      getCache.set(path, { at: Date.now(), value });
+      if (cacheable && inflightGets.get(path) === p) {
+        const now = Date.now();
+        for (const [key, entry] of getCache) {
+          if (now - entry.at >= ENDPOINT_MIN_INTERVAL_MS) getCache.delete(key);
+        }
+        if (getCache.size >= 96) getCache.delete(getCache.keys().next().value!);
+        getCache.set(path, { at: now, value });
+      }
       return value;
     })
     .finally(() => { if (inflightGets.get(path) === p) inflightGets.delete(path); });
@@ -458,6 +466,7 @@ export type CreateAccountInput = Partial<Account> & { durationDays?: number };
 
 export type PlanMode = "prepaid" | "free";
 export interface Plan {
+  cdnOnly?: boolean;
   id: string; name: string; mode: PlanMode; priceCents: number;
   priceUsdCents?: number; pricePkrCents?: number;
   durationDays: number; quotaGb: number; speedUpKbps: number; speedDnKbps: number;
@@ -914,6 +923,9 @@ export const api = {
 
   },
   accounts: {
+    async search(q: string) {
+      return req<Pick<Account, "username" | "id" | "protocol" | "status">[]>(`/admin/account-search?q=${encodeURIComponent(q)}`);
+    },
     async list(protocol?: string) {
       const rows = await req<Account[]>(protocol ? `/accounts?protocol=${protocol}` : "/accounts");
       if (!Array.isArray(rows)) throw new Error("The panel returned an invalid account list.");
@@ -994,6 +1006,8 @@ export const api = {
     },
   },
   payments: {
+    async pendingSummary() { return req<{ count: number; latest: string[] }>("/payments/pending-summary"); },
+    async daily(days: number[]) { return req<{ orders: number; cents: number }[]>("/payments/daily?days=" + days.join(",")); },
     async list(status?: string) { return req<Payment[]>(`/payments${status ? `?status=${status}` : ""}`); },
     async decide(id: string, s: string, reason?: string) { const res = await req<any>(`/payments/${id}/decide`, { method: "POST", body: JSON.stringify({ status: s, reason }) }); invalidateFeed(); void getFeed(); return res; },
     async message(id: string, text: string) { return req<{ ok: boolean }>(`/payments/${id}/message`, { method: "POST", body: JSON.stringify({ text }) }); },
@@ -1094,6 +1108,7 @@ export const api = {
   // The old /support/threads* paths existed on neither side and 404'd on
   // every poll.
   support: {
+    async unread() { return req<{ count: number }>("/admin/support/unread"); },
     async listThreads() { return req<{ threads: SupportThread[] }>("/admin/support/threads"); },
     async threads() { return this.listThreads(); },
     async getThread(id: string) { return req<{ messages: SupportMessage[] }>(`/admin/support/thread/${encodeURIComponent(id)}`); },

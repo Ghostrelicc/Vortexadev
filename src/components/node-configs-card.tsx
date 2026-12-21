@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, Clock, Copy, Info, KeyRound, Layers, Pencil, Plus, RotateCcw, Trash2, XCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -62,6 +62,7 @@ import {
   generatedConfigPath,
   realityTcpSpiderPath,
   effectiveSni,
+  globalProfileTargets,
   newConfigId,
   newShortId,
   portOptions,
@@ -132,6 +133,22 @@ async function checkNodeProfile(node: NodeRow, payload: Record<string, unknown>)
   }
 }
 
+async function requestProfileKey(node: NodeRow, kind: "vless" | "ech" | "mldsa65", publicName = "") {
+  try {
+    if (node.isMaster || node.id === "local-01") {
+      const data = await req<Record<string, unknown> & { ok?: boolean; error?: string }>(`/xray/profile-keys/${kind}`, {
+        method: "POST", body: JSON.stringify({ publicName }),
+      });
+      return { ok: data.ok === true, detail: data.error, data };
+    }
+    const result = await nodeRpc(node, kind === "vless" ? "xray.vlessenc" : "xray.profile_keys",
+      kind === "vless" ? {} : { kind, publicName }, { timeoutMs: 25_000 });
+    return { ...result, data: result.data?.node ?? result.data };
+  } catch (error) {
+    return { ok: false, detail: error instanceof Error ? error.message : "Key generation failed", data: undefined };
+  }
+}
+
 function blank(row: NodeRow, existing: NodeConfig[]): NodeConfig {
   const name = `Config ${existing.length + 1}`;
   return {
@@ -192,6 +209,12 @@ function applyChange(row: NodeRow, global = false) {
   void syncFleetToAgent();
 }
 
+function stepForError(field: string): number {
+  if (["name", "address", "port", "path", "transport"].includes(field)) return 0;
+  if (field === "host" || field === "sni" || /^(tls|ech|reality|vless)/.test(field)) return 1;
+  return 2;
+}
+
 function useNodeBeat(nodeId: string, enabled = true) {
   return useQuery({
     queryKey: ["node-beat-configs", nodeId],
@@ -219,7 +242,7 @@ export function NodeConfigsCard({ row, global = false, initialHost, onInitialHos
 }) {
   useNodeConfigsVersion();
   const scope = global ? GLOBAL_CONFIG_SCOPE : row.id;
-  const configs = global ? ownNodeConfigs(scope) : listNodeConfigs(row.id);
+  const configs = global ? ownNodeConfigs(scope) : listNodeConfigs(row.id, row.uuid);
   const beatQ = useNodeBeat(row.id, !global);
   const status = beatQ.data?.configStatus;
   const offline = ["offline", "disabled"].includes(liveStatus(row));
@@ -270,10 +293,10 @@ export function NodeConfigsCard({ row, global = false, initialHost, onInitialHos
   return (
     <SectionCard
       icon={Layers}
-      title={global ? "Global profiles" : "Node profiles"}
+      title={global ? "Custom global profiles" : "Custom node profiles"}
       meta={
-        <Button size="sm" className="gap-1" onClick={() => setEditing(global ? { ...blank(row, configs), nodeId: scope, host: "", port: 443 } : blank(row, listNodeConfigs(row.id)))}>
-          <Plus className="h-3.5 w-3.5" /> Add config
+        <Button size="sm" className="gap-1" onClick={() => setEditing(global ? { ...blank(row, configs), nodeId: scope, host: "", port: 443 } : blank(row, configs))}>
+          <Plus className="h-3.5 w-3.5" /> New profile
         </Button>
       }
     >
@@ -306,7 +329,7 @@ export function NodeConfigsCard({ row, global = false, initialHost, onInitialHos
                   {c.fleetGlobal && <Badge variant="outline">Global</Badge>}
                   {c.groupId && <Badge variant="outline">Shared</Badge>}
                   <Badge variant="outline">{SECURITY_LABEL[c.security]}</Badge>
-                  {global ? <Badge variant="outline">{c.enabled ? "Fleet-wide" : "Disabled"}</Badge> : waitingForAssignment ? <Badge variant="outline">No assigned accounts</Badge> : <ApplyBadge state={st} />}
+                  {global ? <Badge variant="outline">{!c.enabled ? "Disabled" : c.targetNodeIds === undefined ? "All nodes" : `${c.targetNodeIds.length} selected`}</Badge> : waitingForAssignment ? <Badge variant="outline">No assigned accounts</Badge> : <ApplyBadge state={st} />}
                   {!global && !waitingForAssignment && (st.kind === "pending" || st.kind === "failed") && (
                     <Button size="icon" variant="ghost" aria-label={`Retry applying ${c.name}`} disabled={retrying} onClick={() => void retry()}>
                       <RotateCcw className={`h-3.5 w-3.5 ${retrying ? "animate-spin" : ""}`} />
@@ -349,7 +372,7 @@ export function NodeConfigsCard({ row, global = false, initialHost, onInitialHos
         <NodeConfigDialog
           row={row}
           initial={editing}
-          siblings={global ? configs : listNodeConfigs(row.id)}
+          siblings={configs}
           assignmentAccounts={initialHost ? accountsQ.data : undefined}
           onClose={() => { setEditing(null); if (initialHost) onInitialHostUsed?.(); }}
           onSaved={() => { setEditing(null); if (initialHost) onInitialHostUsed?.(); }}
@@ -537,16 +560,26 @@ function NodeConfigDialog({
   const globalProfiles = ownNodeConfigs(GLOBAL_CONFIG_SCOPE);
   const template = localOverride ? globalProfiles.find((profile) => profile.id === initial.id) : undefined;
   const fleet = useNodes();
+  const deployableNodes = fleet.filter((node) => node.status !== "disabled");
+  const selectedNodes = global ? deployableNodes.filter((node) => globalProfileTargets(c, node.id, node.uuid)) : [row];
+  const nodeRef = (node: NodeRow) => node.uuid || node.id;
+  const [step, setStep] = useState(0);
+  const editorBody = useRef<HTMLDivElement>(null);
+  const goToStep = (index: number) => {
+    setStep(index);
+    editorBody.current?.scrollTo({ top: 0 });
+  };
   const [generationNode, setGenerationNode] = useState("");
   const [encOn, setEncOn] = useState(() => !!(initial.vlessEncryption || initial.vlessDecryption));
   const [generatingEnc, setGeneratingEnc] = useState(false);
   const [generatingKey, setGeneratingKey] = useState(false);
   const [echPublicName, setEchPublicName] = useState("");
-  const generationSource = global ? fleet.find((node) => node.id === generationNode && liveStatus(node) === "online") : liveStatus(row) === "online" ? row : undefined;
-  const generationPicker = global && (
-    <Select value={generationNode} onValueChange={setGenerationNode}>
+  const generationNodes = selectedNodes.filter((node) => node.isMaster || node.id === "local-01" || liveStatus(node) === "online");
+  const generationSource = generationNodes.find((node) => node.id === generationNode) ?? generationNodes[0];
+  const generationPicker = global && generationNodes.length > 1 && (
+    <Select value={generationSource?.id} onValueChange={setGenerationNode}>
       <SelectTrigger className="w-full sm:w-56" aria-label="Key generation node"><SelectValue placeholder="Choose an online node" /></SelectTrigger>
-      <SelectContent>{fleet.filter((node) => liveStatus(node) === "online").map((node) =>
+      <SelectContent>{generationNodes.map((node) =>
         <SelectItem key={node.id} value={node.id}>{node.id}</SelectItem>,
       )}</SelectContent>
     </Select>
@@ -555,8 +588,8 @@ function NodeConfigDialog({
     if (!generationSource) return;
     setGeneratingKey(true);
     try {
-      const res = await nodeRpc(generationSource, "xray.profile_keys", { kind, publicName: echPublicName }, { timeoutMs: 25_000 });
-      const pair = (res.data?.node ?? res.data ?? {}) as {
+      const res = await requestProfileKey(generationSource, kind, echPublicName);
+      const pair = (res.data ?? {}) as {
         ok?: boolean; error?: string; publicConfig?: string; serverKey?: string; seed?: string; verify?: string;
       };
       if (!res.ok || pair.ok !== true) {
@@ -583,12 +616,12 @@ function NodeConfigDialog({
     if (!source) return;
     setGeneratingEnc(true);
     try {
-      const r = await nodeRpc(source, "xray.vlessenc", {}, { timeoutMs: 25_000 });
+      const r = await requestProfileKey(source, "vless");
       if (!r.ok) {
         toast.error(r.detail || "Could not generate an encryption pair on this node");
         return;
       }
-      const body = (r.data?.node ?? r.data ?? {}) as {
+      const body = (r.data ?? {}) as {
         ok?: boolean;
         error?: string;
         pair?: { encryption?: string; decryption?: string; label?: string };
@@ -616,7 +649,10 @@ function NodeConfigDialog({
   const [findingPort, setFindingPort] = useState(false);
   const [destError, setDestError] = useState("");
   const set = <K extends keyof NodeConfig>(k: K, v: NodeConfig[K]) => setC((p) => ({ ...p, [k]: v }));
-  const errors: ConfigErrors = validateConfig(c, siblings);
+  const errors: ConfigErrors = validateConfig(c, global ? siblings.filter((profile) =>
+    c.targetNodeIds === undefined && profile.targetNodeIds === undefined ||
+    selectedNodes.some((node) => globalProfileTargets(profile, node.id, node.uuid))) : siblings);
+  const selectionError = global && c.enabled && !selectedNodes.length ? "Select at least one available node." : "";
   if (transportJsonError) errors.advancedTransport = transportJsonError;
   if (encOn && c.vlessDecryption === PROFILE_SECRET_STORED && c.vlessEncryption !== initial.vlessEncryption) {
     errors.vlessDecryption = "Enter a matching server token or generate a new pair";
@@ -626,11 +662,11 @@ function NodeConfigDialog({
   }
   const fleetConfigRows = global ? allNodeConfigs() : {};
   const fleetChanges: NodeConfig[] = [];
-  const conflicts = global ? fleet.filter((node) => node.status !== "disabled").flatMap((node) => {
+  const conflicts = global ? selectedNodes.flatMap((node) => {
     const stored = fleetConfigRows[node.id]?.find((profile) => profile.id === c.id && profile.localOverrides?.length);
     const effective = mergeGlobalProfile(node.id, c, stored);
     const choice = nodePortChoices[node.id];
-    const local = listNodeConfigs(node.id);
+    const local = listNodeConfigs(node.id, node.uuid);
     const original = effective.enabled ? validateConfig(effective, local) : {};
     const liveError = routeCheck?.rows.find((result) => result.nodeId === node.id && result.port === Number(choice || effective.port) &&
       result.direct === (effective.directFrontend === true))
@@ -675,7 +711,7 @@ function NodeConfigDialog({
     const profile = mergeLinkedProfile(initial, c, prior, fleet);
     return profile ? [{ node, profile }] : [];
   }) : [];
-  const routeVersion = JSON.stringify([c, nodePortChoices, confirmedFrontendPort, targets, syncLinked,
+  const routeVersion = JSON.stringify([c, selectedNodes.map((node) => node.id), nodePortChoices, confirmedFrontendPort, targets, syncLinked,
     syncLinked ? linked.map(({ prior }) => [prior.nodeId, prior.id, prior.updatedAt]) : []]);
 
   useEffect(() => {
@@ -692,6 +728,10 @@ function NodeConfigDialog({
     }
     setC((p) => {
       const next: NodeConfig = { ...p, security: sec };
+      if (global && sec === "tls" && p.security !== "tls") {
+        next.host = "";
+        next.sni = "";
+      }
       if (sec === "reality") {
         if (!REALITY_TRANSPORTS.includes(p.transport)) {
           next.transport = "tcp";
@@ -707,7 +747,7 @@ function NodeConfigDialog({
           setCustomPort(false);
         }
         const keep = domainOptionsFor(row, sec).some((o) => o.domain === p.host.trim().toLowerCase());
-        if (!keep && sec === "tls" && p.host && !p.host.includes(".")) next.host = root;
+        if (!global && !keep && sec === "tls" && p.host && !p.host.includes(".")) next.host = root;
       }
       return next;
     });
@@ -759,13 +799,20 @@ function NodeConfigDialog({
         toast.warning("Profile saved. The account assignment could not be confirmed.");
       }
     }
-    applyChange(row, global);
+    if (global) {
+      for (const node of deployableNodes) {
+        if (globalProfileTargets(base, node.id, node.uuid) || (!isNew && globalProfileTargets(initial, node.id, node.uuid))) {
+          syncPolicyToNodes(node.id);
+        }
+      }
+      void syncFleetToAgent();
+    } else applyChange(row);
     for (const { node } of sharedChanges) syncPolicyToNodes(node.id);
     const skipped: string[] = [];
     for (const nid of targets) {
       const node = fleet.find((n) => n.id === nid);
       if (!node) continue;
-      const list = listNodeConfigs(nid);
+      const list = listNodeConfigs(nid, node.uuid);
       const prev = list.find((x) => x.groupId === groupId);
       if (prev) continue;
       if (base.security === "tls" && !node.vpnDomain?.trim()) { skipped.push(nid); continue; }
@@ -777,15 +824,22 @@ function NodeConfigDialog({
     }
     if (skipped.length) toast.warning(`Could not copy to ${skipped.join(", ")}. Check the node VPN domain, managed keys, and name or port conflicts.`);
     setSaving(false);
-    toast.success(`${c.name.trim()} saved — applying on ${global ? "the fleet" : row.id}`);
+    toast.success(global ? `${c.name.trim()} saved. Updating node assignments.` : `${c.name.trim()} saved on ${row.id}.`);
     onSaved();
   };
 
   const save = async () => {
     setTouched(true);
     setDestError("");
+    if (selectionError) {
+      goToStep(3);
+      toast.error(selectionError);
+      return;
+    }
     if (Object.keys(errors).length) {
-      toast.error(Object.values(errors)[0] || "Check the profile fields");
+      const conflict = conflicts.some((entry) => entry.issue);
+      goToStep(conflict ? 3 : stepForError(Object.keys(errors)[0]));
+      toast.error(conflict ? "Resolve the conflicts on the Nodes step." : Object.values(errors)[0] || "Check the profile fields");
       return;
     }
     const result = routeCheck?.version === routeVersion ? routeCheck.rows : await checkRoutes();
@@ -799,12 +853,11 @@ function NodeConfigDialog({
   const findPort = async () => {
     const minimum = Number(portFloor);
     if (findingPort || !Number.isInteger(minimum) || minimum < 1 || minimum >= 65535) return;
-    const node = global ? fleet.find((entry) => entry.status !== "disabled" && (entry.isMaster || entry.id === "local-01")) ??
-      fleet.find((entry) => entry.status !== "disabled" && liveStatus(entry) === "online") : row;
+    const node = generationSource;
     if (!node) { toast.error("An online node is required to find an available port"); return; }
     setFindingPort(true);
     try {
-      const taken = [...new Set([...RESERVED_PORTS, ...siblings.map((profile) => profile.port), ...listNodeConfigs(node.id).map((profile) => profile.port)])];
+      const taken = [...new Set([...RESERVED_PORTS, ...siblings.map((profile) => profile.port), ...listNodeConfigs(node.id, node.uuid).map((profile) => profile.port)])];
       const result = await checkNodeProfile(node, { findPortAbove: minimum, occupiedPorts: taken });
       if (!result.ok || !result.data?.port) {
         toast.error(result.detail || "No available port was confirmed");
@@ -821,11 +874,10 @@ function NodeConfigDialog({
 
   const checkRoutes = async () => {
     setTouched(true);
-    if (Object.keys(errors).length || checkingRoutes || saving) return;
+    if (Object.keys(errors).length || selectionError || checkingRoutes || saving) return;
     setCheckingRoutes(true);
     const rows: NonNullable<typeof routeCheck>["rows"] = [];
-    const nodes = global ? fleet.filter((node) => node.status !== "disabled") : [row];
-    const tasks = [...nodes.flatMap((node) => {
+    const tasks = [...selectedNodes.flatMap((node) => {
       const stored = fleetConfigRows[node.id]?.find((profile) => profile.id === c.id && profile.localOverrides?.length);
       const profile = global ? mergeGlobalProfile(node.id, c, fleetChanges.find((override) => override.nodeId === node.id) || stored) : c;
       return profile.enabled ? [{ node, profile }] : [];
@@ -835,11 +887,16 @@ function NodeConfigDialog({
       await Promise.all(Array.from({ length: Math.min(tasks.length, 4) }, async () => {
         for (let task = tasks[cursor++]; task; task = tasks[cursor++]) {
           if (sharedChanges.some(({ node }) => node.id === task.node.id)) {
-            const localErrors = Object.values(validateConfig(task.profile, listNodeConfigs(task.node.id).filter((profile) => profile.id !== task.profile.id)));
+            const localErrors = Object.values(validateConfig(task.profile, listNodeConfigs(task.node.id, task.node.uuid).filter((profile) => profile.id !== task.profile.id)));
             if (localErrors.length) {
               rows.push({ nodeId: task.node.id, port: task.profile.port, direct: task.profile.directFrontend === true, errors: localErrors, routes: [] });
               continue;
             }
+          }
+          if (global && task.profile.security === "tls" && !task.profile.host && !task.node.vpnDomain?.trim()) {
+            rows.push({ nodeId: task.node.id, port: task.profile.port, direct: task.profile.directFrontend === true,
+              errors: ["Set this node’s TLS domain in Hosts or skip the node."], routes: [] });
+            continue;
           }
           const result = await checkNodeProfile(task.node, { profile: task.profile });
           const reply = result.data;
@@ -858,7 +915,7 @@ function NodeConfigDialog({
   };
 
   const err = (k: keyof ConfigErrors) =>
-    (touched || k === "name" || k === "port" || k === "path") && errors[k] ? <p className="text-xs text-destructive">{errors[k]}</p> : null;
+    (touched || k === "name" || (k === "port" && !isFrontendPort(c.port)) || k === "path") && errors[k] ? <p className="text-xs text-destructive">{errors[k]}</p> : null;
 
   const useCloudflare = () =>
     setC((p) => ({
@@ -870,13 +927,14 @@ function NodeConfigDialog({
     }));
   const resetReality = () =>
     setC((p) => ({ ...p, realityDest: p.realityDefaultDest || "", realityServerNames: p.realityDefaultServerNames ?? [] }));
-  const sectionId = useId();
-  const editorSections = [["protocol", "Protocol"], ["endpoint", "Endpoint"], ["transport", "Advanced"], ["delivery", "Save & deploy"]];
+  const editorSections = ["Connection", "Security", "Transport", "Nodes", "Review"];
+  const busy = saving || checkingRoutes || generatingEnc || generatingKey || findingPort;
+  const activeNodes = selectedNodes.filter((node) => nodePortChoices[node.id] !== "skip");
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[92dvh] max-w-4xl gap-0 overflow-y-auto p-0">
-        <DialogHeader className="border-b border-border/70 bg-muted/20 px-4 py-5 pr-14 sm:px-6 sm:pr-14">
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
+      <DialogContent className="flex h-[min(820px,92dvh)] max-w-4xl flex-col gap-0 overflow-hidden p-0">
+        <DialogHeader className="shrink-0 border-b border-border/70 bg-muted/20 px-4 py-5 pr-14 sm:px-6 sm:pr-14">
           <div className="flex flex-wrap items-center gap-2">
             <DialogTitle>{isNew ? (global ? "Add global profile" : `Add config on ${row.id}`) : `Edit ${initial.name}`}</DialogTitle>
             <Badge variant="outline">{c.protocol.toUpperCase()}</Badge>
@@ -901,23 +959,25 @@ function NodeConfigDialog({
             </div>
           )}
         </DialogHeader>
-        <nav aria-label="Profile editor sections" className="flex flex-wrap gap-1 border-b px-4 py-2 sm:px-6">
-          {editorSections.map(([key, label]) => <Button type="button" key={key} variant="ghost" size="sm"
-            onClick={() => {
-              const section = document.getElementById(`${sectionId}-${key}`);
-              if (section instanceof HTMLDetailsElement) section.open = true;
-              section?.scrollIntoView({ block: "start" });
-            }}>{label}</Button>)}
+        <nav aria-label="Profile setup steps" className="grid shrink-0 grid-cols-5 gap-1 border-b border-border/70 bg-background/55 p-2 sm:px-5">
+          {editorSections.map((label, index) => <Button key={label} type="button" size="sm"
+            variant={index === step ? "secondary" : "ghost"} aria-current={index === step ? "step" : undefined}
+            className="min-w-0 gap-1 rounded-lg px-1 text-xs sm:gap-2 sm:px-3" disabled={busy}
+            onClick={() => goToStep(index)}>
+            <span className="hidden size-5 shrink-0 place-items-center rounded-full border border-current/30 text-[10px] sm:grid">{index + 1}</span>
+            <span className="truncate">{label}</span>
+          </Button>)}
         </nav>
-        <div className="space-y-4 px-3 py-4 sm:space-y-5 sm:px-6 sm:py-5">
-          <section id={`${sectionId}-protocol`} className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+        <div ref={editorBody} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-4 sm:px-6">
+          {step === 0 && <div className="space-y-4">
+          <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
             <div>
               <h3 className="text-sm font-semibold">Protocol</h3>
             </div>
             <Field label="Name" error={err("name")}>
               <Input aria-label="Config name" value={c.name} onChange={(e) => set("name", e.target.value)} placeholder="VLESS WS TLS Cloudflare" />
             </Field>
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Protocol">
                 <Select
                   value={c.protocol}
@@ -956,29 +1016,33 @@ function NodeConfigDialog({
                   </SelectContent>
                 </Select>
               </Field>
-              <Field label="Security">
-                <Select value={c.security} onValueChange={(v) => changeSecurity(v as ConfigSecurity)}>
-                  <SelectTrigger aria-label="Security"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="tls">TLS</SelectItem>
-                    <SelectItem value="ntls">Non-TLS</SelectItem>
-                    <SelectItem value="reality">REALITY</SelectItem>
-                  </SelectContent>
-                </Select>
-              </Field>
             </div>
           </section>
 
-          <section id={`${sectionId}-endpoint`} className="grid gap-4 rounded-xl border border-border/70 bg-muted/10 p-4 sm:grid-cols-2">
+          <section className="grid gap-4 rounded-xl border border-border/70 bg-muted/10 p-4 sm:grid-cols-2">
             <div className="sm:col-span-2">
               <h3 className="text-sm font-semibold">Connection</h3>
               
             </div>
-            <Field label="Dial address" error={err("address")}>
-              <Input aria-label="Address" value={c.address} onChange={(e) => set("address", e.target.value)} placeholder={c.host || root || "address"} className="font-mono" />
+            <div className={c.transport === "tcp" && !reality ? "sm:col-span-2" : undefined}>
+            <Field label="Dial address (optional)" error={err("address")}>
+              <Input aria-label="Address" value={c.address} onChange={(e) => set("address", e.target.value)}
+                placeholder={c.host || root || (global ? "Each node’s VPN domain" : "Server address")} className="font-mono" />
             </Field>
+            </div>
+            {c.transport !== "tcp" ? (
+              <Field label={c.transport === "grpc" ? "Service name" : "Path"} error={err("path")}>
+                <Input aria-label={c.transport === "grpc" ? "Service name" : "Path"} value={c.path} readOnly className="bg-muted/40 font-mono" />
+              </Field>
+            ) : reality && (
+              <Field label="Spider path">
+                <Input aria-label="Spider path" value={realityTcpSpiderPath(c.realitySpiderX)} readOnly className="bg-muted/40 font-mono" />
+              </Field>
+            )}
+            <div className="sm:col-span-2">
             <Field label="Port" error={err("port")}>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap items-end gap-3">
+              <div className="flex flex-1 gap-2">
                 {ports.length > 0 && (
                   <Select
                     value={customPort ? "custom" : String(c.port)}
@@ -1011,7 +1075,7 @@ function NodeConfigDialog({
                   />
                 )}
               </div>
-              {isNew && <div className="mt-2 flex flex-wrap items-end gap-2">
+              {isNew && <div className="flex min-w-0 grow flex-wrap items-end gap-2">
                 <label className="min-w-36 flex-1 text-xs text-muted-foreground">
                   Find a port greater than
                   <Input type="number" min={1} max={65534} value={portFloor} onChange={(event) => setPortFloor(event.target.value)} placeholder="31000" />
@@ -1020,9 +1084,10 @@ function NodeConfigDialog({
                   {findingPort ? "Checking ports…" : "Find available port"}
                 </Button>
               </div>}
+              </div>
               {isFrontendPort(c.port) && (
-                <div className="space-y-2 text-xs text-muted-foreground">
-                  <p>Port {c.port} is reserved for the public frontend. Sharing uses the profile’s path. Giving it exclusively to Xray interrupts every Nginx route on that node’s port.</p>
+                <div className="mt-3 space-y-3 rounded-lg border border-border bg-background/45 p-3 text-xs text-muted-foreground">
+                  <p>Nginx serves port {c.port}. Shared forwarding keeps existing routes online. Exclusive use stops all Nginx routes on this port.</p>
                   <div className="flex flex-wrap gap-2">
                     <Button type="button" size="sm" variant="outline" disabled={!sharesFront({ security: c.security, port: c.port })}
                       onClick={() => { set("directFrontend", false); setConfirmedFrontendPort(c.port); }}>
@@ -1038,23 +1103,42 @@ function NodeConfigDialog({
                 </div>
               )}
             </Field>
-            {conflicts.length > 0 && <div className="space-y-3 rounded-lg border p-3 sm:col-span-2">
-              <h4 className="text-sm font-semibold">Per-node port resolution</h4>
-              {conflicts.map(({ node, message, issue }) => <div key={node.id} className="grid items-center gap-2 sm:grid-cols-[1fr_9rem_auto]">
-                <div>
-                  <p className="text-sm font-medium">{node.tag || node.id}</p>
-                  <p className={issue ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{issue || message}</p>
-                </div>
-                <Input type="number" min={1} max={65535} aria-label={`Port for ${node.tag || node.id}`} placeholder="New port"
-                  value={nodePortChoices[node.id] === "skip" ? "" : nodePortChoices[node.id] ?? ""}
-                  onChange={(event) => setNodePortChoices((choices) => ({ ...choices, [node.id]: event.target.value }))} />
-                <Button type="button" size="sm" variant="outline" aria-pressed={nodePortChoices[node.id] === "skip"}
-                  onClick={() => setNodePortChoices((choices) => ({ ...choices, [node.id]: choices[node.id] === "skip" ? "" : "skip" }))}>
-                  {nodePortChoices[node.id] === "skip" ? "Undo skip" : "Skip node"}
-                </Button>
-              </div>)}
-            </div>}
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/50 px-3 py-2.5 sm:col-span-2">
+              <div>
+                <Label className="font-medium">Include in subscriptions</Label>
+                <p className="text-xs text-muted-foreground">Turn off to keep this profile available only in the panel.</p>
+              </div>
+              <Switch checked={c.publishInSubscription !== false} onCheckedChange={(v) => set("publishInSubscription", v)} aria-label="Include in subscriptions" />
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-border/70 bg-background/50 px-3 py-2.5 sm:col-span-2">
+              <div>
+                <Label className="font-medium">Enabled</Label>
+                <p className="text-xs text-muted-foreground">Disabled configs are removed from subscriptions.</p>
+              </div>
+              <Switch checked={c.enabled} onCheckedChange={(v) => set("enabled", v)} aria-label="Enabled" />
+            </div>
+          </section>
 
+          </div>}
+          {step === 1 && <div className="space-y-4">
+            <section className="grid gap-4 rounded-xl border border-border/70 bg-card/60 p-4 sm:grid-cols-2">
+              <Field label="Security">
+                <Select value={c.security} onValueChange={(v) => changeSecurity(v as ConfigSecurity)}>
+                  <SelectTrigger aria-label="Security"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="tls">TLS</SelectItem>
+                    <SelectItem value="ntls">Non-TLS</SelectItem>
+                    <SelectItem value="reality">REALITY</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+            {global && c.security === "tls" && <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm sm:col-span-2">
+              <p className="font-medium">{c.host || c.sni ? "This profile has a shared TLS hostname override." : "Each selected node uses its own TLS domain and certificate."}</p>
+              {(c.host || c.sni) && <Button type="button" variant="link" className="h-auto p-0 text-xs"
+                onClick={() => setC((profile) => ({ ...profile, host: "", sni: "" }))}>Clear the saved shared TLS hostname</Button>}
+            </div>}
+            {(!global || c.security !== "tls" || !!c.host || !!c.sni) && <>
             {!reality && (
               <Field label="Relay host" error={err("host")}>
                 <DomainCombobox value={c.host} onChange={(v) => set("host", v)} options={options} placeholder={root || "host.example.com"} />
@@ -1082,15 +1166,89 @@ function NodeConfigDialog({
                 />
               </Field>
             )}
-            {c.transport !== "tcp" ? (
-              <Field label={c.transport === "grpc" ? "Service name" : "Path"} error={err("path")}>
-                <Input aria-label={c.transport === "grpc" ? "Service name" : "Path"} value={c.path} readOnly className="bg-muted/40 font-mono" />
-              </Field>
-            ) : reality && (
-              <Field label="Spider path">
-                <Input aria-label="Spider path" value={realityTcpSpiderPath(c.realitySpiderX)} readOnly className="bg-muted/40 font-mono" />
-              </Field>
+            </>}
+            </section>
+            {c.protocol === "trojan" && <p className="rounded-lg border bg-card/60 p-3 text-sm text-muted-foreground">
+              Trojan uses the account credential and the transport security selected above.
+            </p>}
+              {c.protocol === "vmess" && (
+                <Field label="VMess client cipher">
+                  <Select value={c.vmessCipher || "auto"} onValueChange={(v) => set("vmessCipher", v as NodeConfig["vmessCipher"])}>
+                    <SelectTrigger aria-label="VMess client cipher"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">Auto</SelectItem>
+                      <SelectItem value="aes-128-gcm">AES-128-GCM</SelectItem>
+                      <SelectItem value="chacha20-poly1305">ChaCha20-Poly1305</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+            {c.protocol === "vless" && (
+              <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <Label className="font-medium">VLESS post-quantum encryption</Label>
+                    <p className="text-xs text-muted-foreground">
+                      Generate a matching client and server pair with Xray or enter an existing pair. Enable this only for compatible clients.
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Switch
+                      checked={encOn}
+                      disabled={generatingEnc}
+                      onCheckedChange={(v) => {
+                        setEncOn(v);
+                        if (!v) setC((p) => ({ ...p, vlessEncryption: "", vlessDecryption: "" }));
+                      }}
+                      aria-label="VLESS post-quantum encryption"
+                    />
+                  </div>
+                </div>
+                {encOn && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {generationPicker}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="gap-1"
+                      disabled={generatingEnc || !generationSource}
+                      onClick={() => void generateEnc()}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      {generatingEnc ? "Generating…" : "Generate on " + (generationSource?.tag || generationSource?.id || "node")}
+                    </Button>
+                  </div>
+                )}
+                {encOn && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Client encryption (link)" error={err("vlessEncryption")}>
+                      <Input
+                        aria-label="VLESS client encryption"
+                        value={c.vlessEncryption ?? ""}
+                        onChange={(e) => set("vlessEncryption", e.target.value.trim())}
+                        placeholder="mlkem768x25519plus..."
+                        className="font-mono"
+                      />
+                    </Field>
+                    <Field label="Server decryption (inbound)" error={err("vlessDecryption")}>
+                      <Input
+                        aria-label="VLESS server decryption"
+                        type="password"
+                        value={c.vlessDecryption ?? ""}
+                        onChange={(e) => set("vlessDecryption", e.target.value.trim())}
+                        placeholder="mlkem768x25519plus..."
+                        className="font-mono"
+                      />
+                    </Field>
+                  </div>
+                )}
+              </div>
             )}
+            {(c.security === "tls" || reality) && <details className="rounded-lg border bg-background/55 p-3"
+              open={touched && Object.keys(errors).some((key) => /^(tls|ech)/.test(key)) ? true : undefined}>
+              <summary className="cursor-pointer text-sm font-medium">Advanced transport security</summary>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
             {(c.security === "tls" || reality) && (
               <Field label="Fingerprint">
                 <Select value={c.fingerprint || "chrome"} onValueChange={(v) => set("fingerprint", v)}>
@@ -1173,39 +1331,68 @@ function NodeConfigDialog({
                 )}
               </div>
             )}
-            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/50 px-3 py-2.5 sm:col-span-2">
-              <div>
-                <Label className="font-medium">Include in subscriptions</Label>
-                <p className="text-xs text-muted-foreground">Changes customer subscription exports. The profile can still be assigned and copied in the panel.</p>
               </div>
-              <Switch checked={c.publishInSubscription !== false} onCheckedChange={(v) => set("publishInSubscription", v)} aria-label="Include in subscriptions" />
-            </div>
-            <div className="flex items-center justify-between rounded-lg border border-border/70 bg-background/50 px-3 py-2.5 sm:col-span-2">
-              <div>
-                <Label className="font-medium">Enabled</Label>
-                <p className="text-xs text-muted-foreground">Disabled configs are removed from subscriptions.</p>
-              </div>
-              <Switch checked={c.enabled} onCheckedChange={(v) => set("enabled", v)} aria-label="Enabled" />
-            </div>
-          </section>
-
-          {c.security === "tls" && <ProfileCertificate node={row} global={global}
+            </details>}
+          {reality && (
+              <section className="space-y-4 rounded-xl border border-primary/25 bg-primary/5 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold">REALITY camouflage</h3>
+                    <p className="text-xs text-muted-foreground">The destination is checked from this node before saving.</p>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button type="button" size="sm" variant="outline" onClick={useCloudflare}>Use Cloudflare domain</Button>
+                    <Button type="button" size="sm" variant="ghost" className="gap-1" onClick={resetReality} disabled={!c.realityDefaultDest}>
+                      <RotateCcw className="h-3.5 w-3.5" /> Reset to default
+                    </Button>
+                  </div>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-2 sm:col-span-2">
+                    <Label>REALITY post-quantum signature</Label>
+                    <p className="text-xs text-muted-foreground">{c.realityMldsaSeed ? "ML-DSA-65 is enabled." : "ML-DSA-65 requires compatible clients and a suitable REALITY target certificate chain."}</p>
+                    <div className="flex flex-wrap gap-2">
+                      {generationPicker}
+                      <Button type="button" variant="outline" disabled={generatingKey || !generationSource} onClick={() => void generateProfileKey("mldsa65")}>
+                        {c.realityMldsaSeed ? "Regenerate ML-DSA-65 pair" : "Generate ML-DSA-65 pair"}
+                      </Button>
+                      {!!c.realityMldsaSeed && <Button type="button" variant="ghost" onClick={() => setC((draft) => ({ ...draft, realityMldsaSeed: "", realityMldsaVerify: "" }))}>Disable signature</Button>}
+                    </div>
+                  </div>
+                  <Field label="Minimum REALITY client version" error={err("realityMinClientVersion")}>
+                    <Input aria-label="Minimum REALITY client version" placeholder="Any" value={c.realityMinClientVersion ?? ""}
+                      onChange={(e) => set("realityMinClientVersion", e.target.value.trim())} />
+                  </Field>
+                  <Field label="Maximum REALITY client version" error={err("realityMaxClientVersion")}>
+                    <Input aria-label="Maximum REALITY client version" placeholder="Any" value={c.realityMaxClientVersion ?? ""}
+                      onChange={(e) => set("realityMaxClientVersion", e.target.value.trim())} />
+                  </Field>
+                  <Field label="Maximum clock difference (ms)" error={err("realityMaxTimeDiff")}>
+                    <Input type="number" min={0} max={300000} value={c.realityMaxTimeDiff ?? ""} placeholder="0 (off)"
+                      aria-label="Maximum REALITY clock difference" onChange={(e) => set("realityMaxTimeDiff", e.target.value === "" ? null : Number(e.target.value))} />
+                  </Field>
+                  <Field label="Dest (host:port)" error={err("realityDest")}>
+                    <Input aria-label="REALITY dest" value={c.realityDest ?? ""} onChange={(e) => { set("realityDest", e.target.value.trim().toLowerCase()); setDestError(""); }} className="font-mono" />
+                    {destError && <p className="text-xs text-destructive">{destError}</p>}
+                  </Field>
+                  <Field label="serverNames (comma separated)" error={err("realityServerNames")}>
+                    <Input
+                      aria-label="REALITY serverNames"
+                      value={(c.realityServerNames ?? []).join(", ")}
+                      onChange={(e) => set("realityServerNames", e.target.value.split(/[,\s]+/).map((x) => x.trim().toLowerCase()).filter(Boolean))}
+                      className="font-mono"
+                    />
+                  </Field>
+                </div>
+                <p className="rounded-lg border border-border/60 bg-background/50 px-3 py-2 text-xs text-muted-foreground">
+                  The node manages its REALITY X25519 key. Saving the profile preserves that key and its short IDs.
+                </p>
+              </section>
+          )}
+          {c.security === "tls" && !global && <ProfileCertificate node={row} global={global}
             hostname={c.sni || c.host} onUse={(name) => setC((profile) => ({ ...profile, sni: name }))} />}
-          {assignmentAccounts && <section className="space-y-2 rounded-xl border border-border/70 bg-card/60 p-4">
-            <Label>Assign to an existing account</Label>
-            <Select value={selectedAccount?.id ?? "none"} onValueChange={setAssignmentId}>
-              <SelectTrigger aria-label="Assign to an existing account"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">Leave unassigned</SelectItem>
-                {eligibleAccounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.username}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">Eligible accounts use this protocol and are assigned to this node.</p>
-          </section>}
-          <details id={`${sectionId}-transport`} className="rounded-xl border border-border/70 bg-card/60 p-4"
-            open={touched && errors.advancedTransport ? true : undefined}>
-            <summary className="cursor-pointer text-sm font-semibold">Advanced Xray options</summary>
-            <div className="mt-4 space-y-4">
+          </div>}
+          {step === 2 && <div className="space-y-4">
           <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
             <div>
               <h3 className="text-sm font-semibold">Transport options</h3>
@@ -1283,18 +1470,6 @@ function NodeConfigDialog({
               </div>
             </details>
             <div className="grid gap-3 sm:grid-cols-2">
-              {c.protocol === "vmess" && (
-                <Field label="VMess client cipher">
-                  <Select value={c.vmessCipher || "auto"} onValueChange={(v) => set("vmessCipher", v as NodeConfig["vmessCipher"])}>
-                    <SelectTrigger aria-label="VMess client cipher"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="auto">Auto</SelectItem>
-                      <SelectItem value="aes-128-gcm">AES-128-GCM</SelectItem>
-                      <SelectItem value="chacha20-poly1305">ChaCha20-Poly1305</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              )}
               {c.transport === "ws" && (
                 <Field label="WebSocket heartbeat (seconds)" error={err("wsHeartbeatPeriod")}>
                   <Input aria-label="WebSocket heartbeat" type="number" min={0} max={600} placeholder="0 (off)" value={c.wsHeartbeatPeriod ?? ""}
@@ -1354,78 +1529,11 @@ function NodeConfigDialog({
                 </Field>
               )}
             </div>
-            {c.protocol === "vless" && (
-              <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <Label className="font-medium">VLESS encryption</Label>
-                    <p className="text-xs text-muted-foreground">
-                      This listener requires a matching encryption value in customer links and a decryption value on each serving node. Turn it on to generate or enter a pair.
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Switch
-                      checked={encOn}
-                      disabled={generatingEnc}
-                      onCheckedChange={(v) => {
-                        setEncOn(v);
-                        if (!v) setC((p) => ({ ...p, vlessEncryption: "", vlessDecryption: "" }));
-                        else if (!global && generationSource && !c.vlessEncryption) void generateEnc();
-                      }}
-                      aria-label="VLESS encryption"
-                    />
-                  </div>
-                </div>
-                {encOn && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    {generationPicker}
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="gap-1"
-                      disabled={generatingEnc || !generationSource}
-                      onClick={() => void generateEnc()}
-                    >
-                      <KeyRound className="h-3.5 w-3.5" />
-                      {generatingEnc ? "Generating…" : global ? "Generate on selected node" : "Generate on " + row.id}
-                    </Button>
-                  </div>
-                )}
-                {encOn && (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label="Client encryption (link)" error={err("vlessEncryption")}>
-                      <Input
-                        aria-label="VLESS client encryption"
-                        value={c.vlessEncryption ?? ""}
-                        onChange={(e) => set("vlessEncryption", e.target.value.trim())}
-                        placeholder="mlkem768x25519plus..."
-                        className="font-mono"
-                      />
-                    </Field>
-                    <Field label="Server decryption (inbound)" error={err("vlessDecryption")}>
-                      <Input
-                        aria-label="VLESS server decryption"
-                        type="password"
-                        value={c.vlessDecryption ?? ""}
-                        onChange={(e) => set("vlessDecryption", e.target.value.trim())}
-                        placeholder="mlkem768x25519plus..."
-                        className="font-mono"
-                      />
-                    </Field>
-                  </div>
-                )}
-              </div>
-            )}
           </section>
 
-          <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
-            <div>
-              <h3 className="text-sm font-semibold">Inbound core options</h3>
-              <p className="text-xs text-muted-foreground">
-                Written into this config's Xray inbound. Default leaves the node's existing behavior unchanged.
-              </p>
-            </div>
+          <details className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4"
+            open={touched && Object.keys(errors).some((key) => /^(sniffing|sockopt|allocate)/.test(key)) ? true : undefined}>
+            <summary className="cursor-pointer text-sm font-semibold">Sniffing, socket options, and allocation</summary>
             <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
               <div>
                 <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Sniffing</h4>
@@ -1650,7 +1758,7 @@ function NodeConfigDialog({
                 )}
               </div>
             </div>
-          </section>
+          </details>
 
           {c.transport !== "xhttp" ? (
             <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
@@ -1769,64 +1877,70 @@ function NodeConfigDialog({
             </section>
           )}
 
-          {reality && (
-              <section className="space-y-4 rounded-xl border border-primary/25 bg-primary/5 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold">REALITY camouflage</h3>
-                    <p className="text-xs text-muted-foreground">The destination is checked from this node before saving.</p>
-                  </div>
-                  <div className="flex gap-2">
-                    <Button type="button" size="sm" variant="outline" onClick={useCloudflare}>Use Cloudflare domain</Button>
-                    <Button type="button" size="sm" variant="ghost" className="gap-1" onClick={resetReality} disabled={!c.realityDefaultDest}>
-                      <RotateCcw className="h-3.5 w-3.5" /> Reset to default
-                    </Button>
-                  </div>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-2 sm:col-span-2">
-                    <Label>REALITY post-quantum signature</Label>
-                    <p className="text-xs text-muted-foreground">{c.realityMldsaSeed ? "ML-DSA-65 is enabled." : "ML-DSA-65 requires compatible clients and a suitable REALITY target certificate chain."}</p>
-                    <div className="flex flex-wrap gap-2">
-                      {generationPicker}
-                      <Button type="button" variant="outline" disabled={generatingKey || !generationSource} onClick={() => void generateProfileKey("mldsa65")}>
-                        {c.realityMldsaSeed ? "Regenerate ML-DSA-65 pair" : "Generate ML-DSA-65 pair"}
-                      </Button>
-                      {!!c.realityMldsaSeed && <Button type="button" variant="ghost" onClick={() => setC((draft) => ({ ...draft, realityMldsaSeed: "", realityMldsaVerify: "" }))}>Disable signature</Button>}
+          </div>}
+          {step === 3 && <div className="space-y-4">
+            <section className="space-y-3 rounded-xl border border-border/70 bg-card/60 p-4">
+              <h3 className="text-sm font-semibold">Deployment</h3>
+              {global ? <>
+                <Select value={c.targetNodeIds === undefined ? "all" : "selected"} onValueChange={(mode) =>
+                  set("targetNodeIds", mode === "all" ? undefined : selectedNodes.map(nodeRef))}>
+                  <SelectTrigger aria-label="Node deployment scope"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All nodes, including future nodes</SelectItem>
+                    <SelectItem value="selected">Selected nodes only</SelectItem>
+                  </SelectContent>
+                </Select>
+                {c.targetNodeIds !== undefined && <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-muted-foreground">{selectedNodes.length} of {deployableNodes.length} selected</span>
+                    <div className="flex gap-1">
+                      <Button type="button" variant="ghost" size="sm" onClick={() => set("targetNodeIds", deployableNodes.map(nodeRef))}>Select all</Button>
+                      <Button type="button" variant="ghost" size="sm" onClick={() => set("targetNodeIds", [])}>Clear</Button>
                     </div>
                   </div>
-                  <Field label="Minimum REALITY client version" error={err("realityMinClientVersion")}>
-                    <Input aria-label="Minimum REALITY client version" placeholder="Any" value={c.realityMinClientVersion ?? ""}
-                      onChange={(e) => set("realityMinClientVersion", e.target.value.trim())} />
-                  </Field>
-                  <Field label="Maximum REALITY client version" error={err("realityMaxClientVersion")}>
-                    <Input aria-label="Maximum REALITY client version" placeholder="Any" value={c.realityMaxClientVersion ?? ""}
-                      onChange={(e) => set("realityMaxClientVersion", e.target.value.trim())} />
-                  </Field>
-                  <Field label="Maximum clock difference (ms)" error={err("realityMaxTimeDiff")}>
-                    <Input type="number" min={0} max={300000} value={c.realityMaxTimeDiff ?? ""} placeholder="0 (off)"
-                      aria-label="Maximum REALITY clock difference" onChange={(e) => set("realityMaxTimeDiff", e.target.value === "" ? null : Number(e.target.value))} />
-                  </Field>
-                  <Field label="Dest (host:port)" error={err("realityDest")}>
-                    <Input aria-label="REALITY dest" value={c.realityDest ?? ""} onChange={(e) => { set("realityDest", e.target.value.trim().toLowerCase()); setDestError(""); }} className="font-mono" />
-                    {destError && <p className="text-xs text-destructive">{destError}</p>}
-                  </Field>
-                  <Field label="serverNames (comma separated)" error={err("realityServerNames")}>
-                    <Input
-                      aria-label="REALITY serverNames"
-                      value={(c.realityServerNames ?? []).join(", ")}
-                      onChange={(e) => set("realityServerNames", e.target.value.split(/[,\s]+/).map((x) => x.trim().toLowerCase()).filter(Boolean))}
-                      className="font-mono"
-                    />
-                  </Field>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                  {deployableNodes.map((node) => <label key={node.id} className="flex min-w-0 items-center gap-3 rounded-lg border bg-background/50 p-3">
+                    <Checkbox checked={globalProfileTargets(c, node.id, node.uuid)} onCheckedChange={(checked) =>
+                      set("targetNodeIds", checked ? [...(c.targetNodeIds ?? []), nodeRef(node)] :
+                        (c.targetNodeIds ?? []).filter((id) => id !== node.id && id !== node.uuid))} />
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-medium">{node.tag || node.id}</span>
+                      <span className="block truncate text-xs text-muted-foreground">{node.vpnDomain || node.id}</span>
+                    </span>
+                  </label>)}
+                  </div>
+                </>}
+                {selectionError && <p className="text-xs text-destructive" role="alert">{selectionError}</p>}
+              </> : <p className="text-sm text-muted-foreground">{row.tag || row.id}{row.vpnDomain ? ` · ${row.vpnDomain}` : ""}</p>}
+            </section>
+            {conflicts.length > 0 && <div className="space-y-3 rounded-lg border p-3 sm:col-span-2">
+              <h4 className="text-sm font-semibold">Per-node port resolution</h4>
+              {conflicts.map(({ node, message, issue }) => <div key={node.id} className="grid items-center gap-2 sm:grid-cols-[1fr_9rem_auto]">
+                <div>
+                  <p className="text-sm font-medium">{node.tag || node.id}</p>
+                  <p className={issue ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{issue || message}</p>
                 </div>
-                <p className="rounded-lg border border-border/60 bg-background/50 px-3 py-2 text-xs text-muted-foreground">
-                  The node manages its REALITY X25519 key. Saving the profile preserves that key and its short IDs.
-                </p>
-              </section>
-          )}
-            </div>
-          </details>
+                <Input type="number" min={1} max={65535} aria-label={`Port for ${node.tag || node.id}`} placeholder="New port"
+                  value={nodePortChoices[node.id] === "skip" ? "" : nodePortChoices[node.id] ?? ""}
+                  onChange={(event) => setNodePortChoices((choices) => ({ ...choices, [node.id]: event.target.value }))} />
+                <Button type="button" size="sm" variant="outline" aria-pressed={nodePortChoices[node.id] === "skip"}
+                  onClick={() => setNodePortChoices((choices) => ({ ...choices, [node.id]: choices[node.id] === "skip" ? "" : "skip" }))}>
+                  {nodePortChoices[node.id] === "skip" ? "Undo skip" : "Skip node"}
+                </Button>
+              </div>)}
+            </div>}
+
+          {assignmentAccounts && <section className="space-y-2 rounded-xl border border-border/70 bg-card/60 p-4">
+            <Label>Assign to an existing account</Label>
+            <Select value={selectedAccount?.id ?? "none"} onValueChange={setAssignmentId}>
+              <SelectTrigger aria-label="Assign to an existing account"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">Leave unassigned</SelectItem>
+                {eligibleAccounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.username}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">Eligible accounts use this protocol and are assigned to this node.</p>
+          </section>}
           {linked.length > 0 && <label className="flex items-start gap-3 rounded-xl border p-4">
             <Checkbox checked={syncLinked} onCheckedChange={(value) => setSyncLinked(value === true)} className="mt-0.5" />
             <span>
@@ -1853,28 +1967,47 @@ function NodeConfigDialog({
               <p className="text-xs text-muted-foreground">Copies are created on new targets. Use a global profile for shared updates and node overrides. Profiles with managed keys use the global assignment flow.</p>
             </section>
           )}
-        </div>
-        {routeCheck?.version === routeVersion && <div className="max-h-36 space-y-2 overflow-y-auto border-t px-6 py-3 text-xs" aria-live="polite">
+          </div>}
+          {step === 4 && <section className="space-y-4 rounded-xl border border-border/70 bg-card/60 p-4">
+            <h3 className="font-semibold">{c.name.trim() || "Unnamed profile"}</h3>
+            <dl className="grid gap-3 text-sm sm:grid-cols-2">
+              <div><dt className="text-muted-foreground">Connection</dt><dd>{c.protocol.toUpperCase()} · {TRANSPORT_LABEL[c.transport]} · {SECURITY_LABEL[c.security]}</dd></div>
+              <div><dt className="text-muted-foreground">Port</dt><dd className="font-mono">{c.port || "—"}</dd></div>
+              <div><dt className="text-muted-foreground">Nodes</dt><dd>{activeNodes.map((node) => node.tag || node.id).join(", ") || "No active nodes"}</dd></div>
+              <div><dt className="text-muted-foreground">Client protection</dt><dd>{c.protocol === "vless" && encOn ? "VLESS post-quantum encryption" : c.protocol === "vmess" ? `VMess cipher · ${c.vmessCipher || "auto"}` : SECURITY_LABEL[c.security]}</dd></div>
+            </dl>
+            {global && c.security === "tls" && !c.host && !c.sni && <p className="text-sm text-muted-foreground">Each node uses its own TLS domain and certificate.</p>}
+            {!c.enabled && <p className="text-sm text-muted-foreground">This profile will be saved as disabled.</p>}
+          </section>}
+        {step === 4 && routeCheck?.version === routeVersion && <div className="max-h-36 space-y-2 overflow-y-auto border-t px-6 py-3 text-xs" aria-live="polite">
           {!routeCheck.rows.length && <p>No active node will receive this profile yet.</p>}
           {routeCheck.rows.map((result) => <div key={result.nodeId}>
             <p className="font-medium">{result.nodeId} · port {result.port} · {result.errors.length ? "Needs attention" : "Validation passed"}</p>
             {result.errors.map((error, index) => <p key={index} className="text-destructive">{error}</p>)}
             {result.routes.map((route, index) => <p key={index} className="text-muted-foreground">{route.match} → {route.target}</p>)}
-            {global && result.errors.length > 0 && <Button type="button" variant="link" size="sm" onClick={() =>
-              setNodePortChoices((choices) => ({ ...choices, [result.nodeId]: "skip" }))}>Skip {result.nodeId}</Button>}
+            {global && result.errors.length > 0 && <div className="flex flex-wrap gap-1">
+              {result.errors.some((error) => /port \d+ is in use/i.test(error)) &&
+                <Button type="button" variant="link" size="sm" onClick={() => goToStep(3)}>Change node port</Button>}
+              <Button type="button" variant="link" size="sm" onClick={() =>
+                setNodePortChoices((choices) => ({ ...choices, [result.nodeId]: "skip" }))}>Skip {result.nodeId}</Button>
+            </div>}
           </div>)}
         </div>}
-        <DialogFooter id={`${sectionId}-delivery`} className="sticky bottom-0 border-t border-border/70 bg-popover px-4 py-4 sm:px-6">
-          <div className="mr-auto text-xs text-muted-foreground">
-            {row.id} · port {c.port || "—"} · {c.enabled ? "enabled" : "disabled"}
+        </div>
+        <DialogFooter className="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-popover px-3 py-3 sm:px-6">
+          <Button type="button" variant="outline" disabled={busy} onClick={() => step === 0 ? onClose() : goToStep(step - 1)}>
+            {step === 0 ? "Cancel" : "Back"}
+          </Button>
+          <div className="flex flex-wrap gap-2">
+            {step === 4 ? <>
+              <Button type="button" variant="outline" onClick={() => void checkRoutes()} disabled={busy || !!selectionError || Object.keys(errors).length > 0}>
+                {checkingRoutes ? "Checking…" : "Check routes"}
+              </Button>
+              <Button type="button" onClick={() => void save()} disabled={busy}>
+                {saving ? "Saving…" : checkingRoutes ? "Validating…" : "Save profile"}
+              </Button>
+            </> : <Button type="button" disabled={busy} onClick={() => goToStep(step + 1)}>Continue</Button>}
           </div>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button type="button" variant="outline" onClick={() => void checkRoutes()} disabled={checkingRoutes || saving}>
-            {checkingRoutes ? "Checking…" : "Check routes"}
-          </Button>
-          <Button type="button" onClick={() => void save()} disabled={saving || checkingRoutes || findingPort}>
-            {saving ? "Saving…" : checkingRoutes ? "Validating…" : "Save profile"}
-          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

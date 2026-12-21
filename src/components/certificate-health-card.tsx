@@ -29,7 +29,7 @@ export function CertificateHealthCard({ node, rootDomain }: { node: NodeRow; roo
     queryFn: () => req<CertificateHealth | null>(`/certificates/health?node=${encodeURIComponent(id)}`),
     refetchInterval: 60_000,
   });
-  const configs = listNodeConfigs(node.id).filter((profile) => profile.security === "tls" && profile.enabled);
+  const configs = listNodeConfigs(node.id, node.uuid).filter((profile) => profile.security === "tls" && profile.enabled);
   const roots = getProtoRoots(node.id);
   const addresses = getSlotDomains(node.id);
   const slotOptions = getSlotOptsMap(node.id);

@@ -67,32 +67,20 @@ function LoginPage() {
       <div aria-hidden className="pointer-events-none absolute inset-0 app-canvas" />
       <div aria-hidden className="pointer-events-none absolute inset-0 grid-lines opacity-70" />
 
-      <div className="relative grid min-h-screen lg:grid-cols-[1.08fr_1fr]">
-        <section className="relative hidden items-center justify-center overflow-hidden border-r border-border bg-black px-12 lg:flex">
-          <div aria-hidden className="absolute inset-x-0 bottom-0 h-2/3 bg-[radial-gradient(ellipse_at_bottom,#2d0b49,transparent_70%)]" />
-          <div className="relative w-full max-w-md">
-            <img src={brandWordmark} alt="ReignovaX VPN" className="block h-auto w-full" fetchPriority="high" />
-            <p className="mt-8 border-t border-white/15 pt-5 text-sm text-white/65">
-              Manage VPN accounts, nodes, routing, and billing in one console.
-            </p>
-          </div>
-        </section>
-
-        {/* Sign-in */}
-        <section className="relative flex items-center justify-center px-5 py-10 sm:px-10">
-          <div className="w-full max-w-[400px]">
-            <div className="mb-8 rounded-xl bg-black p-4 lg:hidden">
-              <img src={brandWordmark} alt="ReignovaX VPN" className="h-auto w-full max-w-60" />
-            </div>
-
-            <h1 className="font-display text-3xl font-semibold tracking-tight text-foreground">Sign in</h1>
+      <div className="relative grid min-h-dvh place-items-center px-5 py-10">
+        <section className="w-full max-w-[410px]">
+          <div className="panel relative overflow-hidden px-6 py-8 sm:px-9 sm:py-10">
+            <div aria-hidden className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-primary to-transparent" />
+            <img src={brandWordmark} alt="ReignovaX VPN" className="mb-8 h-auto w-44 rounded-lg bg-black p-2" fetchPriority="high" />
+            <h1 className="font-display text-2xl font-semibold tracking-tight">Sign in</h1>
+            <p className="mt-1.5 text-sm text-muted-foreground">Access your operator console.</p>
 
             <form
-              className="mt-8 space-y-5 rounded-2xl border border-border/60 bg-card/30 p-5 shadow-[0_28px_70px_-48px_rgba(0,0,0,0.9)] backdrop-blur-sm sm:p-6"
-              onSubmit={(e) => { e.preventDefault(); login.mutate(); }}
+              className="mt-7 space-y-5"
+              onSubmit={(e) => { e.preventDefault(); if (!login.isPending) login.mutate(); }}
             >
               <div className="space-y-2">
-                <Label htmlFor="u" className="text-[11.5px] font-medium text-foreground">Username</Label>
+                <Label htmlFor="u" className="text-[13px] font-medium text-foreground">Username</Label>
                 <Input
                   id="u"
                   autoComplete="username"
@@ -104,7 +92,7 @@ function LoginPage() {
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="p" className="text-[11.5px] font-medium text-foreground">Password</Label>
+                <Label htmlFor="p" className="text-[13px] font-medium text-foreground">Password</Label>
                 <div className="relative"><Input
                   id="p"
                   type={showPassword ? "text" : "password"}
@@ -143,7 +131,7 @@ function LoginPage() {
             </form>
 
             <p className="mt-6 text-center text-[11px] text-muted-foreground">
-              Protected by panel session auth · admin access only
+              Administrator access only
             </p>
           </div>
         </section>

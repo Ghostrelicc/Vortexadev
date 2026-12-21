@@ -70,9 +70,9 @@ function ConfigsPage() {
         )}
       </SectionCard>
 
-      {row && <BuiltinConfigsCard key={`builtin:${global ? GLOBAL_CONFIG_SCOPE : row.id}`} row={row} global={global} />}
       {row && <NodeConfigsCard key={`custom:${global ? GLOBAL_CONFIG_SCOPE : row.id}:${host ?? ""}`} row={row} global={global}
         initialHost={!global ? host : undefined} onInitialHostUsed={() => void navigate({ search: { node: row.id }, replace: true })} />}
+      {row && <BuiltinConfigsCard key={`builtin:${global ? GLOBAL_CONFIG_SCOPE : row.id}`} row={row} global={global} />}
     </PageBody>
   );
 }

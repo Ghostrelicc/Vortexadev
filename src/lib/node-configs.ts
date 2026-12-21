@@ -69,6 +69,7 @@ export interface NodeConfig {
   realityDefaultServerNames?: string[];
   groupId?: string;
   fleetGlobal?: boolean;
+  targetNodeIds?: string[];
   localOverrides?: (keyof NodeConfig)[];
   localTransportOverrides?: string[];
   directFrontend?: boolean;
@@ -108,7 +109,7 @@ export function redactProfileSecrets(value: unknown): unknown {
   ]));
 }
 
-const CONFIG_METADATA = new Set<keyof NodeConfig>(["id", "nodeId", "groupId", "createdAt", "updatedAt", "fleetGlobal", "localOverrides", "localTransportOverrides"]);
+const CONFIG_METADATA = new Set<keyof NodeConfig>(["id", "nodeId", "groupId", "createdAt", "updatedAt", "fleetGlobal", "targetNodeIds", "localOverrides", "localTransportOverrides"]);
 
 export function changedConfigFields(before: NodeConfig, after: NodeConfig): (keyof NodeConfig)[] {
   const changed = new Set((Object.keys(after) as (keyof NodeConfig)[]).filter((field) =>
@@ -138,10 +139,16 @@ export function mergeGlobalProfile(nodeId: string, template: NodeConfig, local?:
   return { ...merged, ...normalizeConfig(nodeId, merged), fleetGlobal: true, localOverrides: overrides };
 }
 
-export function effectiveNodeConfigs(nodeId: string, local: NodeConfig[], global: NodeConfig[]): NodeConfig[] {
+export function globalProfileTargets(profile: Pick<NodeConfig, "targetNodeIds">, nodeId: string, nodeUuid?: string): boolean {
+  return profile.targetNodeIds === undefined || profile.targetNodeIds.includes(nodeId) ||
+    (!!nodeUuid && profile.targetNodeIds.includes(nodeUuid));
+}
+
+export function effectiveNodeConfigs(nodeId: string, local: NodeConfig[], global: NodeConfig[], nodeUuid?: string): NodeConfig[] {
   const result = local.filter((profile) => !profile.localOverrides?.length);
   const byId = new Map(local.map((profile) => [profile.id, profile]));
   const inherited = global.flatMap((config) => {
+    if (!globalProfileTargets(config, nodeId, nodeUuid)) return [];
     const override = byId.get(config.id);
     return override && !override.localOverrides?.length ? [] : [mergeGlobalProfile(nodeId, config, override)];
   });
@@ -313,8 +320,8 @@ export function effectiveSni(c: Pick<NodeConfig, "sni" | "host">, rootDomain: st
   return (c.sni || c.host || rootDomain || "").trim();
 }
 
-export function effectiveHost(c: Pick<NodeConfig, "host" | "address">, rootDomain: string): string {
-  return (c.host || c.address || rootDomain || "").trim();
+export function effectiveHost(c: Pick<NodeConfig, "host" | "address"> & Partial<Pick<NodeConfig, "security" | "fleetGlobal">>, rootDomain: string): string {
+  return (c.host || (c.fleetGlobal && c.security === "tls" ? rootDomain : "") || c.address || rootDomain || "").trim();
 }
 
 const NAME_RE = /^[\p{L}\p{N} ._\-()]+$/u;
@@ -1058,6 +1065,9 @@ export function normalizeConfig(nodeId: string, r: Partial<NodeConfig>): NodeCon
     if (out.localOverrides.includes("advancedTransport") && r.localTransportOverrides) {
       out.localTransportOverrides = transportOverridePaths(r.localTransportOverrides);
     }
+  }
+  if (Array.isArray(r.targetNodeIds)) {
+    out.targetNodeIds = [...new Set(r.targetNodeIds.filter((id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id)))];
   }
   if (security === "tls" && out.echMode === "node") {
     out.echServerKey = r.echServerKey === PROFILE_SECRET_STORED ? PROFILE_SECRET_STORED : (typeof r.echServerKey === "string" && /^[A-Za-z0-9+/]{8,4096}={0,2}$/.test(r.echServerKey) ? r.echServerKey : "");

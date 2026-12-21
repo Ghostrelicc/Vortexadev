@@ -10,7 +10,7 @@ import {
 
 import { clearSessionCache } from "@/lib/session";
 import { BuildInfoDialog } from "@/components/build-info-dialog";
-import { BrandLinks } from "@/components/brand-links";
+import { NotificationInbox } from "@/components/notification-inbox";
 import { RouteProgress } from "@/components/route-progress";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { CommandPalette, useCommandPalette, type PaletteGroup } from "@/components/command-palette";
@@ -225,33 +225,52 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const qc = useQueryClient();
   const { data: me } = useQuery({ queryKey: ["me"], queryFn: () => api.auth.me(), staleTime: Infinity });
-  const { data: alerts } = useQuery({ queryKey: ["alerts"], queryFn: () => api.alerts.list(), refetchInterval: 60000 });
-  const unread = (alerts ?? []).filter((a) => !a.acknowledged).length;
+  const alertQuery = useQuery({
+    queryKey: ["alerts"], queryFn: () => api.alerts.list(), staleTime: 25_000, refetchInterval: 30_000,
+  });
+  const openAlerts = (alertQuery.data ?? []).filter(a => !a.acknowledged);
+  const unread = openAlerts.length;
   const supportFeed = useRealtime(["support.changed"], () => {
-    void qc.invalidateQueries({ queryKey: ["support"] });
+    void qc.invalidateQueries({ queryKey: ["support"] }, { cancelRefetch: false });
   });
-  const { data: supportInbox } = useQuery({
-    queryKey: ["support", "threads"], queryFn: () => api.support.threads(),
-    refetchInterval: supportFeed.connected ? 30_000 : 5000,
+  const inbox = useQuery({
+    queryKey: ["support", "unread"], queryFn: () => api.support.unread(),
+    refetchInterval: supportFeed.connected ? 60_000 : 12_000,
   });
-  const unreadSupport = supportInbox?.threads.filter((thread) => thread.unread > 0).length ?? 0;
+  const unreadSupport = inbox.data?.count ?? 0;
   useEffect(() => {
-    if (supportFeed.connected) void qc.invalidateQueries({ queryKey: ["support"] });
+    if (supportFeed.connected) void qc.invalidateQueries({ queryKey: ["support"] }, { cancelRefetch: false });
   }, [qc, supportFeed.connected]);
-  const { data: pendingPayments } = useQuery({ queryKey: ["payments", "pending"], queryFn: () => api.payments.list("pending"), refetchInterval: 10_000 });
-  const pendingCount = (pendingPayments ?? []).length;
+  const pending = useQuery({
+    queryKey: ["payments", "pending-summary"], queryFn: () => api.payments.pendingSummary(),
+    enabled: !isBasic, refetchInterval: 15_000, staleTime: 12_000,
+  });
+  const pendingCount = isBasic ? 0 : pending.data?.count ?? 0;
   const previousPending = useRef<Set<string> | null>(null);
   useEffect(() => {
-    if (!pendingPayments) return;
-    const ids = new Set(pendingPayments.map((payment) => payment.id));
-    if (previousPending.current) {
-      const incoming = pendingPayments.filter((payment) => !previousPending.current?.has(payment.id));
-      if (incoming.length) toast.info(incoming.length === 1 ? "New payment proof to review" : `${incoming.length} new payments to review`, {
+    if (!pending.data?.latest || isBasic) return;
+    const ids = new Set(pending.data.latest);
+    if (previousPending.current && pending.data.latest[0] && !previousPending.current.has(pending.data.latest[0])) {
+      toast.info("💳 New payment to review", {
+        id: "payments-review", description: "Check the payment proof before approving the order.",
         action: { label: "Review", onClick: () => void navigate({ to: "/payments" }) },
       });
     }
     previousPending.current = ids;
-  }, [navigate, pendingPayments]);
+  }, [navigate, pending.data, isBasic]);
+  const previousCritical = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!alertQuery.data) return;
+    const critical = alertQuery.data.filter(a => !a.acknowledged && a.level === "critical");
+    const incoming = critical.filter(a => !previousCritical.current?.has(a.id));
+    if (previousCritical.current && incoming.length) {
+      toast.error(incoming.length === 1 ? "🚨 " + (incoming[0].source || "System alert") : "🚨 " + incoming.length + " critical alerts", {
+        id: "critical-alerts", description: incoming[0].message,
+        action: { label: "Review", onClick: () => void navigate({ to: "/alerts" }) },
+      });
+    }
+    previousCritical.current = new Set(critical.map(a => a.id));
+  }, [alertQuery.data, navigate]);
 
   const logout = useMutation({
     onError: (e: Error) => toast.error(e?.message || "Action failed"),
@@ -281,13 +300,24 @@ export function AppShell({ children }: { children: ReactNode }) {
   const currentGroup = visibleGroups.find((g) => g.items.some((i) => active(i.to)));
   const pageLabel = pathname === "/wallet-tracks" ? "Wallet ledger" : pathname === "/update" ? "Updates" : current?.label ?? "Overview";
 
-  // The palette is also the fast path to a specific account or node. Load each
-  // list only when it is opened (accounts are already cached from login).
+  const [term, setTerm] = useState("");
+  const [prefix, setPrefix] = useState("");
+  useEffect(() => {
+    if (!palette.open) {
+      setTerm("");
+      setPrefix("");
+      return;
+    }
+    const timer = setTimeout(() => setPrefix(term.trim().toLowerCase()), 220);
+    return () => clearTimeout(timer);
+  }, [term, palette.open]);
   const { data: paletteAccounts = [] } = useQuery({
-    queryKey: ["accounts"],
-    queryFn: () => api.accounts.list(),
+    queryKey: ["account-search", prefix],
+    queryFn: () => api.accounts.search(prefix),
     enabled: palette.open,
-    staleTime: 60_000,
+    staleTime: 0,
+    gcTime: 30_000,
+    retry: false,
   });
   const { data: paletteNodes = [] } = useQuery({
     queryKey: ["palette-nodes"],
@@ -299,8 +329,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     const out: PaletteGroup[] = [...visibleGroups];
     if (paletteAccounts.length) {
       out.push({
-        label: "Accounts",
-        items: paletteAccounts.slice(0, 80).map((a) => ({
+        label: prefix ? "Matching accounts" : "Recent accounts",
+        items: paletteAccounts.map((a) => ({
+          id: a.id,
           to: "/accounts/$id",
           label: a.username || a.id,
           icon: Users,
@@ -311,8 +342,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
     if (paletteNodes.length) {
       out.push({
-        label: "Nodes",
-        items: paletteNodes.slice(0, 40).map((n) => ({
+        label: "Servers",
+        items: paletteNodes.filter(n => !prefix || [n.id,n.tag,n.country,n.ip,n.panelDomain].some(v => v?.toLowerCase().includes(prefix))).slice(0, 40).map((n) => ({
+          id: n.id,
           to: "/nodes/$id",
           label: n.id,
           icon: Server,
@@ -322,7 +354,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       });
     }
     return out;
-  }, [visibleGroups, paletteAccounts, paletteNodes, navigate]);
+  }, [visibleGroups, paletteAccounts, paletteNodes, navigate, prefix]);
 
   return (
     <div className="app-canvas relative min-h-screen text-foreground selection:bg-primary/20 selection:text-foreground">
@@ -334,7 +366,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         Skip to content
       </a>
       <RouteProgress />
-      <CommandPalette groups={paletteGroups} open={palette.open} onOpenChange={palette.setOpen} />
+      <CommandPalette onSearch={setTerm} groups={paletteGroups} open={palette.open} onOpenChange={palette.setOpen} />
 
       {/* Sidebar */}
       <aside
@@ -342,20 +374,20 @@ export function AppShell({ children }: { children: ReactNode }) {
         aria-hidden={!desktopNav && !open}
         inert={!desktopNav && !open}
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex flex-col bg-sidebar/95 backdrop-blur-2xl transition-[width,transform]",
+          "fixed inset-y-0 left-0 z-40 flex flex-col bg-sidebar transition-[width,transform]",
           collapsed ? "lg:w-[64px] w-[244px]" : "w-[244px]",
           " border-r border-sidebar-border/70 text-sidebar-foreground transition-transform duration-250 ease-in-out lg:translate-x-0",
           open ? "translate-x-0 elev-float" : "-translate-x-full",
         )}
       >
         {/* Brand */}
-        <div className="flex h-16 shrink-0 items-center gap-3 px-5">
+        <div className="flex h-16 shrink-0 items-center gap-2.5 border-b border-sidebar-border px-4">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-black ring-1 ring-sidebar-border">
-            <img src={brand.logoUrl} alt="" className="h-full w-full object-contain p-1.5" />
+            <img src={brand.logoUrl} alt="" className="h-full w-full object-contain p-0.5" />
           </div>
           <div className={cn("min-w-0 leading-tight", collapsed && "lg:hidden")}>
             <div className="truncate font-display text-[15px] font-semibold tracking-tight text-foreground">{brand.name}</div>
-            <div className="stat-label mt-0.5 truncate text-[9px] tracking-[0.14em] text-muted-foreground/70">Operator console</div>
+            <div className="truncate text-[11px] text-muted-foreground">Operator console</div>
           </div>
           <Button
             ref={closeNavRef}
@@ -370,10 +402,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
 
         {/* Navigation — flat sections, no accordion */}
-        <nav aria-label="Main navigation" className="flex-1 space-y-6 overflow-y-auto px-3 pb-5 pt-1 scrollbar-thin">
+        <nav aria-label="Main navigation" className="flex-1 space-y-4 overflow-y-auto px-3 pb-5 pt-5 scrollbar-thin">
           {visibleGroups.map((g) => (
             <div key={g.label} className="space-y-1">
-              <div className={cn("px-2.5 pb-1 stat-label", collapsed && "lg:hidden")}>{g.label}</div>
+              <div className={cn("px-2.5 pb-1 stat-label text-[10px] font-semibold tracking-widest", collapsed && "lg:hidden")}>{g.label === "Overview" ? "Workspace" : g.label}</div>
               <div className="flex flex-col gap-0.5">
                 {g.items.map((item) => {
                   const isActive = active(item.to);
@@ -390,8 +422,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
                         collapsed && "lg:justify-center lg:px-0",
                         isActive
-                          ? "bg-primary/12 font-medium text-foreground ring-1 ring-inset ring-primary/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
-                          : "text-sidebar-foreground/75 hover:bg-sidebar-accent/50 hover:text-foreground",
+                          ? "bg-primary/10 font-semibold text-primary"
+                          : "text-sidebar-foreground/90 hover:bg-sidebar-accent/80 hover:text-foreground",
                       )}
                     >
                       {isActive && (
@@ -406,7 +438,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                         <Badge className={cn(collapsed && "lg:hidden")} variant="destructive" size="xs">{unread > 99 ? "99+" : unread}</Badge>
                       )}
                       {item.to === "/support" && unreadSupport > 0 && (
-                        <Badge variant="secondary" aria-label={`${unreadSupport} unread conversations`}>{unreadSupport}</Badge>
+                        <Badge className={cn(collapsed && "lg:hidden")} size="xs" variant="secondary" aria-label={`${unreadSupport} unread conversations`}>{unreadSupport}</Badge>
                       )}
                       {item.to === "/payments" && pendingCount > 0 && (
                         <Badge className={cn(collapsed && "lg:hidden")} variant="warning" size="xs">{pendingCount > 99 ? "99+" : pendingCount}</Badge>
@@ -451,10 +483,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
 
       {/* Main */}
-      <div className={cn("transition-[padding]", collapsed ? "lg:pl-[64px]" : "lg:pl-[244px]")}>
+      <div inert={open} className={cn("transition-[padding]", collapsed ? "lg:pl-[64px]" : "lg:pl-[244px]")}>
         {/* Header */}
-        <header className="sticky top-0 z-20 border-b border-border glass-strong">
-          <div className="flex h-14 items-center gap-3 px-4 sm:px-6 lg:px-8">
+        <header className="console-bar sticky top-0 z-20">
+          <div className="flex h-16 items-center gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
             <Button ref={menuButtonRef} variant="ghost" size="icon" className="lg:hidden h-8 w-8" aria-label="Open navigation" aria-expanded={open} aria-controls="app-sidebar" onClick={() => setOpen(true)}>
               <Menu className="h-4 w-4" />
             </Button>
@@ -464,7 +496,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </Button>
             {/* Breadcrumb */}
             <div className="hidden min-w-0 items-center gap-2 sm:flex">
-              {currentGroup && (
+              {currentGroup && currentGroup.label !== pageLabel && (
                 <>
                   <span className="shrink-0 stat-label text-[10px] text-muted-foreground/80">{currentGroup.label}</span>
                   <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground/40" />
@@ -475,29 +507,30 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="sm:hidden truncate font-display text-sm font-semibold">{pageLabel}</div>
 
             {/* Actions */}
-            <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
+            <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => palette.setOpen(true)}
-                className="h-9 w-9 justify-center gap-2 rounded-lg border-border/70 bg-card/40 px-0 text-[12.5px] font-normal text-muted-foreground hover:bg-card/70 hover:text-foreground sm:w-[240px] sm:justify-start sm:px-3 md:w-[300px]"
+                className="h-9 w-9 justify-center gap-2 rounded-lg border-border/70 bg-card/40 px-0 text-[12.5px] font-normal text-muted-foreground hover:bg-card/70 hover:text-foreground sm:w-[190px] sm:justify-start sm:px-3 md:w-[248px]"
                 aria-label="Open command palette"
               >
                 <Search className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden truncate sm:inline">Search or jump to…</span>
+                <span className="hidden truncate sm:inline">Search console</span>
                 <kbd className="mono ml-auto hidden shrink-0 rounded border border-border/60 bg-muted/40 px-1.5 text-[10px] font-medium leading-4 text-muted-foreground/80 md:inline">
                   {shortcut}
                 </kbd>
               </Button>
               <span aria-hidden className="mx-0.5 hidden h-5 w-px bg-border sm:block" />
-              <Button asChild variant="ghost" size="icon" className="relative h-8 w-8" aria-label="Alerts">
-                <Link to="/alerts">
-                  <BellRing className="h-4 w-4" />
-                  {unread > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-destructive" />}
-                </Link>
-              </Button>
+              <span className="hidden items-center gap-2 px-2 text-xs text-muted-foreground md:inline-flex" title="Live event stream">
+                <span className={cn("size-1.5 rounded-full", supportFeed.connected ? "bg-success ring-4 ring-success/10" : "bg-warning")} />
+                {supportFeed.connected ? "Live" : "Polling"}
+              </span>
+              <NotificationInbox alerts={openAlerts} support={unreadSupport} payments={pendingCount}
+                failed={alertQuery.isError || inbox.isError || (!isBasic && pending.isError)}
+                loading={alertQuery.isFetching || inbox.isFetching || pending.isFetching}
+                retry={() => { void alertQuery.refetch(); void inbox.refetch(); if (!isBasic) void pending.refetch(); }} />
               <BuildInfoDialog />
-              <div className="hidden sm:block"><BrandLinks /></div>
             </div>
           </div>
         </header>
@@ -506,7 +539,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <main
           id="main-content"
           tabIndex={-1}
-          className="mx-auto w-full max-w-[1600px] scroll-mt-20 p-5 transition-opacity duration-250 focus:outline-none sm:p-6 lg:p-8"
+          className="mx-auto w-full max-w-[1600px] scroll-mt-20 p-4 transition-opacity duration-250 focus:outline-none sm:p-6 lg:p-8"
         >
           {stateReady ? (
             <div key={pathname} className="animate-rise">

@@ -1383,6 +1383,11 @@ def _plan_protocol_choices(plan: dict) -> list[tuple[str, str]]:
     ]
 
 
+def _buy_plan_is_cdn_only(context: ContextTypes.DEFAULT_TYPE) -> bool:
+    buy = as_dict(context.user_data.get("buy"))
+    return bool(as_dict(buy.get("plan")).get("cdnOnly"))
+
+
 def _plan_price(plan: dict, catalog: dict) -> str:
     return f"{catalog.get('symbol') or '$'}{int(plan.get('amountUserCents') or 0) / 100:,.2f}"
 
@@ -1448,10 +1453,16 @@ async def user_plan_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, pla
     body += "\n" + kv("Duration", f"{int(plan.get('durationDays') or 0)} days")
     body += "\n" + kv("Data", f"{plan['quotaGb']} GB" if plan.get("quotaGb") else "Unlimited")
     body += "\n" + kv("Devices", h(plan.get("ipLimit")) if plan.get("ipLimit") else "Unlimited")
-    body += "\n\n⚡ <b>Quick checkout</b> picks the setup for you. Use <b>Custom setup</b> if you already know which protocol you want."
-    rows = [[InlineKeyboardButton("⚡ Quick checkout", callback_data=f"u:fast:{plan_id}")]]
-    rows += [[InlineKeyboardButton(f"⚙️ Custom setup · {label}", callback_data=f"u:buyfor:{plan_id}:{key}")]
-            for key, label in choices]
+    if plan.get("cdnOnly"):
+        body += "\n\n⚡ <b>Quick checkout</b> picks a username for you. Choose <b>Custom setup</b> to enter your own username."
+        rows = [[InlineKeyboardButton("⚡ Quick checkout", callback_data=f"u:fast:{plan_id}")]]
+        if len(choices) == 1:
+            rows += [[InlineKeyboardButton("⚙️ Custom setup", callback_data=f"u:buyfor:{plan_id}:{choices[0][0]}")]]
+    else:
+        body += "\n\n⚡ <b>Quick checkout</b> picks the setup for you. Use <b>Custom setup</b> if you already know which protocol you want."
+        rows = [[InlineKeyboardButton("⚡ Quick checkout", callback_data=f"u:fast:{plan_id}")]]
+        rows += [[InlineKeyboardButton(f"⚙️ Custom setup · {label}", callback_data=f"u:buyfor:{plan_id}:{key}")]
+                for key, label in choices]
     rows.append(nav_row(home_cb="u:home", back_cb="u:buy"))
     await screen(update, body, InlineKeyboardMarkup(rows))
 
@@ -1499,6 +1510,9 @@ async def _maybe_pick_transports(update: Update, context: ContextTypes.DEFAULT_T
     """After protocol is set, decide whether to show the transport picker."""
     b = context.user_data.setdefault("buy", {})
     proto = (b.get("protocol") or "").lower()
+    if plan.get("cdnOnly"):
+        b["transports"] = _plan_allowed_transports_for(plan, proto) if proto in {"vless", "vmess", "trojan"} else []
+        return await _ask_username(update, context)
     # Only meaningful for Xray protocols on a single-protocol plan (no bundle).
     plan_tokens = [t.strip().lower() for t in (plan.get("protocol") or "").split(",") if t.strip()]
     is_bundle = len(plan_tokens) > 1
@@ -1626,6 +1640,8 @@ def _port_kb(kind: str, choices: List[int], back_cb: str) -> InlineKeyboardMarku
 
 
 async def _buy_pick_tls_port(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if _buy_plan_is_cdn_only(context):
+        return await _create_order(update, context)
     txt = ("🔌 <b>Pick your preferred TLS port</b>\n\n"
            "This is the port your config will show by default. You can still change it\n"
            "in your client app any time — every Cloudflare port works.")
@@ -1641,6 +1657,8 @@ async def _buy_pick_ntls_port(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def _buy_set_port(update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str, port: int):
+    if _buy_plan_is_cdn_only(context):
+        return await _create_order(update, context)
     b = context.user_data.setdefault("buy", {})
     if kind == "tls":
         b["cfTlsPort"] = port

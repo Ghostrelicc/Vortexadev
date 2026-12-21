@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/card";
@@ -39,7 +40,6 @@ import { toast } from "sonner";
 import {
   displayVersion,
   useNodes,
-  flagFor,
   liveStatus,
   isNodeUp,
   forEachNode,
@@ -241,7 +241,7 @@ function InfraPage() {
                 )}
               >
                 <div className="flex items-center gap-3">
-                  <span className="text-xl leading-none">{flagFor(code)}</span>
+                  <span className="text-xl leading-none"><CountryFlag code={code} /></span>
                   <span className="text-xs font-semibold text-foreground">
                     {code}
                   </span>
@@ -348,7 +348,7 @@ function InfraPage() {
                   {members.map((n) => (
                     <Link key={n.id} to="/nodes/$id" params={{ id: n.id }}>
                       <Badge variant="outline" className="mono hover:border-primary/50">
-                        {flagFor(n.country)} {n.id}
+                        <CountryFlag code={n.country} /> {n.id}
                       </Badge>
                     </Link>
                   ))}
@@ -431,7 +431,7 @@ function InfraPage() {
             {versionRows.map(({ row, version }) => (
               <div key={row.id} className="flex items-center justify-between gap-3 py-3">
                 <Link to="/nodes/$id" params={{ id: row.uuid || row.id }} className="min-w-0 truncate text-sm font-medium hover:underline">
-                  {flagFor(row.country)} {row.tag || row.id}
+                  <CountryFlag code={row.country} /> {row.tag || row.id}
                 </Link>
                 <Badge variant={version ? "secondary" : "outline"} className="shrink-0 font-mono">
                   {version || "Awaiting report"}
@@ -461,7 +461,7 @@ function InfraPage() {
               return (
                 <div key={row.id} className="flex items-center justify-between gap-3 py-3">
                   <Link to="/nodes/$id" params={{ id: row.uuid || row.id }} className="min-w-0 truncate text-sm font-medium hover:underline">
-                    {flagFor(row.country)} {row.tag || row.id}
+                    <CountryFlag code={row.country} /> {row.tag || row.id}
                   </Link>
                   <StatusChip status={status} label={label} pulse={false} />
                 </div>
@@ -553,7 +553,7 @@ function RegionDialog({
                   className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 hover:bg-muted/40"
                 >
                   <Checkbox checked={members.includes(n.id)} onCheckedChange={() => toggle(n.id)} />
-                  <span className="text-lg leading-none">{flagFor(n.country)}</span>
+                  <span className="text-lg leading-none"><CountryFlag code={n.country} /></span>
                   <span className="mono text-[11px]">{n.id}</span>
                 </label>
               ))}

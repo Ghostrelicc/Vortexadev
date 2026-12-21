@@ -534,8 +534,8 @@ def profile_check(body: dict) -> dict:
     saved = [item for item in policy.get("customConfigs", []) if isinstance(item, dict) and item.get("id") != cid]
     prior = next((item for item in policy.get("customConfigs", []) if isinstance(item, dict) and item.get("id") == cid), {})
     for key in ("vlessDecryption", "echServerKey", "realityMldsaSeed"):
-        if prior.get(key):
-            profile[key] = prior[key]
+        if profile.get(key) == "__stored__":
+            profile[key] = prior.get(key, "")
     errors = []
     compiled, invalid = xray_config.custom_configs_detailed({**policy, "customConfigs": [*saved, profile]})
     if cid in invalid:

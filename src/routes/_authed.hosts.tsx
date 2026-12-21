@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -50,7 +51,6 @@ import {
 import { api } from "@/lib/api";
 import {
   useNodes,
-  flagFor,
   countryName,
   issueNodeCerts,
   exportNodeCert,
@@ -388,7 +388,7 @@ function RootDomainCard({
   return (
     <Card className="p-4 bg-card/60 backdrop-blur border-border/60">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-2xl">{flagFor(node.country)}</span>
+        <span className="text-2xl"><CountryFlag code={node.country} /></span>
         <div className="min-w-0 flex-1">
           <div className="text-xs font-medium text-muted-foreground">
             Server TLS domain
@@ -984,7 +984,7 @@ function AddHostDialog({
         <DialogHeader>
           <DialogTitle>Add domain</DialogTitle>
           <DialogDescription>
-            {flagFor(node.country)} {node.tag || node.id} — this domain is stored on this node only.
+            <CountryFlag code={node.country} /> {node.tag || node.id} — this domain is stored on this node only.
           </DialogDescription>
         </DialogHeader>
 
@@ -1202,7 +1202,7 @@ function HostCard({
   return (
     <Card className="p-4 bg-card/60 backdrop-blur border-border/60 space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xl">{flagFor(node.country)}</span>
+        <span className="text-xl"><CountryFlag code={node.country} /></span>
         <div className="min-w-0 flex-1">
           <div className="font-semibold font-mono truncate">{host.address}</div>
           <div className="text-xs text-muted-foreground truncate">
@@ -1383,7 +1383,7 @@ function EditHostDialog({
         <DialogHeader>
           <DialogTitle>Edit domain</DialogTitle>
           <DialogDescription>
-            {flagFor(node.country)} {node.tag || node.id}
+            <CountryFlag code={node.country} /> {node.tag || node.id}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">

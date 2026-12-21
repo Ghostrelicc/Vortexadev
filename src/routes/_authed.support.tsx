@@ -89,6 +89,7 @@ function SupportPage() {
     const boundary = { thread: selected, id: latestId };
     lastRead.current = boundary;
     void api.support.markRead(selected, latestId).then(() => {
+      void qc.invalidateQueries({ queryKey: ["support", "unread"] });
       void qc.invalidateQueries({ queryKey: ["support", "threads"] });
     }).catch(() => { if (lastRead.current === boundary) lastRead.current = null; });
   }, [selected, latestId, activeThread?.unread, messagesQ.dataUpdatedAt, atEnd, visible, qc]);

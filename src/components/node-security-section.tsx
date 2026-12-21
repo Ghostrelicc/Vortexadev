@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 import { useMemo, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Badge, StatusChip } from "@/components/ui/badge";
@@ -27,7 +28,7 @@ import {
   Radio,
 } from "lucide-react";
 import { toast } from "sonner";
-import { listNodes, flagFor, upsertNode } from "@/lib/nodes-store";
+import { listNodes, upsertNode } from "@/lib/nodes-store";
 import { listAudit, clearAudit, type NodeAuditAction } from "@/lib/node-audit-store";
 import { CardHeaderRow } from "@/components/patterns/card-header";
 import { SectionCard } from "@/components/patterns/section-card";
@@ -510,7 +511,7 @@ function FirewallCard({ nodeId, onSaved }: { nodeId: string; onSaved: () => void
     <Card className={cn("rail overflow-hidden", open ? "rail-critical" : "rail-success")}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 bg-muted/10 px-4 py-3">
         <div className="flex items-center gap-3">
-          <span className="text-xl leading-none">{flagFor(node.country)}</span>
+          <span className="text-xl leading-none"><CountryFlag code={node.country} /></span>
           <div>
             <div className="font-display text-sm font-semibold tracking-tight">
               {node.id} <span className="font-normal text-muted-foreground">· {node.tag}</span>

@@ -1,3 +1,4 @@
+import { newAccountCdn } from "@/lib/cdn-delivery";
 import { useQuery } from "@tanstack/react-query";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -23,12 +24,14 @@ export function CdnAccessPicker({
   cdnOnly,
   onChange,
   onCdnOnly,
+  forNewAccount = false,
 }: {
   group: "ssh" | "xray";
   xrayProtos?: ("vless" | "vmess" | "trojan")[];
   value: string[];
   cdnOnly: boolean;
   onChange: (ids: string[]) => void;
+  forNewAccount?: boolean;
   onCdnOnly?: (v: boolean) => void;
 }) {
   const { data: cdns = [] } = useQuery({ queryKey: ["cdns"], queryFn: () => api.cdns.list() });
@@ -37,6 +40,7 @@ export function CdnAccessPicker({
     queryFn: () => api.settings.get(),
   });
   const matches = (cdns ?? []).filter((c) => {
+    if (!value.includes(c.id) && (c.enabled === false || (forNewAccount && cdnOnly && !newAccountCdn(c)))) return false;
     const protos = c.protocols ?? [];
     if (protos.length && !protos.includes(group)) return false;
     if (group === "xray" && (xrayProtos?.length ?? 0) > 0 && (c.xrayProtocols?.length ?? 0) > 0) {
@@ -49,11 +53,13 @@ export function CdnAccessPicker({
     const set = new Set(value);
     if (on) set.add(id);
     else set.delete(id);
-    onChange(Array.from(set));
+    const next = Array.from(set);
+    onChange(next);
+    if (!next.length && cdnOnly && onCdnOnly) onCdnOnly(false);
   };
   const wildcardOk = settings?.tlsMode === "wildcard";
   return (
-    <div className="md:col-span-2 rounded-xl border border-border/60 bg-muted/20 p-4 space-y-3">
+    <div className="md:col-span-2 rounded-xl border border-border/60 bg-muted/20 p-4 space-y-2.5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <Label className="text-sm font-semibold">CDN endpoints</Label>
@@ -66,7 +72,7 @@ export function CdnAccessPicker({
           <input
             type="checkbox"
             className="h-4 w-4 rounded"
-            disabled={value.length === 0}
+            disabled={value.length === 0 && !cdnOnly}
             checked={cdnOnly}
             onChange={(e) => onCdnOnly(e.target.checked)}
           />

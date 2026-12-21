@@ -3,44 +3,16 @@ import { ChevronLeft, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-/**
- * Page-level layout primitives — Vortexa "Obsidian".
- *
- * Structure is carried by SPACE and HAIRLINES, not by boxes. A page opens with
- * a typographic masthead (eyebrow + title, closed by a full-width rule), then
- * bands of content separated by labelled `SectionRule`s. The max-width and
- * horizontal gutters live in `app-shell.tsx` <main>.
- *
- * Type scale:
- *   1. page title (h1):   font-display text-[1.6rem] font-semibold tracking-tight
- *   2. section title (h2):font-display text-[15px] font-semibold tracking-tight
- *   3. card title (h3):   font-display text-[13px] font-semibold (CardHeaderRow)
- *   4. body:              text-[13px] leading-relaxed
- *   5. eyebrow / label:   stat-label (11px uppercase micro-caps)
- *   6. numeric:           mono tabular-nums (StatValue)
- */
 
-/**
- * Metric grids — responsive grids of individually-boxed, compact `StatCard`
- * cells with a clear, consistent gap between them (no hairline "one connected
- * panel" frame). Each cell owns its border, tint and hover; the grid only sets
- * the columns and the gap, and cells wrap to a new row when they don't fit.
- */
 export const GRID_4 = "grid gap-3 sm:grid-cols-2 xl:grid-cols-4";
 export const GRID_5 = "grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-5";
 export const GRID_3 = "grid gap-3 md:grid-cols-2 xl:grid-cols-3";
 export const GRID_6 = "grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-6";
 
-/** Vertical rhythm wrapper for a whole route. */
 export function PageBody({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn("page-body space-y-8 animate-in fade-in-0 duration-200", className)}>{children}</div>;
+  return <div className={cn("page-body space-y-6", className)}>{children}</div>;
 }
 
-/**
- * Page masthead: eyebrow + title (+ description) on the left, actions right,
- * closed by a full-width hairline. No icon chip — hierarchy comes from type.
- * `icon` is accepted for source-compat but intentionally not rendered.
- */
 export function PageHeader({
   eyebrow,
   title,
@@ -61,7 +33,7 @@ export function PageHeader({
           {eyebrow && (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 stat-label text-[10px] tracking-[0.14em]">{eyebrow}</div>
           )}
-          <h1 className="break-words font-display text-[1.8rem] leading-[1.1] tracking-[-0.02em] text-foreground sm:text-[2.05rem] font-semibold">
+          <h1 className="break-words font-display text-[1.65rem] leading-tight tracking-[-0.035em] text-foreground sm:text-[1.9rem] font-semibold">
             {title}
           </h1>
         </div>
@@ -72,9 +44,6 @@ export function PageHeader({
   );
 }
 
-/**
- * Detail route breadcrumb eyebrow.
- */
 export function PageBreadcrumb({
   parentLabel,
   parentTo,
@@ -108,12 +77,6 @@ export function PageBreadcrumb({
   );
 }
 
-/**
- * A labelled hairline that opens a band of content — the primary way to
- * separate regions on a page WITHOUT wrapping each in its own card.
- *
- *   OVERVIEW ─────────────────────────────  [right meta]
- */
 export function SectionRule({
   label,
   hint,
@@ -121,9 +84,7 @@ export function SectionRule({
   className,
 }: {
   label: ReactNode;
-  /** Quiet trailing note appended after the label, before the rule. */
   hint?: ReactNode;
-  /** Right-aligned meta / controls. */
   children?: ReactNode;
   className?: string;
 }) {
@@ -139,7 +100,6 @@ export function SectionRule({
   );
 }
 
-/** A titled band of content inside a page. */
 export function PageSection({
   title,
   hint,

@@ -10,9 +10,11 @@ export function MultiNodePicker({
   kind,
   value,
   onChange,
+  eligibleIds,
 }: {
   kind: "ssh" | "xray" | "zivpn";
   value: string[];
+  eligibleIds?: string[];
   onChange: (ids: string[]) => void;
 }) {
   // Assignment is a policy decision, not a reflection of an eventually
@@ -24,7 +26,7 @@ export function MultiNodePicker({
   // assignments override stale protocol metadata.
   // Live list: a dialog opened before the server list arrived used to stay
   // empty ("No enabled nodes") until it was closed and reopened.
-  const nodes = useNodes().filter((n) => n.status !== "disabled");
+  const nodes = useNodes().filter((n) => n.status !== "disabled" && (!eligibleIds || eligibleIds.includes(n.id)));
 
   const toggle = (id: string, on: boolean) => {
     const set = new Set(value);
@@ -86,7 +88,7 @@ export function MultiNodePicker({
       )}
       <p className={`text-xs ${value.length === 0 ? "text-warning" : "text-muted-foreground"}`}>
         {value.length === 0
-          ? "Select at least one node — users are never assigned automatically."
+          ? "Select at least one node."
           : `Assigned to ${value.length} node${value.length === 1 ? "" : "s"}.`}
       </p>
     </div>

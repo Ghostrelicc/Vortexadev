@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 // Global Infrastructure Map — every VPN node on a real world map.
 //
 // Nothing on this surface is synthetic: node positions come from the node's
@@ -447,7 +448,7 @@ export function GlobalInfraMap() {
               }}
             >
               <div className="flex items-center gap-2">
-                <span className="text-base leading-none">{flagFor(hovered.row.country)}</span>
+                <span className="text-base leading-none"><CountryFlag code={hovered.row.country} /></span>
                 <span className="mono min-w-0 flex-1 truncate text-[11px] text-foreground">{hovered.row.id}</span>
                 <span className={`flex items-center gap-1 text-[10px] font-medium ${STATUS_META[hovered.status].text}`}>
                   <span className={`h-1.5 w-1.5 rounded-full ${STATUS_META[hovered.status].dot}`} />
@@ -499,7 +500,7 @@ export function GlobalInfraMap() {
                   return (
                     <div key={nd.row.id} className="px-4 py-3">
                       <div className="flex items-center gap-2">
-                        <span className="text-sm leading-none">{flagFor(it?.countryCode || nd.row.country)}</span>
+                        <span className="text-sm leading-none"><CountryFlag code={it?.countryCode || nd.row.country} /></span>
                         <span className="mono min-w-0 flex-1 truncate text-[11px] text-foreground">{nd.row.tag || nd.row.id}</span>
                         <span className={`flex items-center gap-1 text-[10px] font-medium ${meta.text}`}>
                           <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />{meta.label}

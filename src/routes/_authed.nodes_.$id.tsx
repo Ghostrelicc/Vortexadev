@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 import { startStaggeredPoll } from "@/lib/use-staggered-poll";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
@@ -1227,7 +1228,7 @@ function NodeDetailPage() {
         eyebrow={<PageBreadcrumb parentLabel="Node Fleet" parentTo="/nodes" current={row.id} />}
         title={
           <span className="flex items-center gap-2">
-            <span className="shrink-0 leading-none">{flagFor(row.country)}</span>
+            <span className="shrink-0 leading-none"><CountryFlag code={row.country} /></span>
             <span className="mono truncate">{row.id}</span>
           </span>
         }

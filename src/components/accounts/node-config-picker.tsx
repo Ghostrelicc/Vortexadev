@@ -24,7 +24,7 @@ export function NodeConfigPicker({
   const groups = nodes
     .map((n) => ({
       node: n,
-      rows: listNodeConfigs(n.id).filter((c) =>
+      rows: listNodeConfigs(n.id, n.uuid).filter((c) =>
         protocols.includes(c.protocol) && matchesConfigTransport(c, transports[c.protocol]),
       ),
     }))

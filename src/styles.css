@@ -4,28 +4,26 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* Twemoji country-flag polyfill — Chrome on Windows/Linux ships no flag glyphs.
-   Loaded first so it wins the unicode-range for regional-indicator symbols. */
 @font-face {
-  font-family: "Twemoji Country Flags";
-  unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074, U+E007F;
-  src: url("https://cdn.jsdelivr.net/npm/country-flag-emoji-polyfill@0.1.8/dist/TwemojiCountryFlags.woff2") format("woff2");
+  font-family: "Geist";
+  src: url("../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
   font-display: swap;
 }
 
-/*
- * Vortexa "Obsidian" — a single, dark-only operator surface.
- *
- * Near-black cool-neutral canvas; structure carried by HAIRLINES and SPACE,
- * not by boxes or fills. One restrained cyan accent for action / focus / the
- * one hero metric. Everything else is neutral; status is the only other colour
- * (green / amber / red). Numbers are mono + tabular. There is no light theme.
- *
- * Token NAMES are stable (the whole component tree reads --color-* / the
- * @utility names below) — only their VALUES changed. The palette lives on
- * :root so it is the default with or without a class; `.dark` is still applied
- * to <html> so every `dark:` Tailwind variant keeps firing.
- */
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Twemoji Country Flags";
+  unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074, U+E007F;
+  src: url("../node_modules/country-flag-emoji-polyfill/dist/TwemojiCountryFlags.woff2") format("woff2");
+  font-display: swap;
+}
 
 @theme inline {
   --radius-sm: calc(var(--radius) - 4px);
@@ -34,7 +32,7 @@
   --radius-xl: calc(var(--radius) + 4px);
   --radius-2xl: calc(var(--radius) + 8px);
 
-  --font-display: "Twemoji Country Flags", "Manrope", "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Twemoji Country Flags", "Geist", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Twemoji Country Flags", "Geist", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Twemoji Country Flags", "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
@@ -80,107 +78,64 @@
 }
 
 :root {
-  --radius: 0.75rem; /* 12px — soft, SaaS-card geometry */
-
-  /* Obsidian — deep cool blue-black canvas (hue ~262, low but present chroma so
-     the dark reads as rich navy-graphite, not flat grey). The canvas sits deep
-     and near-black; each surface tier lifts a clear, even step so cards and
-     popovers float without heavy borders — the "premium dark" separation. */
-  /* OLED-tuned: canvas pushed toward true black so pixels switch off and the
-     accent colours pop; chroma raised across accents/status so the UI reads
-     vivid instead of washed-out on high-contrast panels. */
-  --background: oklch(0.115 0.012 275);
-  --foreground: oklch(0.978 0.005 250);
-  --card: oklch(0.163 0.016 275);
-  --card-foreground: oklch(0.978 0.005 250);
-  /* One tier above the card — nested/elevated tiles, table headers. */
-  --card-elevated: oklch(0.217 0.020 275);
-  --popover: oklch(0.192 0.010 275);
-  --popover-foreground: oklch(0.978 0.005 250);
-
-  /* Violet accent */
-  --primary: oklch(0.650 0.238 301);
-  --primary-foreground: oklch(0.985 0.005 280);
-
-  --secondary: oklch(0.225 0.010 275);
-  --secondary-foreground: oklch(0.965 0.005 250);
-  --muted: oklch(0.205 0.009 275);
-  --muted-foreground: oklch(0.700 0.015 275);
-  --accent: oklch(0.245 0.014 278);
-  --accent-foreground: oklch(0.982 0.005 250);
-
-  /* Status + contextual accents — richer, used by tone-aware surfaces. */
-  --destructive: oklch(0.700 0.235 24);
-  --destructive-foreground: oklch(0.988 0.005 20);
-  --success: oklch(0.800 0.190 156);
-  --success-foreground: oklch(0.140 0.040 158);
-  --warning: oklch(0.855 0.175 80);
-  --warning-foreground: oklch(0.190 0.050 70);
-  /* Violet — billing / premium / referral context. */
-  --info: oklch(0.760 0.195 282);
-  --info-foreground: oklch(0.982 0.006 280);
-
-  /* Clear neutral outlines at rest; fields stand one step above card edges.
-     Slightly translucent so surfaces read as layered glass, not grey boxes. */
-  --border: oklch(0.40 0.012 275 / 0.55);
-  --input: oklch(0.47 0.014 275 / 0.8);
-  --ring: oklch(0.730 0.185 311);
-
-  /* Charts — cyan lead, then teal / blue / amber / violet, all dark-tuned */
-  --chart-1: oklch(0.680 0.190 278);
-  --chart-2: oklch(0.800 0.165 166);
-  --chart-3: oklch(0.780 0.140 220);
-  --chart-4: oklch(0.855 0.175 80);
-  --chart-5: oklch(0.760 0.195 300);
-
-  /* Sidebar — deepest surface so raised content reads forward. */
-  --sidebar: oklch(0.112 0.008 278);
-  --sidebar-foreground: oklch(0.860 0.010 275);
-  --sidebar-primary: oklch(0.650 0.238 301);
-  --sidebar-primary-foreground: oklch(0.985 0.005 280);
-  --sidebar-accent: oklch(0.205 0.012 278);
-  --sidebar-accent-foreground: oklch(0.982 0.005 250);
-  --sidebar-border: oklch(0.36 0.012 275 / 0.5);
-  --sidebar-ring: oklch(0.730 0.185 311);
-
-  /* Elevation — flat cards get a whisper; only floating surfaces lift. */
-  --elevation-1: 0 1px 2px -1px color-mix(in oklab, black 55%, transparent);
-  --elevation-2: 0 8px 24px -10px color-mix(in oklab, black 66%, transparent), 0 2px 6px -3px color-mix(in oklab, black 50%, transparent);
-  --elevation-3: 0 28px 64px -18px color-mix(in oklab, black 80%, transparent), 0 8px 20px -10px color-mix(in oklab, black 62%, transparent);
-
-  /* Gradients — cyan brand + tone washes for featured / status surfaces. */
-  --gradient-brand: linear-gradient(135deg, #6c00dc, #9a08f1);
-  --gradient-surface: linear-gradient(180deg, var(--card), color-mix(in oklab, var(--card) 82%, var(--background)));
-  --gradient-raised: linear-gradient(160deg, color-mix(in oklab, var(--color-primary) 7%, var(--card)), color-mix(in oklab, var(--card) 90%, var(--background)));
+  --radius: 0.625rem;
+  --background: #08090d;
+  --foreground: #f2f3ff;
+  --card: #101116;
+  --card-foreground: var(--foreground);
+  --card-elevated: #1a1c23;
+  --popover: #171820;
+  --popover-foreground: var(--foreground);
+  --primary: #b49bff;
+  --primary-foreground: #180e35;
+  --secondary: #282b40;
+  --secondary-foreground: var(--foreground);
+  --muted: #1e2134;
+  --muted-foreground: #a8afca;
+  --accent: #2b2e49;
+  --accent-foreground: #fff;
+  --destructive: #ff758c;
+  --destructive-foreground: #300a16;
+  --success: #6fdda2;
+  --success-foreground: #062014;
+  --warning: #ffc170;
+  --warning-foreground: #311c00;
+  --info: #81c4ff;
+  --info-foreground: #0a1b35;
+  --border: #292b35;
+  --input: #3e414e;
+  --ring: var(--primary);
+  --chart-1: var(--primary);
+  --chart-2: var(--info);
+  --chart-3: #8591ff;
+  --chart-4: var(--warning);
+  --chart-5: #ef9cda;
+  --sidebar: #0c0d12;
+  --sidebar-foreground: #d0d4eb;
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: #22263c;
+  --sidebar-accent-foreground: #fff;
+  --sidebar-border: #23242d;
+  --sidebar-ring: var(--ring);
+  --elevation-1: 0 2px 4px #0002, inset 0 1px #ffffff03;
+  --elevation-2: 0 10px 30px -12px #0008;
+  --elevation-3: 0 22px 66px -14px #000c;
+  --gradient-brand: linear-gradient(110deg,#c4a6ff,#9d91ff);
+  --gradient-surface: linear-gradient(175deg,#15161d,var(--card) 65%);
+  --gradient-raised: linear-gradient(115deg,#191925,var(--card) 58%);
 }
 
-
-/* Kept so `dark:` variants resolve; values are inherited from :root. */
-.dark {
-  color-scheme: dark;
-}
-
-/* App canvas — layered aurora light over deep ink. Fixed so it never scrolls
-   with long tables; the faint grid is a separate layer (`grid-lines`). */
 @utility app-canvas {
-  background:
-    radial-gradient(1100px 560px at 14% -12%, color-mix(in oklab, var(--color-primary) 16%, transparent), transparent 68%),
-    radial-gradient(820px 480px at 96% -4%, color-mix(in oklab, var(--color-info) 10%, transparent), transparent 70%),
-    radial-gradient(900px 700px at 70% 110%, color-mix(in oklab, var(--color-success) 5%, transparent), transparent 72%),
-    linear-gradient(180deg, color-mix(in oklab, var(--color-background) 86%, black), var(--color-background));
+  background: radial-gradient(ellipse 80% 32rem at 60% -10rem,#241c464a,transparent),var(--background);
 }
 
-/* Faint engineering grid, masked to the top of the canvas. */
 @utility grid-lines {
-  background-image:
-    linear-gradient(to right, color-mix(in oklab, var(--color-foreground) 8%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in oklab, var(--color-foreground) 8%, transparent) 1px, transparent 1px);
-  background-size: 40px 40px;
-  -webkit-mask-image: linear-gradient(to bottom, black, transparent min(72%, 34rem));
-  mask-image: linear-gradient(to bottom, black, transparent min(72%, 34rem));
+  background-image: radial-gradient(#a5a0f72b 0.8px,transparent 1px);
+  background-size: 19px 19px;
+  mask-image: linear-gradient(black,transparent 30rem);
 }
 
-/* Barely-there cyan wash from the top of the canvas. */
 @utility aurora-bg {
   background:
     radial-gradient(110% 70% at 50% -25%, color-mix(in oklab, var(--color-primary) 10%, transparent), transparent 62%),
@@ -192,7 +147,7 @@
   color: var(--color-foreground);
 }
 
-/* Cyan gradient clipped to text — for the single hero number / brand mark. */
+/* Violet gradient clipped to text — for the single hero number / brand mark. */
 @utility text-gradient-accent {
   background-image: var(--gradient-brand);
   -webkit-background-clip: text;
@@ -223,19 +178,13 @@
   font-feature-settings: "tnum", "zero";
 }
 
-/* Flat panel — the primary surface. Hairline, no lift. */
 @utility panel {
   position: relative;
-  background:
-    radial-gradient(120% 90% at 0% 0%, color-mix(in oklab, var(--color-primary) 7%, transparent), transparent 55%),
-    linear-gradient(180deg, color-mix(in oklab, var(--color-foreground) 3%, var(--color-card)), var(--color-card));
-  border: 1px solid color-mix(in oklab, var(--color-foreground) 8%, var(--color-border));
+  min-width: 0;
+  background: var(--gradient-surface);
+  border: 1px solid var(--border);
   border-radius: var(--radius-xl);
-  box-shadow:
-    inset 0 1px 0 0 color-mix(in oklab, var(--color-foreground) 7%, transparent),
-    0 1px 2px 0 color-mix(in oklab, var(--color-background) 60%, transparent),
-    0 18px 42px -26px color-mix(in oklab, var(--color-background) 95%, transparent);
-  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  box-shadow: var(--elevation-1);
 }
 
 /* Recessed well inside a panel — for insets, code, quiet sub-rows. */
@@ -272,60 +221,26 @@
   border: 1px solid var(--color-border);
 }
 
-/* Stat / metric tile — flat, hairline, quiet cyan-tinted hover. A subtle
-   top-edge sheen + a hover lift give even the plainest tile a finished feel. */
 @utility stat-tile {
   position: relative;
   overflow: hidden;
   border-radius: var(--radius-xl);
-  border: 1px solid color-mix(in oklab, var(--color-foreground) 7%, var(--color-border));
-  background:
-    radial-gradient(120% 90% at 0% 0%, color-mix(in oklab, var(--color-foreground) 3%, transparent), transparent 60%),
-    linear-gradient(180deg, color-mix(in oklab, var(--color-foreground) 2%, var(--color-card)), var(--color-card));
-  box-shadow: inset 0 1px 0 0 color-mix(in oklab, var(--color-foreground) 5%, transparent);
-  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.25s ease, transform 0.2s ease;
+  border: 1px solid var(--border);
+  background: var(--gradient-surface);
+  box-shadow: var(--elevation-1);
+  transition: border-color 160ms, transform 160ms;
 }
 
-.stat-tile:hover {
-  border-color: color-mix(in oklab, var(--color-primary) 30%, var(--color-border));
-  background: color-mix(in oklab, var(--color-primary) 5%, var(--color-card));
-  box-shadow: 0 6px 18px -14px color-mix(in oklab, var(--color-primary) 42%, transparent);
-}
-
-/* Tone-aware tiles — a status/context colour drives a faint top-tint and the
-   hover wash, so a card's colour encodes what it is (green = healthy, red =
-   down, violet = billing …). The tone var defaults to primary; each modifier
-   just re-points it. Keep the resting fill quiet; colour blooms on hover. */
 @utility stat-tile-tinted {
-  --tile-tone: var(--color-primary);
-  position: relative;
-  overflow: hidden;
-  border-radius: var(--radius-xl);
-  border: 1px solid color-mix(in oklab, var(--tile-tone) 22%, var(--color-border));
-  background:
-    radial-gradient(120% 100% at 0% 0%, color-mix(in oklab, var(--tile-tone) 10%, transparent), transparent 62%),
-    linear-gradient(158deg, color-mix(in oklab, var(--tile-tone) 7%, var(--color-card)), color-mix(in oklab, var(--color-card) 93%, var(--color-background)));
-  box-shadow: inset 0 1px 0 0 color-mix(in oklab, var(--color-foreground) 5%, transparent);
-  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.25s ease, transform 0.2s ease;
+  @apply stat-tile;
+  background: linear-gradient(125deg, color-mix(in oklab, var(--primary) 4%, var(--card)),var(--card) 78%);
 }
-/* A hairline of the tone across the crown — the finishing detail. */
-.stat-tile-tinted::after {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--tile-tone) 45%, transparent), transparent);
-  opacity: 0.7;
-  transition: opacity 0.2s ease;
+
+:is(a,button):hover:is(.stat-tile,.stat-tile-tinted), a:hover > .stat-tile-tinted {
+  border-color: color-mix(in oklab,var(--tile-tone,var(--primary)) 50%, var(--border));
+  transform: translateY(-1px);
 }
-.stat-tile-tinted:hover {
-  border-color: color-mix(in oklab, var(--tile-tone) 40%, var(--color-border));
-  background:
-    linear-gradient(158deg, color-mix(in oklab, var(--tile-tone) 11%, var(--color-card)), color-mix(in oklab, var(--color-card) 90%, var(--color-background)));
-  box-shadow: 0 1px 0 0 color-mix(in oklab, var(--tile-tone) 20%, transparent) inset,
-              0 8px 20px -14px color-mix(in oklab, var(--tile-tone) 44%, transparent);
-}
-.stat-tile-tinted:hover::after { opacity: 1; }
+
 .tone-primary     { --tile-tone: var(--color-primary); }
 .tone-success     { --tile-tone: var(--color-success); }
 .tone-warning     { --tile-tone: var(--color-warning); }
@@ -333,7 +248,7 @@
 .tone-info        { --tile-tone: var(--color-info); }
 
 /* Featured surface — a raised, gradient-washed card for the one hero region on
-   a page (bigger, brighter, a cyan hairline at the crown). */
+   a page (bigger, brighter, a violet hairline at the crown). */
 @utility card-raised {
   position: relative;
   overflow: hidden;
@@ -370,11 +285,11 @@
 @utility card-tinted {
   --tile-tone: var(--color-primary);
   border-color: color-mix(in oklab, var(--tile-tone) 24%, var(--color-border));
-  background: linear-gradient(160deg, color-mix(in oklab, var(--tile-tone) 6%, var(--color-card)), color-mix(in oklab, var(--color-card) 92%, var(--color-background)));
+  background: linear-gradient(160deg, color-mix(in oklab, var(--primary) 6%, var(--color-card)), color-mix(in oklab, var(--color-card) 92%, var(--color-background)));
 }
 
 /* Interactive card — lift + tone-warmed border + soft shadow on hover. Reads
-   the ambient --tile-tone (falls back to cyan) so it matches the card's accent. */
+   the ambient --tile-tone (falls back to violet) so it matches the card's accent. */
 .card-interactive { cursor: pointer; }
 .card-interactive:hover {
   transform: translateY(-1px);
@@ -410,10 +325,10 @@
 
 /* Quiet eyebrow / label - uppercase micro-caps, wide tracking, muted. */
 @utility stat-label {
-  font-size: 0.7rem; /* ~10.5px - readable eyebrow at the 15px root */
+  font-size: 11px;
   line-height: 1.3;
   font-weight: 500;
-  letter-spacing: 0.065em;
+  letter-spacing: 0.075em;
   text-transform: uppercase;
   color: var(--color-muted-foreground);
 }
@@ -593,7 +508,7 @@
     from { opacity: 0; transform: translateY(4px); }
     to   { opacity: 1; transform: none; }
   }
-  .animate-rise { animation: grvpn-rise 0.3s cubic-bezier(.22,.61,.36,1) both; }
+  .animate-rise { animation: grvpn-rise 180ms cubic-bezier(.22,.61,.36,1) both; }
 
   main > .animate-in {
     animation-delay: 40ms;
@@ -632,20 +547,11 @@
   }
 }
 
-/* Premium surface shared by every Card and .panel. */
 @utility surface-premium {
-  background:
-    radial-gradient(120% 90% at 0% 0%, color-mix(in oklab, var(--color-primary) 7%, transparent), transparent 55%),
-    linear-gradient(180deg, color-mix(in oklab, var(--color-foreground) 3%, var(--color-card)), var(--color-card));
-  border-color: color-mix(in oklab, var(--color-foreground) 8%, var(--color-border));
+  background: var(--gradient-surface);
+  border-color: var(--border);
   border-radius: var(--radius-xl);
-  box-shadow:
-    inset 0 1px 0 0 color-mix(in oklab, var(--color-foreground) 7%, transparent),
-    0 1px 2px 0 color-mix(in oklab, var(--color-background) 60%, transparent),
-    0 18px 42px -26px color-mix(in oklab, var(--color-background) 95%, transparent);
-}
-.panel:hover, .surface-premium:hover {
-  border-color: color-mix(in oklab, var(--color-primary) 22%, var(--color-border));
+  box-shadow: var(--elevation-1);
 }
 @utility meter {
   height: 6px;
@@ -671,10 +577,10 @@
     padding-bottom: 0.25rem;
   }
   .page-masthead-rule {
-    height: 2px;
+    height: 1px;
     width: 100%;
     border-radius: 999px;
-    background: linear-gradient(90deg, var(--primary) 0, color-mix(in oklab, var(--primary) 40%, var(--border)) 6rem, var(--border) 14rem, var(--border) 100%);
+    background: linear-gradient(90deg,var(--primary) 2.5rem,var(--border) 2.5rem,transparent);
   }
   .page-body > * + * {
     position: relative;
@@ -715,18 +621,14 @@
     background: linear-gradient(90deg, var(--border), color-mix(in oklab, var(--border) 25%, transparent));
   }
   .section-frame {
-    border: 1px solid color-mix(in oklab, var(--color-foreground) 7%, var(--color-border));
+    border: 1px solid var(--border);
     border-radius: var(--radius-xl);
-    background:
-      radial-gradient(80% 130% at 0% 0%, color-mix(in oklab, var(--primary) 8%, transparent), transparent 62%),
-      linear-gradient(155deg, var(--card), color-mix(in oklab, var(--card) 74%, var(--background)));
-    box-shadow:
-      inset 0 1px 0 0 color-mix(in oklab, var(--color-foreground) 5%, transparent),
-      0 16px 38px -30px color-mix(in oklab, var(--color-background) 95%, transparent);
+    background: var(--card);
+    box-shadow: var(--elevation-1);
     overflow: hidden;
   }
-  .section-frame + .section-frame {
-    margin-top: 1.25rem;
+  .section-frame + .section-frame:where(:not(.grid > *)) {
+    margin-top: 1rem;
   }
   .section-frame-head {
     background:
@@ -734,4 +636,58 @@
       color-mix(in oklab, var(--card-elevated) 30%, transparent);
     border-bottom: 1px solid var(--border) !important;
   }
+}
+
+@layer base {
+  button:enabled, [role="button"]:not([aria-disabled=true]) { cursor: pointer; }
+  button:focus-visible, a:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+  tbody tr:hover { background-color: #b3a5ff0a; }
+  thead { background-color: var(--card-elevated); }
+  :where(input,textarea,select):focus { scroll-margin-block: 6rem; }
+}
+@layer components {
+  .console-bar { background: color-mix(in srgb, var(--sidebar) 97%, transparent); border-bottom: 1px solid var(--sidebar-border); }
+  .page-masthead h1 { overflow-wrap: anywhere; }
+  .page-masthead > div:first-child > * { min-width: 0; }
+  .country-art { display:inline-block; vertical-align:-.08em; aspect-ratio:4/3; height:.85em; border-radius:2px; object-fit:cover; flex:none; }
+  .dash-metric { font-size:clamp(1.5rem,2.3vw,2.1rem); font-weight:560; letter-spacing:-.04em; font-variant-numeric:tabular-nums; line-height:1.15; }
+  .dash-graph { background:linear-gradient(160deg,#19192a 0%,var(--card) 55%); }
+  .dash-health { background:linear-gradient(150deg,#181624,var(--card) 60%); }
+  @media (max-width: 639px) {
+    .page-masthead input { max-width:100%; }
+    .section-frame-head { padding: .95rem; }
+    .section-frame > :nth-child(2) { padding-inline: .95rem; }
+    .page-body { overflow-wrap:anywhere; }
+    .page-body :where(pre,table,code) { overflow-wrap:normal; }
+  }
+}
+
+.directory-table { container-type: inline-size; }
+.compact-directory { min-width: 768px; }
+.compact-directory :is(td,th):is(:nth-child(4),:nth-child(7)) { display:none; }
+.compact-directory th:nth-child(1) { width:48px; }
+.compact-directory th:nth-child(2) { width:auto; }
+.compact-directory th:nth-child(3) { width:102px; }
+.compact-directory th:nth-child(5) { width:119px; }
+.compact-directory th:nth-child(6) { width:86px; }
+.compact-directory th:nth-child(8) { width:236px; }
+.compact-directory th:nth-child(9) { width:112px; }
+.compact-directory th:nth-child(10) { width:110px; }
+.compact-directory th:nth-child(11) { width:80px; }
+.compact-directory tr > :is(td,th) { padding-inline: .65rem; }
+.compact-directory td:nth-child(2) { overflow-wrap:anywhere; }
+@container (width < 1030px) {
+  .compact-directory :is(td,th):nth-child(9) { display:none; }
+}
+@container (width < 910px) {
+  .compact-directory :is(td,th):nth-child(6) { display:none; }
+}
+@media (max-width:639px) {
+  .compact-stats > * { padding: .8rem .7rem; }
+  .compact-stats .metric-hint, .compact-stats > * > div:first-of-type > span:has(svg) { display:none; }
+  .compact-stats .stat-label { font-size:10px; letter-spacing:.025em; }
+  .compact-stats > * > div:first-of-type { gap:.25rem; }
 }

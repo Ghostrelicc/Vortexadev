@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
@@ -1168,7 +1169,7 @@ function OutboundPolicyCard({ outbounds, node }: { outbounds: Outbound[]; node: 
             <>
               for{" "}
               <span className="font-medium text-foreground">
-                {flagFor(node.country)} {node.tag || node.id}
+                <CountryFlag code={node.country} /> {node.tag || node.id}
               </span>{" "}
               · per-user rules still win
             </>
@@ -1506,7 +1507,7 @@ function ScopeBanner({
       <span>
         Editing{" "}
         <span className="font-medium text-foreground">
-          {flagFor(node.country)} {node.tag || node.id}
+          <CountryFlag code={node.country} /> {node.tag || node.id}
         </span>
         {node.ip && (
           <span className="ml-1 font-mono text-xs text-muted-foreground">({node.ip})</span>

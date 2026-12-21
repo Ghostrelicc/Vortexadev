@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import QRCode from "qrcode";
 import { NodeConfigPicker } from "@/components/accounts/node-config-picker";
@@ -644,7 +645,8 @@ function AccountDetail() {
   const missingReality = backendProfiles.filter((profile) =>
     profile.security === "reality" && !visibleReality.has(realityKey(profile)));
   const profiles = isZivpn || !nodeAwareProfiles.length ? backendProfiles : [...nodeAwareProfiles, ...missingReality];
-  const directProfiles = data.cdnOnly ? [] : profiles.filter((profile) => !(profile.cdn || "").trim());
+  const cdnOnlyNow = !!(f.cdnOnly ?? data.cdnOnly);
+  const directProfiles = cdnOnlyNow ? [] : profiles.filter((profile) => !(profile.cdn || "").trim());
   const generatedCdn = buildCdnProfilesFor(profileAccount, detail?.cdns as CdnEndpointInput[] | undefined);
   const publishedCdn = backendProfiles.filter((profile) => !!profile.cdn?.trim());
   const cdnProfiles = publishedCdn.length ? publishedCdn : generatedCdn;
@@ -1803,7 +1805,7 @@ function AccountDetail() {
                             }}
                           />
                           <span>
-                            {flagFor(n.country)} <span className="mono">{n.id}</span>
+                            <CountryFlag code={n.country} /> <span className="mono">{n.id}</span>
                           </span>
                           <span className="ml-auto text-xs text-muted-foreground">
                             {n.tag || ""}
@@ -1895,7 +1897,7 @@ function AccountDetail() {
               )}
 
               <div className="col-span-full grid grid-cols-1 gap-3">
-                {data.protocol !== "zivpn" && data.protocol !== "mtproto" && (
+                {(isXrayProto(data.protocol) || data.protocol === "ssh") && (
                   <CdnAccessPicker
                     group={data.protocol === "ssh" ? "ssh" : "xray"}
                     xrayProtos={
@@ -1904,14 +1906,14 @@ function AccountDetail() {
                         : [data.protocol as "vless" | "vmess" | "trojan"]
                     }
                     value={f.cdnIds ?? []}
-                    cdnOnly={!!f.cdnOnly}
+                    cdnOnly={cdnOnlyNow}
                     onChange={(ids) =>
-                      setF({ ...f, cdnIds: ids, cdnOnly: ids.length ? f.cdnOnly : false })
+                      setF((previous) => ({ ...previous, cdnIds: ids }))
                     }
-                    onCdnOnly={(v) => setF({ ...f, cdnOnly: v })}
+                    onCdnOnly={(v) => setF((previous) => ({ ...previous, cdnOnly: v }))}
                   />
                 )}
-                {data.protocol !== "ssh" && data.protocol !== "zivpn" && data.protocol !== "mtproto" && (
+                {!cdnOnlyNow && isXrayProto(data.protocol) && (
                   <CfPortPicker
                     tlsPort={Number(f.cfTlsPort) || 0}
                     ntlsPort={Number(f.cfNtlsPort) || 0}
@@ -2568,7 +2570,7 @@ function OutboundPicker({ accountId, protocol, nodeIds }: { accountId: string; p
         const direct = usable.filter((outbound) => outbound.kind === "direct");
         return (
           <label key={node.id} className="grid gap-1.5 rounded-md border px-3 py-2 sm:grid-cols-2 sm:items-center">
-            <span className="truncate text-xs font-medium">{flagFor(node.country)} {node.tag || node.id}</span>
+            <span className="truncate text-xs font-medium"><CountryFlag code={node.country} /> {node.tag || node.id}</span>
             <select
               className="h-9 w-full rounded-md border bg-background px-2 text-xs focus-visible:outline-2 focus-visible:outline-ring"
               aria-label={`Outbound for ${node.tag || node.id}`}
@@ -2809,7 +2811,7 @@ function ActiveIpsCard({
                             className="mono inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-1.5 py-[1px] text-xs text-primary hover:bg-primary/15"
                             title={`Connected via ${n.id}`}
                           >
-                            <span className="text-xs leading-none">{flagFor(n.country)}</span>
+                            <span className="text-xs leading-none"><CountryFlag code={n.country} /></span>
                             <span>{n.id}</span>
                           </Link>
                         ))}

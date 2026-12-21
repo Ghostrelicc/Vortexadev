@@ -75,7 +75,7 @@ export async function syncNodeConfigsToAll(source: NodeRow, fleet: NodeRow[]): P
         skipped.push(cfg.name + " → " + node.id + " (no VPN domain)");
         continue;
       }
-      const list = listNodeConfigs(node.id);
+      const list = listNodeConfigs(node.id, node.uuid);
       const prev = list.find((x) => x.groupId === base.groupId);
       if (prev) continue;
       if (base.vlessDecryption || base.echMode === "node" || base.realityMldsaSeed) {
