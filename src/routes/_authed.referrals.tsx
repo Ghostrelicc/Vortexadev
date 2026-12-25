@@ -89,7 +89,7 @@ function ReferralsPage() {
   const [form, setForm] = useState<{
     pointsPerReferrer: number; pointsPerReferee: number;
     pointsOnTrial: number; pointsPerSignup: number; pointsPerUnit: number;
-    maxPointsPerUser: number; maxReferralsPerUser: number;
+    maxPointsPerUser: number; maxReferralsPerUser: number; pkrPerUsd: number;
   } | null>(null);
 
   const settings = form ?? (data?.settings ? {
@@ -100,6 +100,7 @@ function ReferralsPage() {
     pointsPerUnit: data.settings.pointsPerUnit,
     maxPointsPerUser: data.settings.maxPointsPerUser,
     maxReferralsPerUser: data.settings.maxReferralsPerUser,
+    pkrPerUsd: data.settings.pkrPerUsd,
   } : null);
 
   const save = useMutation({
@@ -113,6 +114,7 @@ function ReferralsPage() {
         pointsPerUnit: settings.pointsPerUnit,
         maxPointsPerUser: settings.maxPointsPerUser,
         maxReferralsPerUser: settings.maxReferralsPerUser,
+        pkrPerUsd: settings.pkrPerUsd,
       });
     },
     onSuccess: () => {
@@ -183,8 +185,8 @@ function ReferralsPage() {
     );
   }
 
-  const pkrPerUsd = data?.settings.pkrPerUsd || 280;
-  const ppu = settings?.pointsPerUnit || 300;
+  const pkrPerUsd = settings?.pkrPerUsd || 280;
+  const ppu = settings?.pointsPerUnit || 1;
   const oneUsdPts = Math.round(ppu * pkrPerUsd); // USD acts as base multiplier
 
 
@@ -215,7 +217,7 @@ function ReferralsPage() {
           hint={`${fmt(data?.stats.totalReferrers ?? 0)} referrers`} />
         <StatCard icon={Trophy} label="Points paid out" value={fmt(data?.stats.totalPointsPaid ?? 0)} tone="warning"
           hint={`≈ ${(((data?.stats.totalPointsPaid ?? 0) / ppu)).toLocaleString(undefined, { maximumFractionDigits: 0 })} PKR`} />
-        <StatCard icon={Coins} label="Log entries" value={fmt(data?.stats.logEntries ?? 0)} tone="success" />
+        <StatCard icon={Coins} label="Points in wallets" value={fmt(data?.stats.totalPointsBalance ?? 0)} tone="success" />
       </div>
 
       <BotRewardsEditor program={<div className="rounded-lg border border-border/60 bg-background/40">
@@ -226,7 +228,7 @@ function ReferralsPage() {
                 <Power className="h-4 w-4" /> Program settings
               </CardTitle>
               <CardDescription>
-                {ppu} pts = 1 PKR · {fmt(oneUsdPts)} pts = 1 USD (1 USD ≈ {pkrPerUsd.toFixed(0)} PKR)
+                {ppu} pts = 1 PKR · {fmt(oneUsdPts)} pts = 1 USD (1 USD ≈ {pkrPerUsd.toLocaleString(undefined, { maximumFractionDigits: 4 })} PKR)
               </CardDescription>
             </div>
             <div className="flex items-center gap-3 rounded-lg border border-border/60 bg-background/60 px-3 py-2">
@@ -247,8 +249,10 @@ function ReferralsPage() {
         </CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           <NumField label="Points per PKR"
-            value={settings?.pointsPerUnit ?? 300} onChange={(n) => setForm({ ...(settings as NonNullable<typeof settings>), pointsPerUnit: Math.max(1, n) })} />
+            value={settings?.pointsPerUnit ?? 1} onChange={(n) => setForm({ ...(settings as NonNullable<typeof settings>), pointsPerUnit: Math.max(1, n) })} />
 
+          <NumField label="PKR per 1 USD" step="0.0001" value={settings?.pkrPerUsd ?? 280}
+            onChange={(pkrPerUsd) => { if (settings) setForm({ ...settings, pkrPerUsd }); }} />
           <NumField label="Max points / user" hint="0 means unlimited"
             value={settings?.maxPointsPerUser ?? 0} onChange={(n) => setForm({ ...(settings as NonNullable<typeof settings>), maxPointsPerUser: Math.max(0, n) })} />
           <NumField label="Max referrals / user" hint="0 means unlimited"
@@ -257,7 +261,7 @@ function ReferralsPage() {
             {form && (
               <Button variant="ghost" onClick={() => setForm(null)}>Discard</Button>
             )}
-            <Button onClick={() => save.mutate()} disabled={!form || save.isPending}>
+            <Button onClick={() => save.mutate()} disabled={!form || form.pkrPerUsd <= 0 || save.isPending}>
               {save.isPending ? "Saving…" : "Save settings"}
             </Button>
           </div>
@@ -312,13 +316,13 @@ function ReferralsPage() {
 }
 
 
-function NumField({ label, hint, value, onChange }: {
-  label: string; hint?: string; value: number; onChange: (n: number) => void;
+function NumField({ label, hint, value, onChange, step }: {
+  label: string; hint?: string; value: number; onChange: (n: number) => void; step?: string;
 }) {
   return (
     <div className="space-y-1.5">
       <Label className="text-xs">{label}</Label>
-      <NumberField min={0} value={value} onChange={(e) => onChange(Number(e.target.value) || 0)} className="h-9" />
+      <NumberField min={0} step={step} value={value} onChange={(e) => onChange(Number(e.target.value) || 0)} className="h-9" />
       {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
     </div>
   );

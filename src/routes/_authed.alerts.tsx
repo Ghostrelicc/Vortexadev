@@ -1,7 +1,8 @@
+import { alertTone } from "@/components/notification-inbox";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { AlertTriangle, CheckCheck, CheckCircle2, Info, Search } from "lucide-react";
+import { CheckCheck, CheckCircle2, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -27,7 +28,7 @@ type Filter = "open" | "all" | "critical" | "warn" | "info";
 function AlertsPage() {
   const qc = useQueryClient();
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["alerts"], queryFn: () => api.alerts.list(), staleTime: 30_000, refetchInterval: 60_000, placeholderData: (p) => p,
+    queryKey: ["alerts"], queryFn: () => api.alerts.list(), staleTime: 30_000, placeholderData: (p) => p,
   });
   const [filter, setFilter] = useState<Filter>("open");
   const [q, setQ] = useState("");
@@ -49,8 +50,8 @@ function AlertsPage() {
     open: all.filter((a) => !a.acknowledged).length,
     all: all.length,
     critical: all.filter((a) => a.level === "critical").length,
-    warn: all.filter((a) => a.level === "warn").length,
-    info: all.filter((a) => a.level !== "critical" && a.level !== "warn").length,
+    warn: all.filter((a) => alertTone(a.level).rank === 1).length,
+    info: all.filter((a) => alertTone(a.level).rank === 2).length,
   };
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -58,16 +59,16 @@ function AlertsPage() {
       .filter((a) =>
         filter === "all" ? true :
         filter === "open" ? !a.acknowledged :
-        filter === "info" ? a.level !== "critical" && a.level !== "warn" :
-        a.level === filter)
+        filter === "info" ? alertTone(a.level).rank === 2 :
+        filter === "warn" ? alertTone(a.level).rank === 1 : a.level === filter)
       .filter((a) => !needle || `${a.message} ${a.source}`.toLowerCase().includes(needle))
-      .sort((a, b) => +new Date(b.ts) - +new Date(a.ts));
+      .sort((a, b) => (filter === "open" ? alertTone(a.level).rank - alertTone(b.level).rank : 0) || +new Date(b.ts) - +new Date(a.ts));
   }, [all, filter, q]);
 
   return (
     <PageBody>
-      <PageHeader title="Alerts" actions={
-        <Button size="sm" variant="outline" className="h-8 gap-1.5" disabled={counts.open === 0 || ackAll.isPending}
+      <PageHeader eyebrow={counts.open + " open · " + counts.all + " total"} title="Alerts" actions={
+        <Button size="sm" variant="outline" className="h-8 gap-1.5" disabled={counts.open === 0 || ackAll.isPending || ack.isPending}
           onClick={() => ackAll.mutate()}>
           <CheckCheck className="h-3.5 w-3.5" /> Acknowledge all
         </Button>
@@ -75,7 +76,7 @@ function AlertsPage() {
 
       <div className="flex flex-wrap items-center gap-2">
         <Tabs value={filter} onValueChange={(v) => setFilter(v as Filter)}>
-          <TabsList>
+          <TabsList className="flex h-auto flex-wrap">
             {(["open", "all", "critical", "warn", "info"] as Filter[]).map((f) => (
               <TabsTrigger key={f} value={f} aria-label={`${f === "warn" ? "Warning" : f}: ${counts[f]} ${f === "open" ? "unacknowledged" : "total"} alerts`} className="gap-1.5 px-2.5 text-xs capitalize">
                 {f === "warn" ? "Warning" : f}
@@ -101,20 +102,19 @@ function AlertsPage() {
         ) : rows.length === 0 ? (
           <div className="flex flex-col items-center gap-2 p-10 text-center">
             <CheckCircle2 className="h-6 w-6 text-success" />
-            <p className="text-sm font-medium">{filter === "open" ? "Nothing needs attention" : "No alerts"}</p>
+            <p className="text-sm font-medium">{q.trim() ? "No matching alerts" : filter === "open" ? "Nothing needs attention" : "No alerts"}</p>
           </div>
         ) : (
           <ul className="divide-y divide-border">
             {rows.map((a) => {
-              const tone = a.level === "critical" ? "text-destructive" : a.level === "warn" ? "text-warning" : "text-primary";
-              const Icon = a.level === "critical" || a.level === "warn" ? AlertTriangle : Info;
+              const tone = alertTone(a.level);
               return (
-                <li key={a.id} className={cn("flex items-start gap-3 px-4 py-3", a.acknowledged && "opacity-60")}>
-                  <Icon className={cn("mt-0.5 h-4 w-4 shrink-0", tone)} />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm">{a.message}</p>
+                <li key={a.id} className={cn("flex flex-wrap items-start gap-3 px-4 py-5", a.acknowledged && "opacity-60")}>
+                  <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted">{tone.icon}</span>
+                  <div className="min-w-0 basis-52 grow">
+                    <p className={cn("mb-1 text-xs font-semibold", tone.color)}>{tone.label} · {a.source || "System"}</p>
+                    <p className="break-words text-sm">{a.message}</p>
                     <div className="mono mt-0.5 flex flex-wrap gap-x-3 text-[11px] text-muted-foreground">
-                      <span>{a.source}</span>
                       <span>{new Date(a.ts).toLocaleString()}</span>
                       {a.nodeId && a.source === "Certificates" && <Link className="underline" to="/hosts" search={{ node: a.nodeId }}>View certificates</Link>}
                     </div>
@@ -122,7 +122,7 @@ function AlertsPage() {
                   {a.acknowledged ? (
                     <span className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"><CheckCircle2 className="h-3.5 w-3.5" />Done</span>
                   ) : (
-                    <Button size="sm" variant="ghost" className="h-7 shrink-0 text-xs" disabled={ack.isPending}
+                    <Button size="sm" variant="outline" className="ml-auto shrink-0 text-xs" disabled={ack.isPending || ackAll.isPending}
                       onClick={() => ack.mutate(a.id)}>Acknowledge</Button>
                   )}
                 </li>

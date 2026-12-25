@@ -1,3 +1,5 @@
+import { cdnDelivery } from "@/lib/cdn-delivery";
+import { CdnAccessPicker } from "@/components/accounts/account-pickers";
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -125,7 +127,7 @@ function PlansPage() {
         {data.map(p => (
           <Card key={p.id} className="flex min-w-0 flex-col overflow-hidden">
             <div className="flex items-start justify-between gap-3 p-5">
-              <div className="min-w-0 space-y-2"><span className="icon-chip text-primary"><Package className="size-4" /></span><h2 className="break-words text-lg font-semibold">{p.name}</h2><div className="flex flex-wrap gap-1.5"><Badge variant="outline">{p.protocol || "All protocols"}</Badge><TierBadge tier={(p as Plan & { tier?: string }).tier} /></div></div>
+              <div className="min-w-0 space-y-2"><span className="icon-chip text-primary"><Package className="size-4" /></span><h2 className="break-words text-lg font-semibold">{p.name}</h2><div className="flex flex-wrap gap-1.5"><Badge variant="outline">{p.cdnOnly ? "CDN only" : p.protocol || "All protocols"}</Badge><TierBadge tier={(p as Plan & { tier?: string }).tier} /></div></div>
               <Badge variant={p.active && p.nodeIds?.length ? "success" : "outline"}>{!p.active ? "Hidden" : p.nodeIds?.length ? "On sale" : "Needs nodes"}</Badge>
             </div>
             <div className="px-5 pb-5"><div className="mono text-3xl font-semibold">${((p.priceUsdCents ?? p.priceCents ?? 0) / 100).toFixed(2)}</div>{p.pricePkrCents ? <div className="mt-1 text-xs text-muted-foreground">₨{(p.pricePkrCents / 100).toFixed(0)}</div> : null}</div>
@@ -178,7 +180,12 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
     }
   }, [open, initial]);
   const PLAN_STEPS = ["Basics", "Account types"];
-  const missingNodes = Boolean(f.active && !f.nodeIds?.length);
+  const nodes = useNodes();
+  const { data: cdns = [] } = useQuery({ queryKey: ["cdns"], queryFn: () => api.cdns.list(), enabled: open && !!f.cdnOnly });
+  const delivery = cdnDelivery(cdns, f.cdnIds ?? [], nodes, f.nodeIds ?? []);
+  const missingNodes = !f.cdnOnly && Boolean(f.active && !f.nodeIds?.length);
+  const missingCdn = !!f.cdnOnly && !delivery.protocol;
+  const missingType = !f.cdnOnly && !f.protocol;
   const planTypes = (f.protocol ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   const zivpnOnly = planTypes.length === 1 && planTypes[0] === "zivpn";
   const qc = useQueryClient();
@@ -189,7 +196,7 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
       const limits = zivpnOnly
         ? { quotaGb: 0, ipLimit: 0, speedUpKbps: 0, speedDnKbps: 0 }
         : {};
-      return api.plans.save({ ...initial, ...f, ...limits, priceCents: usd, priceUsdCents: usd });
+      return api.plans.save({ ...initial, ...f, ...limits, ...(f.cdnOnly ? { nodeIds: delivery.selected.map(n => n.uuid || n.id) } : {}), priceCents: usd, priceUsdCents: usd });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["plans"] });
@@ -203,16 +210,16 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>{initial ? "Edit plan" : "New plan"}</DialogTitle></DialogHeader>
         <DialogSteps steps={PLAN_STEPS} current={step} onSelect={setStep}
-          errorSteps={[...(!f.name || missingNodes ? [0] : []), ...(!planTypes.length ? [1] : [])]} />
+          errorSteps={[...(!f.name || missingNodes ? [0] : []), ...(missingType || missingCdn ? [1] : [])]} />
         <div className={`grid grid-cols-2 gap-3 ${step === 0 ? "" : "hidden"}`}>
           <div className="col-span-2 space-y-1.5">
             <Label>Name</Label>
             <Input value={f.name ?? ""} onChange={(e) => setF({ ...f, name: e.target.value })} />
           </div>
-          <div className="col-span-2">
+          {!f.cdnOnly && <div className="col-span-2">
             <PlanNodePicker value={f.nodeIds ?? []} onChange={(nodeIds) => setF({ ...f, nodeIds })} />
             {missingNodes && <p className="mt-2 text-xs text-warning">Select at least one node to offer this plan.</p>}
-          </div>
+          </div>}
           <label className="col-span-2 flex items-center justify-between gap-2 rounded-md border p-3 text-sm">
             Offer this plan for sale <Switch checked={!!f.active} onCheckedChange={(active) => setF({ ...f, active })} />
           </label>
@@ -271,7 +278,21 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
           </div>
         </div>
         <div className={`grid grid-cols-2 gap-3 ${step === 1 ? "" : "hidden"}`}>
-          <div className="space-y-1.5 col-span-2">
+          <div className="col-span-2 grid grid-cols-2 gap-2" aria-label="Plan delivery" role="group">
+            <Button type="button" size="sm" variant={f.cdnOnly ? "outline" : "default"} aria-pressed={!f.cdnOnly}
+              onClick={() => setF({ ...f, cdnOnly: false, protocol: f.cdnOnly ? "" : f.protocol })}>Standard</Button>
+            <Button type="button" size="sm" variant={f.cdnOnly ? "default" : "outline"} aria-pressed={!!f.cdnOnly}
+              onClick={() => setF({ ...f, cdnOnly: true })}>CDN only</Button>
+          </div>
+          {f.cdnOnly ? <div className="col-span-2 space-y-3">
+            <CdnAccessPicker group="xray" cdnOnly forNewAccount value={f.cdnIds ?? []}
+              onChange={cdnIds => setF({ ...f, cdnIds, nodeIds: [] })} />
+            {delivery.candidates.length === 1
+              ? <p className="rounded-lg border px-3 py-2 text-sm">Assigned to {delivery.candidates[0].tag || delivery.candidates[0].id}</p>
+              : f.cdnIds?.length ? <PlanNodePicker value={f.nodeIds ?? []} onChange={nodeIds => setF({ ...f, nodeIds })}
+                eligibleIds={delivery.candidates.map(n => n.id)} /> : null}
+            {missingCdn && <p className="text-xs text-warning">Choose compatible CDN endpoints and a serving node for each endpoint.</p>}
+          </div> : <div className="space-y-1.5 col-span-2">
             <Label>Account types included</Label>
             <div className="flex flex-wrap gap-2">
               {[["ssh","SSH"],["xray","Xray"],["zivpn","ZIVPN"],["wireguard","WireGuard"],["amneziawg","AmneziaWG"],["mtproto","Telegram proxy"]].map(([v,l]) => {
@@ -294,13 +315,10 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
             {!(f.protocol ?? "").split(",").map(s => s.trim()).filter(Boolean).length && (
               <p className="text-xs text-destructive">Select at least one account type.</p>
             )}
-          </div>
+          </div>}
 
-
-
-          {((f.protocol ?? "").split(",").map(s => s.trim()).filter(Boolean).includes("xray")) && (() => {
+          {!f.cdnOnly && ((f.protocol ?? "").split(",").map(s => s.trim()).filter(Boolean).includes("xray")) && (() => {
             const combos = f.allowedCombos ?? [];
-            const trs = f.allowedTransports ?? [];
             const maxP = f.maxProtocols ?? 0;
             // Derive current mode from stored fields.
             //  - free   → admin lets the user pick any single combo in the bot
@@ -327,7 +345,7 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {([
-                    { id: "free",   title: "User decides", desc: "User picks exactly one Xray combo (e.g. VLESS-WS or Trojan-XHTTP) in the bot." },
+                    { id: "free",   title: "User decides", desc: "The buyer picks one supported protocol and transport." },
                     { id: "locked", title: "Choose combos for user", desc: "Admin pre-picks exact combos. User gets all of them and cannot change." },
                     { id: "cherry", title: "Set a limit for user", desc: "Admin allows a set of combos, user cherry-picks up to N of them in the bot." },
                   ] as const).map((opt) => {
@@ -356,7 +374,9 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
                         {["vless","vmess","trojan"].map((proto) => (
                           <div key={proto} className="flex flex-wrap items-center gap-1.5">
                             <span className="mono text-xs font-semibold w-14 text-muted-foreground">{proto}</span>
-                            {[["ws","WS"],["httpupgrade","HTTPUp"],["xhttp","XHTTP"],["grpc","gRPC"]].map(([t,l]) => {
+                            {[["tcp", "TCP TLS"], ["ws", "WebSocket"], ["httpupgrade", "HTTPUpgrade"], ["xhttp", "XHTTP"], ["grpc", "gRPC"],
+                              ...(proto === "vless" ? [["reality-tcp", "TCP REALITY"], ["reality-xhttp", "XHTTP REALITY"]] : []),
+                            ].map(([t,l]) => {
                               const key = `${proto}:${t}`;
                               const on = (f.allowedCombos ?? []).includes(key);
                               return (
@@ -375,7 +395,7 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
                         ))}
                       </div>
                     </div>
-                    {(f.allowedCombos ?? []).some((c) => c.endsWith(":xhttp")) && (
+                    {(f.allowedCombos ?? []).some((c) => /:(?:reality-)?xhttp$/.test(c)) && (
                       <div className="space-y-2">
                         <Label className="text-xs font-medium text-muted-foreground">XHTTP modes allowed</Label>
                         <div className="flex flex-wrap gap-2">
@@ -433,7 +453,7 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
 
           {(() => {
             const types = (f.protocol ?? "").split(",").map(s => s.trim()).filter(Boolean);
-            if (!types.includes("ssh") && !types.includes("xray")) return null;
+            if (f.cdnOnly || (!types.includes("ssh") && !types.includes("xray"))) return null;
             return (
               <div className="col-span-2">
                 <PlanCdnPicker
@@ -444,7 +464,7 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
               </div>
             );
           })()}
-          {((f.protocol ?? "").split(",").map(s => s.trim()).filter(Boolean).includes("xray")) && (
+          {(f.cdnOnly || planTypes.includes("xray")) && (
             <div className="col-span-2 flex items-center justify-between rounded-md border p-3">
               <div>
                 <Label>Show raw connection strings</Label>
@@ -459,7 +479,7 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
           {step > 0 && <Button variant="outline" onClick={() => setStep(step - 1)}>Back</Button>}
           {step < PLAN_STEPS.length - 1 && <Button variant={initial ? "outline" : "default"} onClick={() => setStep(step + 1)}>Next</Button>}
           {(initial || step === PLAN_STEPS.length - 1) && (
-            <Button onClick={() => save.mutate()} disabled={!f.name || missingNodes || save.isPending || !planTypes.length}>Save</Button>
+            <Button onClick={() => save.mutate()} disabled={!f.name || missingNodes || missingCdn || missingType || save.isPending}>Save</Button>
           )}
         </DialogFooter>
       </DialogContent>
@@ -467,8 +487,8 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
   );
 }
 
-function PlanNodePicker({ value, onChange }: { value: string[]; onChange: (ids: string[]) => void }) {
-  const nodes = useNodes();
+function PlanNodePicker({ value, onChange, eligibleIds }: { value: string[]; onChange: (ids: string[]) => void; eligibleIds?: string[] }) {
+  const nodes = useNodes().filter(node => !eligibleIds || eligibleIds.includes(node.id));
   return (
     <fieldset className="space-y-2 rounded-md border p-3">
       <legend className="px-1 text-sm font-medium">Delivery nodes</legend>

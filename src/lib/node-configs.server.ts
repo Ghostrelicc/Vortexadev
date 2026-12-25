@@ -20,7 +20,7 @@ export function nodeCustomConfigs(node: { id: string; uuid?: string }): NodeConf
   const clean = (value: unknown) => (Array.isArray(value) ? value : [])
     .map((r) => normalizeConfig(node.id, r as Partial<NodeConfig>))
     .filter((x): x is NodeConfig => !!x);
-  return effectiveNodeConfigs(node.id, clean(rows), clean(all[GLOBAL_CONFIG_SCOPE]));
+  return effectiveNodeConfigs(node.id, clean(rows), clean(all[GLOBAL_CONFIG_SCOPE]), node.uuid);
 }
 
 export function accountConfigIndex(): Map<string, Set<string>> {

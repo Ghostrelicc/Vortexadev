@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Server, Activity, ChevronRight } from "lucide-react";
@@ -6,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { CardHeaderHint, CardHeaderRow } from "@/components/patterns/card-header";
 import { EmptyState } from "@/components/patterns/empty-state";
 
-import { useNodes, cityLabel, flagFor, liveStatus, type NodeProtocol } from "@/lib/nodes-store";
+import { useNodes, cityLabel, liveStatus, type NodeProtocol } from "@/lib/nodes-store";
 import { getScope, onScopesChanged } from "@/lib/account-node-scope-store";
 import { scopeAllowsNodeRef } from "@/lib/account-scope-match";
 import { useNodeUserTotals, accountNodeBytes } from "@/lib/node-user-usage-store";
@@ -126,7 +127,7 @@ export function AssignedNodesCard({
               className="group flex items-center justify-between gap-4 px-5 py-3 transition-colors hover:bg-muted/30"
             >
               <div className="flex min-w-0 items-center gap-3">
-                <span className="text-lg">{flagFor(node.country)}</span>
+                <span className="text-lg"><CountryFlag code={node.country} /></span>
                 <div className="min-w-0">
                   <div className="truncate font-mono text-xs font-bold transition-colors group-hover:text-primary">
                     {node.id}

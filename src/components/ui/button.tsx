@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 const buttonVariants = cva(
   [
     "relative inline-flex items-center justify-center gap-2 whitespace-nowrap select-none",
-    "rounded-md text-sm font-medium cursor-pointer",
+    "rounded-md text-[13px] font-semibold cursor-pointer motion-safe:active:translate-y-px",
     "transition-[color,background-color,border-color,box-shadow,filter] duration-150 ease-out",
     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
     "disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed",
@@ -18,10 +18,10 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          "gradient-primary text-primary-foreground shadow-[inset_0_1px_0_0_rgba(255,255,255,0.22),0_10px_26px_-14px_var(--color-primary)] hover:brightness-110",
+          "gradient-primary text-primary-foreground shadow-sm hover:brightness-105",
         destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90 shadow-sm",
         outline:
-          "border border-border/80 bg-card/50 text-foreground shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] hover:border-border hover:bg-accent/80 hover:text-accent-foreground",
+          "border border-input/80 bg-card-elevated/65 text-foreground shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] hover:border-border hover:bg-accent/80 hover:text-accent-foreground",
         secondary: "border border-border/60 bg-secondary/80 text-secondary-foreground hover:bg-secondary",
         ghost: "hover:bg-accent/70 hover:text-accent-foreground",
         link: "text-primary underline-offset-4 hover:underline",

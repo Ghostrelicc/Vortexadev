@@ -1,3 +1,4 @@
+import { GiveawayDialog } from "@/components/accounts/giveaway-dialog";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, Suspense } from "react";
@@ -159,7 +160,7 @@ function UsersPage() {
     return out;
   }, [accounts, exportUserTotals]);
 
-  const pointsPerUnit = settings?.pointsPerUnit ?? 300;
+  const pointsPerUnit = settings?.pointsPerUnit ?? 1;
 
   const [q, setQ] = useState("");
   const { tg: tgParam } = Route.useSearch();
@@ -174,6 +175,7 @@ function UsersPage() {
   const [dmTarget, setDmTarget] = useState<BotUser | null>(null);
   const [dmText, setDmText] = useState("");
   const [invoiceOpen, setInvoiceOpen] = useState<any | null>(null);
+  const [giveawayOpen, setGiveawayOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkTarget, setBulkTarget] = useState<"filtered" | "all">("filtered");
   const [bulkAction, setBulkAction] = useState<
@@ -603,6 +605,7 @@ function UsersPage() {
                 onChange={(e) => setQ(e.target.value)}
               />
             </div>
+            <Button variant="outline" size="sm" onClick={() => setGiveawayOpen(true)}>Giveaway</Button>
             <Button variant="outline" size="sm" onClick={() => setBulkOpen(true)}>
               <Sparkles className="mr-1 h-3.5 w-3.5" /> Bulk actions
             </Button>
@@ -653,7 +656,7 @@ function UsersPage() {
           tone="warning"
           hint={
             <>
-              ≈ {formatMoney(Math.round((totals.pts / pointsPerUnit) * 100))} ·{" "}
+              ≈ {(totals.pts / pointsPerUnit).toLocaleString(undefined, { maximumFractionDigits: 2 })} PKR ·{" "}
               {(totals.giftCodePoints ?? 0).toLocaleString()} from codes
             </>
           }
@@ -1191,6 +1194,7 @@ function UsersPage() {
         </DialogContent>
       </Dialog>
 
+      <GiveawayDialog open={giveawayOpen} onOpenChange={setGiveawayOpen} users={users} />
       <Dialog open={bulkOpen} onOpenChange={setBulkOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>

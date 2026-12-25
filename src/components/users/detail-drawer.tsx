@@ -294,7 +294,6 @@ export function ExpandedUser({
         {/* ============ HERO ============ */}
         <div className="relative overflow-hidden rounded-2xl border border-border/60 bg-card p-5">
           <div className="pointer-events-none absolute -right-32 -top-32 h-72 w-72 rounded-full bg-primary/10 blur-3xl" />
-          <div className="pointer-events-none absolute -left-24 bottom-0 h-52 w-52 rounded-full bg-success/5 blur-3xl" />
           <div className="relative flex flex-wrap items-start gap-4">
             <div className="relative">
               <span

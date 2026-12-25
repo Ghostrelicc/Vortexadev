@@ -13,6 +13,8 @@
 # ============================================================================
 set -euo pipefail
 DOMAIN="${1:-}"
+DOMAIN="${DOMAIN,,}"
+umask 077
 LISTEN_PORT="${ZIVPN_PORT:-5667}"
 HOP_RANGE="${ZIVPN_HOP_RANGE:-6000:19999}"
 STATE_DIR="/etc/grvpn"
@@ -22,6 +24,33 @@ LOG="/var/log/grvpn/tunnels-zivpn.log"
 mkdir -p "$STATE_DIR" "$CONF_DIR" "$(dirname "$LOG")"
 exec > >(tee -a "$LOG") 2>&1
 echo "[$(date -Is)] setup_zivpn domain=${DOMAIN:-<self>} listen=${LISTEN_PORT} hop=${HOP_RANGE}"
+
+CERT_FILE="$CONF_DIR/server.crt"
+KEY_FILE="$CONF_DIR/server.key"
+if [[ -n "$DOMAIN" ]]; then
+  if [[ ! "$DOMAIN" =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ || "$DOMAIN" != *.* || "${#DOMAIN}" -gt 253 ]]; then
+    echo "Invalid ZiVPN DNS hostname."
+    exit 2
+  fi
+  CERT_FILE=""
+  for cert_dir in "/etc/autoscript/certs/hosts/$DOMAIN" /etc/autoscript/certs /etc/autoscript/tls; do
+    cert="$cert_dir/fullchain.pem"
+    key="$cert_dir/privkey.pem"
+    if [[ -s "$cert" && -s "$key" ]] &&
+       openssl verify -verify_hostname "$DOMAIN" -untrusted "$cert" "$cert" >/dev/null 2>&1 &&
+       cert_public="$(openssl x509 -in "$cert" -noout -pubkey)" &&
+       key_public="$(openssl pkey -in "$key" -pubout 2>/dev/null)" &&
+       [[ -n "$cert_public" && "$cert_public" == "$key_public" ]]; then
+      CERT_FILE="$cert"
+      KEY_FILE="$key"
+      break
+    fi
+  done
+  if [[ -z "$CERT_FILE" ]]; then
+    echo "No valid local certificate covers $DOMAIN. Issue its certificate in Hosts first."
+    exit 6
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 # 1) Install zivpn binary.
@@ -52,13 +81,12 @@ fi
 # ---------------------------------------------------------------------------
 # 2) Self-signed TLS cert (optional — obfs works without valid SAN).
 # ---------------------------------------------------------------------------
-if [[ ! -s "$CONF_DIR/server.crt" || ! -s "$CONF_DIR/server.key" ]]; then
+if [[ -z "$DOMAIN" && ( ! -s "$CERT_FILE" || ! -s "$KEY_FILE" ) ]]; then
   openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
     -keyout "$CONF_DIR/server.key" -out "$CONF_DIR/server.crt" \
     -subj "/CN=${DOMAIN:-zivpn.local}" >/dev/null 2>&1
 fi
 
-[[ -s "$CONF_DIR/passwords.json" ]] || echo '["zi"]' >"$CONF_DIR/passwords.json"
 
 # Preserve admin-configured obfs/port across reinstalls — the state file
 # (/etc/grvpn/tunnels.zivpn.json) is the source of truth written by the
@@ -80,27 +108,68 @@ if [[ -s "$STATE_DIR/tunnels.zivpn.json" ]]; then
 fi
 
 AUTH_CONFIG="$(python3 - <<'PY'
-import json, pathlib
+import json, pathlib, secrets
 p = pathlib.Path('/etc/zivpn/passwords.json')
 try:
     users = [str(x).strip() for x in json.loads(p.read_text()) if str(x).strip()]
-except Exception:
-    users = ['zi']
+except (OSError, ValueError, TypeError):
+    try:
+        users = json.loads(p.with_name("config.json").read_text()).get("auth", {}).get("config", [])
+    except (OSError, ValueError, AttributeError):
+        users = []
+users = sorted({password for password in users if isinstance(password, str) and password
+                and password not in {"zi", "__grvpn_no_active_zivpn_users__"}})
 if not users:
-    users = ['__grvpn_no_active_zivpn_users__']
-print(json.dumps(users))
+    users = ["__grvpn_disabled_" + secrets.token_hex(24)]
+print(json.dumps(users if len(users) > 1 else users * 2))
 PY
 )"
 
-cat >"$CONF_DIR/config.json" <<EOF
-{
-  "listen": ":${LISTEN_PORT}",
-  "cert": "$CONF_DIR/server.crt",
-  "key":  "$CONF_DIR/server.key",
-  "obfs": "${EXISTING_OBFS}",
-  "auth": { "mode": "passwords", "config": ${AUTH_CONFIG} }
+PREVIOUS_CONFIG="$(mktemp "$CONF_DIR/.previous.XXXXXX")"
+PREVIOUS_UNIT=""
+if [[ -s "$CONF_DIR/config.json" ]]; then
+  cp "$CONF_DIR/config.json" "$PREVIOUS_CONFIG"
+fi
+for unit in grvpn-zivpn.service zivpn.service; do
+  if systemctl is-active --quiet "$unit"; then
+    PREVIOUS_UNIT="$unit"
+    break
+  fi
+done
+
+restore_zivpn_on_failure() {
+  local status=$?
+  if [[ "$status" -ne 0 ]]; then
+    if [[ -s "$PREVIOUS_CONFIG" ]]; then
+      mv -f "$PREVIOUS_CONFIG" "$CONF_DIR/config.json"
+    else
+      rm -f "$CONF_DIR/config.json"
+    fi
+    if [[ "$PREVIOUS_UNIT" != grvpn-zivpn.service ]]; then
+      systemctl disable --now grvpn-zivpn.service 2>/dev/null || true
+    fi
+    if [[ -n "$PREVIOUS_UNIT" ]]; then
+      systemctl enable "$PREVIOUS_UNIT" 2>/dev/null || true
+      systemctl restart "$PREVIOUS_UNIT" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$PREVIOUS_CONFIG"
 }
-EOF
+trap restore_zivpn_on_failure EXIT
+
+python3 - "$CONF_DIR" "$LISTEN_PORT" "$CERT_FILE" "$KEY_FILE" "$EXISTING_OBFS" "$AUTH_CONFIG" <<'PY'
+import json, pathlib, sys, tempfile
+directory, port, cert, key, obfs, auth = sys.argv[1:]
+port = int(port)
+if not 1 <= port <= 65535:
+    raise ValueError("Invalid ZiVPN UDP port")
+target = pathlib.Path(directory) / "config.json"
+config = {"listen": f":{port}", "cert": cert, "key": key, "obfs": obfs,
+          "auth": {"mode": "passwords", "config": json.loads(auth)}}
+with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as handle:
+    json.dump(config, handle, indent=2)
+pathlib.Path(handle.name).replace(target)
+PY
 
 
 # ---------------------------------------------------------------------------
@@ -129,8 +198,11 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now grvpn-zivpn.service
-systemctl restart grvpn-zivpn.service || true
+if systemctl is-active --quiet zivpn.service; then
+  systemctl disable --now zivpn.service
+fi
+systemctl enable grvpn-zivpn.service
+systemctl restart grvpn-zivpn.service
 
 # ---------------------------------------------------------------------------
 # 4) Kernel tuning — the biggest single fix for "no recent network activity".
@@ -218,10 +290,13 @@ fi
 # ---------------------------------------------------------------------------
 # 6) State file + verify.
 # ---------------------------------------------------------------------------
-sleep 1
-if ! ss -H -lunp 2>/dev/null | awk '{print $5}' | grep -q ":${LISTEN_PORT}$"; then
-  echo "WARNING: zivpn is not listening on UDP :${LISTEN_PORT}. Recent journal:"
-  journalctl -u grvpn-zivpn.service -n 20 --no-pager -o cat || true
+for attempt in {1..10}; do
+  if ss -Hlunp "sport = :$LISTEN_PORT" | grep -Fq '"zivpn"'; then break; fi
+  sleep 1
+done
+if ! ss -Hlunp "sport = :$LISTEN_PORT" | grep -Fq '"zivpn"'; then
+  echo "ZiVPN failed to bind UDP :$LISTEN_PORT."
+  exit 7
 fi
 
 SNI_VAL="${DOMAIN:-zivpn.local}"

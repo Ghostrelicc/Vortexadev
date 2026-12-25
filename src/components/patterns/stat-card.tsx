@@ -139,13 +139,13 @@ export function StatCard({ label, value, icon: Icon, hint, trend = "flat", actio
         </div>
       </div>
 
-      <div className="mono min-w-0 break-words text-[1.6rem] font-semibold leading-tight tabular-nums text-foreground">
+      <div className="tabular-nums min-w-0 break-words text-[1.75rem] font-semibold leading-tight tabular-nums text-foreground">
         {value}
       </div>
       {hint && (
         <div
           className={cn(
-            "mono text-[11px] font-medium leading-snug break-words",
+            "text-xs font-medium leading-snug break-words",
             trend === "up" && "text-success",
             trend === "down" && "text-destructive",
             trend === "flat" && "text-muted-foreground",
@@ -334,8 +334,8 @@ export function MetricCard({
 
       <div
         className={cn(
-          "mono mt-3 min-w-0 truncate font-semibold leading-none tracking-tight tabular-nums",
-          featured ? "text-[1.9rem] text-gradient-accent" : compact ? "text-lg text-foreground" : "text-[1.55rem] text-foreground",
+          "mt-3 min-w-0 truncate font-semibold leading-none tracking-tight tabular-nums",
+          featured ? "text-[1.9rem] text-gradient-accent" : compact ? "text-xl text-foreground" : "text-[1.55rem] text-foreground",
         )}
       title={typeof value === "string" || typeof value === "number" ? String(value) : undefined}
       >
@@ -345,7 +345,7 @@ export function MetricCard({
       {hint && (
         <div
           className={cn(
-            "mono mt-1 flex items-center gap-1 text-[11px] font-medium leading-snug break-words",
+            "metric-hint mt-1 flex items-center gap-1 text-xs font-medium leading-snug break-words",
             trend === "up" && "text-success",
             trend === "down" && "text-destructive",
             trend === "flat" && "text-muted-foreground",
@@ -366,7 +366,7 @@ export function MetricCard({
                 // neutral, or honour an explicit meter tone override.
                 meter.tone ? METER_TONE[meter.tone] : "bg-[color:var(--tile-tone,var(--color-primary))]",
               )}
-              style={{ width: `${Math.max(2, Math.min(100, meter.value))}%` }}
+              style={{ width: `${Number.isFinite(meter.value) ? Math.max(0, Math.min(100, meter.value)) : 0}%` }}
             />
           </div>
         </div>

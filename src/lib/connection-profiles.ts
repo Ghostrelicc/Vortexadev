@@ -556,7 +556,7 @@ export function customConfigProfilesFor(a: Account): ConnectionProfile[] {
   const out: ConnectionProfile[] = [];
   for (const n of listNodes()) {
     if (n.status === "disabled") continue;
-    for (const c of listNodeConfigs(n.id)) {
+    for (const c of listNodeConfigs(n.id, n.uuid)) {
       if (!c.enabled || !picked.has(c.id) || c.protocol !== a.protocol) continue;
       if (c.fleetGlobal && !scopeAllowsNode(a, n.id, n)) continue;
       const root = hostFor(n);

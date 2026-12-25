@@ -63,6 +63,22 @@ export interface PresenceRow {
 export type PresenceKey = string;
 export type PresenceMap = Record<PresenceKey, PresenceRow>;
 
+const presenceIndexes = new WeakMap<PresenceMap, Map<string, PresenceRow[]>>();
+
+function presenceIndex(map: PresenceMap) {
+  const cached = presenceIndexes.get(map);
+  if (cached) return cached;
+  const index = new Map<string, PresenceRow[]>();
+  for (const row of Object.values(map)) {
+    const key = String(row.accountId || row.user || "").toLowerCase();
+    const bucket = index.get(key);
+    if (bucket) bucket.push(row);
+    else index.set(key, [row]);
+  }
+  presenceIndexes.set(map, index);
+  return index;
+}
+
 /** Decide whether a row the source reports as live is shown online yet.
  *
  *  - A row that is ALREADY online on this node stays online — confirmation only
@@ -469,20 +485,15 @@ export function sessionsForUser(
   }
   if (!names.size && !ids.size) return [];
 
-  const candidates = Object.values(map).filter((r) => {
-    const rid = r.accountId ? String(r.accountId) : "";
-    const userKey = String(r.user ?? "").toLowerCase();
-    // Prefer the stable account id when the row carries one we recognise.
-    if (rid && ids.has(rid.toLowerCase())) return true;
-    // Nodes/agents that don't report an accountId are keyed by username
-    // (`accountId = user`). Those rows are still ours — refusing them was why
-    // a connected user stayed "Offline" with no IP and 0 bps. Rows keyed by a
-    // *different* stable id belong to another account and stay excluded;
-    // protocol scoping below keeps SSH/Xray namesakes apart.
-    if (rid && rid.toLowerCase() !== userKey) return false;
-    return names.has(userKey);
-  });
-
+  const index = presenceIndex(map);
+  const candidates: PresenceRow[] = [];
+  for (const key of new Set([...ids, ...names])) {
+    for (const row of index.get(key) ?? []) {
+      const user = String(row.user ?? "").toLowerCase();
+      const id = String(row.accountId ?? "").toLowerCase();
+      if ((id && ids.has(id)) || ((!id || id === user) && names.has(user))) candidates.push(row);
+    }
+  }
 
   if (!service) return sortRows(candidates);
 

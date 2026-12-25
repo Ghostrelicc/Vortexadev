@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 import { cn } from "@/lib/utils";
 import { flagFor, countryName, type NodeRow } from "@/lib/nodes-store";
 import { Button } from "@/components/ui/button";
@@ -44,7 +45,7 @@ export function ProfileScopePicker({ nodes, scope, onScope, includeGlobal = true
             {nodes.map((node) => <CommandItem key={node.id}
               value={[node.id, node.tag, node.vpnDomain, node.country].filter(Boolean).join(" ")}
               onSelect={() => choose(node.id)}>
-              <span>{flagFor(node.country)}</span>
+              <span><CountryFlag code={node.country} /></span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate">{node.tag || node.id}</span>
                 <span className="block truncate text-xs text-muted-foreground">{node.vpnDomain || node.id}</span>

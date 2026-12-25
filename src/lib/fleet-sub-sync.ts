@@ -42,6 +42,7 @@ export interface FleetSubNode {
    *  subscription UI shows this instead of a generic "Node 1" label. */
   provider: string;
   providerLogo: string;
+  protocols: string[];
 }
 
 
@@ -98,6 +99,7 @@ export function fleetSubNodes(): FleetSubNode[] {
       city: cityLabel(n.city, n.seq),
       provider: prov?.name ?? "",
       providerLogo: prov?.logo ?? "",
+      protocols: n.protocols,
     });
   }
   return out;

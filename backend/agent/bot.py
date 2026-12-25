@@ -1160,7 +1160,7 @@ async def user_account_delete(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 TRANSPORT_LABEL = {
     "ws": "WebSocket", "httpupgrade": "HTTPUpgrade", "xhttp": "xHTTP", "grpc": "gRPC",
-    "tcp": "TCP", "reality-tcp": "TCP REALITY", "reality-xhttp": "xHTTP REALITY",
+    "tcp": "TCP TLS", "reality-tcp": "TCP REALITY", "reality-xhttp": "xHTTP REALITY",
 }
 XHTTP_MODES = [("auto", "Auto"), ("stream-up", "Stream-Up"),
                ("stream-one", "Stream-One"), ("packet-up", "Packet-Up")]
@@ -1345,11 +1345,18 @@ async def user_trial_create(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         return await screen(update, f"❌ Couldn't create trial:\n<i>{h(_clean_err(e))}</i>",
                             kb(nav_row(home_cb="u:home")))
     a = as_dict(res.get("account"))
+    login = a.get("loginUsername") or a.get("username") or ""
+    if a.get("password"):
+        secret_line = f"Password: <code>{h(a['password'])}</code>\n"
+    elif a.get("uuid"):
+        secret_line = f"UUID: <code>{h(a['uuid'])}</code>\n"
+    else:
+        secret_line = ""
     text = (
         f"✅ <b>Trial created</b>\n"
         f"Protocol: <b>{proto.upper()}</b>\n"
-        f"Username: <code>{h(a['username'])}</code>\n"
-        f"Password: <code>{h(a['password'])}</code>\n"
+        f"Username: <code>{h(login)}</code>\n"
+        f"{secret_line}"
         f"Expires in <b>{res['minutes']} minutes</b>.\n\n"
         f"Tap <b>My Accounts</b> for the full config."
     )
@@ -1381,6 +1388,11 @@ def _plan_protocol_choices(plan: dict) -> list[tuple[str, str]]:
         (option, " + ".join(PROTO_LABEL.get(part, part.upper()) for part in option.split(",")))
         for option in options if isinstance(option, str) and option
     ]
+
+
+def _buy_plan_is_cdn_only(context: ContextTypes.DEFAULT_TYPE) -> bool:
+    buy = as_dict(context.user_data.get("buy"))
+    return bool(as_dict(buy.get("plan")).get("cdnOnly"))
 
 
 def _plan_price(plan: dict, catalog: dict) -> str:
@@ -1448,10 +1460,16 @@ async def user_plan_pick(update: Update, context: ContextTypes.DEFAULT_TYPE, pla
     body += "\n" + kv("Duration", f"{int(plan.get('durationDays') or 0)} days")
     body += "\n" + kv("Data", f"{plan['quotaGb']} GB" if plan.get("quotaGb") else "Unlimited")
     body += "\n" + kv("Devices", h(plan.get("ipLimit")) if plan.get("ipLimit") else "Unlimited")
-    body += "\n\n⚡ <b>Quick checkout</b> picks the setup for you. Use <b>Custom setup</b> if you already know which protocol you want."
-    rows = [[InlineKeyboardButton("⚡ Quick checkout", callback_data=f"u:fast:{plan_id}")]]
-    rows += [[InlineKeyboardButton(f"⚙️ Custom setup · {label}", callback_data=f"u:buyfor:{plan_id}:{key}")]
-            for key, label in choices]
+    if plan.get("cdnOnly"):
+        body += "\n\n⚡ <b>Quick checkout</b> picks a username for you. Choose <b>Custom setup</b> to enter your own username."
+        rows = [[InlineKeyboardButton("⚡ Quick checkout", callback_data=f"u:fast:{plan_id}")]]
+        if len(choices) == 1:
+            rows += [[InlineKeyboardButton("⚙️ Custom setup", callback_data=f"u:buyfor:{plan_id}:{choices[0][0]}")]]
+    else:
+        body += "\n\n⚡ <b>Quick checkout</b> picks the setup for you. Use <b>Custom setup</b> if you already know which protocol you want."
+        rows = [[InlineKeyboardButton("⚡ Quick checkout", callback_data=f"u:fast:{plan_id}")]]
+        rows += [[InlineKeyboardButton(f"⚙️ Custom setup · {label}", callback_data=f"u:buyfor:{plan_id}:{key}")]
+                for key, label in choices]
     rows.append(nav_row(home_cb="u:home", back_cb="u:buy"))
     await screen(update, body, InlineKeyboardMarkup(rows))
 
@@ -1469,7 +1487,7 @@ def _plan_allowed_transports_for(plan: dict, proto: str) -> list[str]:
     server_choices = as_dict(plan.get("transportsByProtocol")).get(proto)
     if isinstance(server_choices, list) and server_choices:
         return server_choices
-    valid = list(TRANSPORT_LABEL)
+    valid = [transport for transport in TRANSPORT_LABEL if proto == "vless" or not transport.startswith("reality-")]
     combos = [str(c) for c in (plan.get("allowedCombos") or []) if isinstance(c, str)]
     if combos:
         out = []
@@ -1499,6 +1517,9 @@ async def _maybe_pick_transports(update: Update, context: ContextTypes.DEFAULT_T
     """After protocol is set, decide whether to show the transport picker."""
     b = context.user_data.setdefault("buy", {})
     proto = (b.get("protocol") or "").lower()
+    if plan.get("cdnOnly"):
+        b["transports"] = _plan_allowed_transports_for(plan, proto) if proto in {"vless", "vmess", "trojan"} else []
+        return await _ask_username(update, context)
     # Only meaningful for Xray protocols on a single-protocol plan (no bundle).
     plan_tokens = [t.strip().lower() for t in (plan.get("protocol") or "").split(",") if t.strip()]
     is_bundle = len(plan_tokens) > 1
@@ -1626,6 +1647,8 @@ def _port_kb(kind: str, choices: List[int], back_cb: str) -> InlineKeyboardMarku
 
 
 async def _buy_pick_tls_port(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if _buy_plan_is_cdn_only(context):
+        return await _create_order(update, context)
     txt = ("🔌 <b>Pick your preferred TLS port</b>\n\n"
            "This is the port your config will show by default. You can still change it\n"
            "in your client app any time — every Cloudflare port works.")
@@ -1641,6 +1664,8 @@ async def _buy_pick_ntls_port(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def _buy_set_port(update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str, port: int):
+    if _buy_plan_is_cdn_only(context):
+        return await _create_order(update, context)
     b = context.user_data.setdefault("buy", {})
     if kind == "tls":
         b["cfTlsPort"] = port
@@ -1709,14 +1734,14 @@ async def _create_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
     prepaid_available = False
     pts_have = 0
     pts_need = 0
-    ppu      = 300
+    ppu      = 1
     gifted_c = 0
     real_c   = 0
     try:
         me = await get_user_ctx(update)
         pts_need = int(order.get("pointsNeeded") or 0)
         pts_have = int(me.get("points", 0) or 0)
-        ppu = int(me.get("pointsPerUnit") or order.get("pointsPerUnit") or 300)
+        ppu = float(me.get("pointsPerUnit") or order.get("pointsPerUnit") or 1)
         if allow_points and pts_need > 0 and pts_have >= pts_need:
             covered_by_points = True
             rows.append([InlineKeyboardButton(
@@ -3884,7 +3909,12 @@ async def admin_new_go(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines = [f"✅ <b>Created {len(created)} account(s)</b>"]
     for a in created:
         state = " · provisioning pending" if a.get("status") == "pending" else ""
-        lines.append(f"• <code>{h(a.get('username',''))}</code> · {(a.get('protocol') or '').upper()}{state}")
+        login = a.get("loginUsername") or a.get("username") or ""
+        lines.append(f"• <code>{h(login)}</code> · {(a.get('protocol') or '').upper()}{state}")
+        if a.get("password"):
+            lines.append(f"   🔒 Password: <code>{h(a['password'])}</code>")
+        elif a.get("uuid"):
+            lines.append(f"   🔑 UUID: <code>{h(a['uuid'])}</code>")
     if errors:
         lines.append("\n⚠️ " + h("; ".join(errors)))
     rows = [[InlineKeyboardButton(f"📦 Open {(a.get('protocol') or '').upper()}",

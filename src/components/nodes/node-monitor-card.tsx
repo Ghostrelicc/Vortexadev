@@ -1,3 +1,4 @@
+import { CountryFlag } from "@/components/ui/country-flag";
 // Per-node monitoring card.
 //
 // Layout: a row of context tiles (region / agent / latency / health), a row of
@@ -18,7 +19,7 @@ import {
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { formatBytes } from "@/lib/api";
-import { flagFor, countryName, isNodeUp, liveStatus, type NodeRow } from "@/lib/nodes-store";
+import { countryName, isNodeUp, liveStatus, type NodeRow } from "@/lib/nodes-store";
 import { fmtAgo } from "@/lib/user-presence-store";
 import { fmtMbps, nodeQuality, type NodeBench } from "@/lib/node-bench-store";
 
@@ -162,7 +163,7 @@ export function NodeMonitorCard({ row, beat, bench, xrayVersion, assignedUsers, 
       <div className="grid grid-cols-1 gap-2 px-4 py-3 sm:grid-cols-2 xl:grid-cols-4">
         <Tile
           icon={Radio}
-          title={<span className="flex min-w-0 items-center gap-1.5"><span className="shrink-0">{flagFor(row.country)}</span><span className="truncate">{regionLabel}</span></span>}
+          title={<span className="flex min-w-0 items-center gap-1.5"><span className="shrink-0"><CountryFlag code={row.country} /></span><span className="truncate">{regionLabel}</span></span>}
           caption={row.city ? `${countryLabel || regionLabel} · ${row.city}` : (countryLabel || regionLabel)}
         />
         <Tile
