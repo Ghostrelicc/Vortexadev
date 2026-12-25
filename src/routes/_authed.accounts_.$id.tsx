@@ -392,7 +392,7 @@ function AccountDetail() {
       // node to "provisioned". Doing so used to auto-assign every existing
       // unscoped user to the newly added node.
 
-      return api.accounts.update(id, f);
+      return api.accounts.update(id, { ...f, cdnOnly: isXrayProto(proto) && cdnOnlyNow });
     },
 
     onSuccess: () => {
@@ -645,7 +645,7 @@ function AccountDetail() {
   const missingReality = backendProfiles.filter((profile) =>
     profile.security === "reality" && !visibleReality.has(realityKey(profile)));
   const profiles = isZivpn || !nodeAwareProfiles.length ? backendProfiles : [...nodeAwareProfiles, ...missingReality];
-  const cdnOnlyNow = !!(f.cdnOnly ?? data.cdnOnly);
+  const cdnOnlyNow = isXrayProto(data.protocol) && !!(f.cdnOnly ?? data.cdnOnly);
   const directProfiles = cdnOnlyNow ? [] : profiles.filter((profile) => !(profile.cdn || "").trim());
   const generatedCdn = buildCdnProfilesFor(profileAccount, detail?.cdns as CdnEndpointInput[] | undefined);
   const publishedCdn = backendProfiles.filter((profile) => !!profile.cdn?.trim());
@@ -874,11 +874,9 @@ function AccountDetail() {
         {(() => {
           const tag = activationTag(data);
           if (!tag) return null;
-          const isAdmin = tag.label === "By admin";
-          const glowCls = isAdmin ? "border-warning/60 bg-warning/15 text-warning" : tag.cls;
           return (
-            <Badge variant="outline" size="sm" className={`${glowCls} font-medium`} title={tag.title}>
-              {isAdmin ? "By admin" : `Funded via ${tag.label}`}
+            <Badge variant="outline" size="sm" className={`${tag.cls} font-medium`} title={tag.title}>
+              {tag.label}
             </Badge>
           );
         })()}
@@ -1910,7 +1908,9 @@ function AccountDetail() {
                     onChange={(ids) =>
                       setF((previous) => ({ ...previous, cdnIds: ids }))
                     }
-                    onCdnOnly={(v) => setF((previous) => ({ ...previous, cdnOnly: v }))}
+                    onCdnOnly={isXrayProto(data.protocol)
+                      ? (v) => setF((previous) => ({ ...previous, cdnOnly: v }))
+                      : undefined}
                   />
                 )}
                 {!cdnOnlyNow && isXrayProto(data.protocol) && (

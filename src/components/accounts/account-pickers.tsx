@@ -8,6 +8,8 @@ import { api, type Account } from "@/lib/api";
 export type ActivationTag = { label: string; title: string; cls: string };
 
 export function activationTag(a: Account): ActivationTag | null {
+  if (a.acquisitionSource === "giveaway")
+    return { label: "Giveaway", title: "Awarded in a Telegram giveaway", cls: "border-warning/40 bg-warning/10 text-warning" };
   if (a.trial || a.status === "trial")
     return {
       label: "Trial",
@@ -40,7 +42,7 @@ export function CdnAccessPicker({
     queryFn: () => api.settings.get(),
   });
   const matches = (cdns ?? []).filter((c) => {
-    if (!value.includes(c.id) && (c.enabled === false || (forNewAccount && cdnOnly && !newAccountCdn(c)))) return false;
+    if (!value.includes(c.id) && (c.enabled === false || (forNewAccount && group === "xray" && cdnOnly && !newAccountCdn(c)))) return false;
     const protos = c.protocols ?? [];
     if (protos.length && !protos.includes(group)) return false;
     if (group === "xray" && (xrayProtos?.length ?? 0) > 0 && (c.xrayProtocols?.length ?? 0) > 0) {
@@ -55,8 +57,9 @@ export function CdnAccessPicker({
     else set.delete(id);
     const next = Array.from(set);
     onChange(next);
-    if (!next.length && cdnOnly && onCdnOnly) onCdnOnly(false);
+    if (group === "xray" && !next.length && cdnOnly && onCdnOnly) onCdnOnly(false);
   };
+  const showCdnOnly = group === "xray" && !!onCdnOnly;
   const wildcardOk = settings?.tlsMode === "wildcard";
   return (
     <div className="md:col-span-2 rounded-xl border border-border/60 bg-muted/20 p-4 space-y-2.5">
@@ -68,13 +71,13 @@ export function CdnAccessPicker({
             {!wildcardOk && " The CDN origin needs a certificate that covers its TLS server name."}
           </p>
         </div>
-        {onCdnOnly && <label className="inline-flex items-center gap-2 shrink-0 text-xs font-medium cursor-pointer">
+        {showCdnOnly && <label className="inline-flex items-center gap-2 shrink-0 text-xs font-medium cursor-pointer">
           <input
             type="checkbox"
             className="h-4 w-4 rounded"
             disabled={value.length === 0 && !cdnOnly}
             checked={cdnOnly}
-            onChange={(e) => onCdnOnly(e.target.checked)}
+            onChange={(e) => onCdnOnly?.(e.target.checked)}
           />
           Publish CDN links only
         </label>}

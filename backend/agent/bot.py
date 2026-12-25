@@ -1160,7 +1160,7 @@ async def user_account_delete(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 TRANSPORT_LABEL = {
     "ws": "WebSocket", "httpupgrade": "HTTPUpgrade", "xhttp": "xHTTP", "grpc": "gRPC",
-    "tcp": "TCP", "reality-tcp": "TCP REALITY", "reality-xhttp": "xHTTP REALITY",
+    "tcp": "TCP TLS", "reality-tcp": "TCP REALITY", "reality-xhttp": "xHTTP REALITY",
 }
 XHTTP_MODES = [("auto", "Auto"), ("stream-up", "Stream-Up"),
                ("stream-one", "Stream-One"), ("packet-up", "Packet-Up")]
@@ -1345,11 +1345,18 @@ async def user_trial_create(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         return await screen(update, f"❌ Couldn't create trial:\n<i>{h(_clean_err(e))}</i>",
                             kb(nav_row(home_cb="u:home")))
     a = as_dict(res.get("account"))
+    login = a.get("loginUsername") or a.get("username") or ""
+    if a.get("password"):
+        secret_line = f"Password: <code>{h(a['password'])}</code>\n"
+    elif a.get("uuid"):
+        secret_line = f"UUID: <code>{h(a['uuid'])}</code>\n"
+    else:
+        secret_line = ""
     text = (
         f"✅ <b>Trial created</b>\n"
         f"Protocol: <b>{proto.upper()}</b>\n"
-        f"Username: <code>{h(a['username'])}</code>\n"
-        f"Password: <code>{h(a['password'])}</code>\n"
+        f"Username: <code>{h(login)}</code>\n"
+        f"{secret_line}"
         f"Expires in <b>{res['minutes']} minutes</b>.\n\n"
         f"Tap <b>My Accounts</b> for the full config."
     )
@@ -1480,7 +1487,7 @@ def _plan_allowed_transports_for(plan: dict, proto: str) -> list[str]:
     server_choices = as_dict(plan.get("transportsByProtocol")).get(proto)
     if isinstance(server_choices, list) and server_choices:
         return server_choices
-    valid = list(TRANSPORT_LABEL)
+    valid = [transport for transport in TRANSPORT_LABEL if proto == "vless" or not transport.startswith("reality-")]
     combos = [str(c) for c in (plan.get("allowedCombos") or []) if isinstance(c, str)]
     if combos:
         out = []
@@ -1727,14 +1734,14 @@ async def _create_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
     prepaid_available = False
     pts_have = 0
     pts_need = 0
-    ppu      = 300
+    ppu      = 1
     gifted_c = 0
     real_c   = 0
     try:
         me = await get_user_ctx(update)
         pts_need = int(order.get("pointsNeeded") or 0)
         pts_have = int(me.get("points", 0) or 0)
-        ppu = int(me.get("pointsPerUnit") or order.get("pointsPerUnit") or 300)
+        ppu = float(me.get("pointsPerUnit") or order.get("pointsPerUnit") or 1)
         if allow_points and pts_need > 0 and pts_have >= pts_need:
             covered_by_points = True
             rows.append([InlineKeyboardButton(
@@ -3902,7 +3909,12 @@ async def admin_new_go(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines = [f"✅ <b>Created {len(created)} account(s)</b>"]
     for a in created:
         state = " · provisioning pending" if a.get("status") == "pending" else ""
-        lines.append(f"• <code>{h(a.get('username',''))}</code> · {(a.get('protocol') or '').upper()}{state}")
+        login = a.get("loginUsername") or a.get("username") or ""
+        lines.append(f"• <code>{h(login)}</code> · {(a.get('protocol') or '').upper()}{state}")
+        if a.get("password"):
+            lines.append(f"   🔒 Password: <code>{h(a['password'])}</code>")
+        elif a.get("uuid"):
+            lines.append(f"   🔑 UUID: <code>{h(a['uuid'])}</code>")
     if errors:
         lines.append("\n⚠️ " + h("; ".join(errors)))
     rows = [[InlineKeyboardButton(f"📦 Open {(a.get('protocol') or '').upper()}",

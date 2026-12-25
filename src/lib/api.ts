@@ -429,6 +429,8 @@ export const XHTTP_MODE_LABELS: Record<XhttpMode, string> = {
 
 
 export interface Account {
+  acquisitionSource?: string;
+  fundingTypes?: string[];
   id: string; protocol: Protocol; username: string;
   /** Login handle clients type (SSH canonical login, or the username). */
   loginUsername?: string;
@@ -692,7 +694,7 @@ export interface TrafficPoint {
 
 export interface ReferralOverview {
   settings: { enabled: boolean; pkrPerUsd: number; pointsPerUnit: number; [k: string]: any };
-  stats: { totalUsers: number; totalReferred: number; totalReferrers: number; totalPointsPaid: number; logEntries: number };
+  stats: { totalUsers: number; totalReferred: number; totalReferrers: number; totalPointsPaid: number; totalPointsBalance?: number; logEntries: number };
   topReferrers: any[]; logs: any[]; referredBy: Record<string, any[]>;
 }
 
@@ -1137,7 +1139,13 @@ export const api = {
 
 
   users: {
-    async list(q?: string, limit = 50) { return req<any>(`/admin/users?q=${q || ""}&limit=${limit}`); },
+    async drawGiveaway(count: number) {
+      return req<{ winners: { telegramId: string; telegramName?: string }[] }>("/users/giveaway/draw", { method: "POST", body: JSON.stringify({ count }) });
+    },
+    async awardGiveaway(input: { drawId: string; telegramId: string; track: "points" | "money" | "prepaid"; amount: number; planId?: string; message?: string }) {
+      return req<{ accountIds: string[]; notified: boolean }>("/users/giveaway/award", { method: "POST", body: JSON.stringify(input) });
+    },
+    async list(q?: string, limit = 50) { return req<any>(`/admin/users?q=${encodeURIComponent(q || "")}&limit=${limit}`); },
     async resetTrial(id: string) { return api.referrals.resetTrial(id); },
     async block(id: string) { return api.referrals.toggleUserBlock(id, true); },
     async unblock(id: string) { return api.referrals.toggleUserBlock(id, false); },

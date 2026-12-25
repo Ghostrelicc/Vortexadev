@@ -920,6 +920,7 @@ if [ ! -x /usr/local/bin/zivpn ]; then
   zivpn_fetch() {
     for url in \
       "https://github.com/zahidbd2/udp-zivpn/releases/latest/download/udp-zivpn-linux-${ZARCH}" \
+      "https://github.com/zahidbd2/udp-zivpn/releases/download/udp-zivpn_1.4.9/udp-zivpn-linux-${ZARCH}" \
       "https://github.com/zahidbd2/zi-vpn/releases/latest/download/zivpn-linux-${ZARCH}" \
       "https://github.com/zahidbd2/zivpn/releases/latest/download/zivpn-linux-${ZARCH}" \
       "https://raw.githubusercontent.com/zahidbd2/udp-zivpn/main/zivpn-linux-${ZARCH}"
@@ -1759,12 +1760,17 @@ ln -sf "$CERTKEY"   /usr/local/etc/xray/privkey.pem
 
 # Point ZIVPN at the same material so its UDP TLS matches the node hostname.
 if [ -f /etc/zivpn/config.json ] && command -v jq >/dev/null 2>&1; then
-  tmpz="$(mktemp)"
-  if jq --arg c "$FULLCHAIN" --arg k "$CERTKEY" '.cert=$c | .key=$k' /etc/zivpn/config.json >"$tmpz" 2>>"$CERT_LOG"; then
-    mv "$tmpz" /etc/zivpn/config.json
-    info "zivpn        ${C_GREEN}using node cert${C_RESET}"
-  else
-    rm -f "$tmpz"
+  ZIVPN_HOST="${VPN_DOMAIN:-}"
+  case "$ZIVPN_HOST" in ''|\*.*) ZIVPN_HOST="${PANEL_DOMAIN:-}" ;; esac
+  if [ "$CERT_KIND" = letsencrypt ] && [ -n "$ZIVPN_HOST" ] &&
+     openssl x509 -in "$FULLCHAIN" -noout -checkhost "$ZIVPN_HOST" 2>>"$CERT_LOG" | grep -Fq 'does match certificate'; then
+    tmpz="$(mktemp /etc/zivpn/.config.XXXXXX)"
+    if jq --arg c "$FULLCHAIN" --arg k "$CERTKEY" '.cert=$c | .key=$k' /etc/zivpn/config.json >"$tmpz" 2>>"$CERT_LOG"; then
+      mv "$tmpz" /etc/zivpn/config.json
+      info "zivpn        ${C_GREEN}using node cert${C_RESET}"
+    else
+      rm -f "$tmpz"
+    fi
   fi
 fi
 

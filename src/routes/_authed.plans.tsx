@@ -319,7 +319,6 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
 
           {!f.cdnOnly && ((f.protocol ?? "").split(",").map(s => s.trim()).filter(Boolean).includes("xray")) && (() => {
             const combos = f.allowedCombos ?? [];
-            const trs = f.allowedTransports ?? [];
             const maxP = f.maxProtocols ?? 0;
             // Derive current mode from stored fields.
             //  - free   → admin lets the user pick any single combo in the bot
@@ -346,7 +345,7 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {([
-                    { id: "free",   title: "User decides", desc: "User picks exactly one Xray combo (e.g. VLESS-WS or Trojan-XHTTP) in the bot." },
+                    { id: "free",   title: "User decides", desc: "The buyer picks one supported protocol and transport." },
                     { id: "locked", title: "Choose combos for user", desc: "Admin pre-picks exact combos. User gets all of them and cannot change." },
                     { id: "cherry", title: "Set a limit for user", desc: "Admin allows a set of combos, user cherry-picks up to N of them in the bot." },
                   ] as const).map((opt) => {
@@ -375,7 +374,9 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
                         {["vless","vmess","trojan"].map((proto) => (
                           <div key={proto} className="flex flex-wrap items-center gap-1.5">
                             <span className="mono text-xs font-semibold w-14 text-muted-foreground">{proto}</span>
-                            {[["ws","WS"],["httpupgrade","HTTPUp"],["xhttp","XHTTP"],["grpc","gRPC"]].map(([t,l]) => {
+                            {[["tcp", "TCP TLS"], ["ws", "WebSocket"], ["httpupgrade", "HTTPUpgrade"], ["xhttp", "XHTTP"], ["grpc", "gRPC"],
+                              ...(proto === "vless" ? [["reality-tcp", "TCP REALITY"], ["reality-xhttp", "XHTTP REALITY"]] : []),
+                            ].map(([t,l]) => {
                               const key = `${proto}:${t}`;
                               const on = (f.allowedCombos ?? []).includes(key);
                               return (
@@ -394,7 +395,7 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
                         ))}
                       </div>
                     </div>
-                    {(f.allowedCombos ?? []).some((c) => c.endsWith(":xhttp")) && (
+                    {(f.allowedCombos ?? []).some((c) => /:(?:reality-)?xhttp$/.test(c)) && (
                       <div className="space-y-2">
                         <Label className="text-xs font-medium text-muted-foreground">XHTTP modes allowed</Label>
                         <div className="flex flex-wrap gap-2">

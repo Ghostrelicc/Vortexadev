@@ -155,12 +155,13 @@ function fmtBps(bps: number): string {
   return `${Math.round(bps)}`;
 }
 
-type AccountsSearch = { create?: CreateKind; proto?: Protocol };
+type AccountsSearch = { create?: CreateKind; proto?: Protocol; view?: "trials" };
 
 export const Route = createFileRoute("/_authed/accounts")({
   // ?proto=mtproto filters the list; ?create=mtproto opens the new-account
   // form on that type (used by the Telegram Proxy page).
   validateSearch: (s: Record<string, unknown>): AccountsSearch => ({
+    ...(s.view === "trials" ? { view: "trials" } : {}),
     ...(s.create === "ssh" || s.create === "mtproto" ? { create: s.create } : {}),
     ...(typeof s.proto === "string" && (PROTOCOLS as string[]).includes(s.proto) && s.proto !== "all"
       ? { proto: s.proto as Protocol }
@@ -202,6 +203,8 @@ function AccountsPage() {
   const search = Route.useSearch();
   const [proto, setProto] = useState<Protocol | "all">(search.proto ?? "all");
   const [q, setQ] = useState("");
+  const [funding, setFunding] = useState("any");
+  const trialsOnly = search.view === "trials";
   const [pageIndex, setPageIndex] = useState(0);
   const mobile = useIsMobile();
   const [allColumns, setAllColumns] = useState(false);
@@ -446,7 +449,13 @@ function AccountsPage() {
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const rows = (data ?? []).filter(
-      (a) => (proto === "all" || a.protocol === proto) && (a.username.toLowerCase().includes(needle) || String(a.telegramId ?? "").includes(needle)),
+      (a) => (proto === "all" || a.protocol === proto) &&
+        (!trialsOnly || a.trial || a.status === "trial") &&
+        (funding === "any" || a.acquisitionSource === funding || a.fundingTypes?.includes(funding) ||
+          (funding === "prepaid" && (a.acquisitionSource === "prepaid-gifted" ||
+            (a.acquisitionSource === "giveaway" && a.fundingTypes?.includes("prepaid-gifted")))) ||
+          (funding === "manual" && !a.acquisitionSource && !a.paymentOrderId && !a.trial && a.status !== "trial")) &&
+        (a.username.toLowerCase().includes(needle) || String(a.telegramId ?? "").includes(needle)),
     );
     if (proto !== "all") return rows;
     const order = ["vless", "vmess", "trojan"];
@@ -467,7 +476,7 @@ function AccountsPage() {
       }
     }
     return out;
-  }, [data, q, proto]);
+  }, [data, q, proto, trialsOnly, funding]);
 
   const pageSize = 50;
   const lastPage = Math.max(0, Math.ceil(filtered.length / pageSize) - 1);
@@ -597,7 +606,7 @@ function AccountsPage() {
       <PageHeader
         icon={KeyRound}
         eyebrow="Access management"
-        title="Accounts"
+        title={trialsOnly ? "Trial accounts" : "Accounts"}
         description="Every protocol account across the fleet — status, quota and expiry in one list."
         actions={
           <>
@@ -640,6 +649,14 @@ function AccountsPage() {
         ))}
       </div>
 
+      <nav aria-label="Account views" className="flex flex-wrap gap-2">
+        <Button asChild size="sm" variant={trialsOnly ? "outline" : "secondary"}>
+          <Link to="/accounts" search={{ proto: search.proto }} onClick={() => { setPageIndex(0); setSelected({}); setFunding("any"); }}>All accounts</Link>
+        </Button>
+        <Button asChild size="sm" variant={trialsOnly ? "secondary" : "outline"}>
+          <Link to="/accounts" search={{ view: "trials" }} onClick={() => { setProto("all"); setPageIndex(0); setSelected({}); setFunding("any"); }}>Trial accounts</Link>
+        </Button>
+      </nav>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Tabs value={proto} onValueChange={(v) => { setProto(v as Protocol | "all"); setPageIndex(0); setSelected({}); }}>
           <TabsList className="max-sm:flex-wrap">
@@ -650,7 +667,17 @@ function AccountsPage() {
             ))}
           </TabsList>
         </Tabs>
-        <div className="relative w-full sm:w-72">
+        <Select value={funding} onValueChange={value => { setFunding(value); setPageIndex(0); setSelected({}); }}>
+          <SelectTrigger aria-label="Filter by funding source" className="w-full sm:w-44"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {[
+              ["any", "All funding"], ["manual", "Manual accounts"], ["paid", "Direct payment"],
+              ["topup-paid", "Paid top-up"], ["topup-gifted", "Gifted top-up"], ["points", "Points"],
+              ["prepaid", "Prepaid"], ["prepaid-gifted", "Gifted prepaid"], ["giveaway", "Giveaway"],
+            ].map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <div className="relative w-full sm:w-64">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder="Search user or Telegram ID…"
@@ -705,7 +732,7 @@ function AccountsPage() {
       <Card id="directory-start" className="scroll-mt-20 overflow-hidden">
         <CardHeaderRow
           icon={KeyRound}
-          title="Account directory"
+          title={trialsOnly ? "Trial directory" : "Account directory"}
           subtitle={
             <CardHeaderHint>
               {filtered.length ? page * pageSize + 1 : 0}–{page * pageSize + pageRows.length} of {filtered.length} · {proto === "all" ? "all protocols" : proto}
@@ -828,6 +855,14 @@ function AccountsPage() {
                         >
                           {a.username}
                         </span>
+                        {(() => {
+                          const tag = activationTag(a);
+                          return tag ? (
+                            <Badge variant="outline" size="xs" className={tag.cls} title={tag.title}>
+                              {tag.label}
+                            </Badge>
+                          ) : null;
+                        })()}
                         {isDisabled && <Lock className="h-3 w-3 shrink-0 text-warning" />}
                         {overQuota && (
                           <Badge
@@ -2181,10 +2216,13 @@ function CreateDialog({
           username: storedUsername(kind, username),
           protocol: kind,
           expiresAt: new Date(f.expiresAt!).toISOString(),
+          cdnOnly: false,
           // ZIVPN authenticates by password only: no IP limit, no data /
-          // daily quota, no shaping. Only assigned nodes + expiry apply.
+          // daily quota, no shaping, and no Xray/CDN profiles. Only assigned
+          // nodes + expiry apply.
           ...(kind === "zivpn"
             ? {
+                cdnIds: [],
                 ipLimit: 0,
                 quotaGb: 0,
                 dailyQuotaGb: 0,
@@ -2229,6 +2267,8 @@ function CreateDialog({
 
           password: undefined,
           uuid: sharedUuid,
+          cdnOnly,
+          cdnIds: f.cdnIds ?? [],
         };
         results.push(await api.accounts.create({ ...payload, assignedNodeIds: pickedNodes }));
       }
@@ -2391,8 +2431,8 @@ function CreateDialog({
     setF({
       ...f,
       planId,
-      cdnOnly: !!p.cdnOnly,
-      cdnIds: p.cdnIds ?? [],
+      cdnOnly: !zivpnOnly && !!p.cdnOnly,
+      cdnIds: zivpnOnly ? [] : (p.cdnIds ?? []),
       ipLimit: zivpnOnly ? 0 : p.ipLimit,
       speedUpKbps: zivpnOnly ? 0 : p.speedUpKbps,
       speedDnKbps: zivpnOnly ? 0 : p.speedDnKbps,
@@ -2594,13 +2634,17 @@ function CreateDialog({
                 disabled={selectedPlanCdnOnly}
                 onClick={() => setF((previous) => ({ ...previous, cdnOnly: false }))}>Direct with optional CDN</Button>
               <Button type="button" variant={f.cdnOnly ? "secondary" : "outline"} aria-pressed={!!f.cdnOnly}
-                onClick={() => setF((previous) => ({ ...previous, cdnOnly: true }))}>CDN only</Button>
+                onClick={() => setF((previous) => ({ ...previous, cdnOnly: true, showRaw: false }))}>CDN only</Button>
             </div>
           )}
 
           {step === "connection" && cdnOnly && <div className="space-y-2">
             <CdnAccessPicker group="xray" value={f.cdnIds ?? []} cdnOnly forNewAccount
-              onChange={cdnIds => { setXrayNodeIds([]); setF(previous => ({ ...previous, cdnIds })); }} />
+              onChange={cdnIds => {
+                const scope = cdnDelivery(cdns, cdnIds, fleetNodes, []);
+                setXrayNodeIds(scope.candidates.map(node => node.id));
+                setF(previous => ({ ...previous, cdnIds }));
+              }} />
             <FieldError message={errors.cdnIds} />
           </div>}
 
@@ -2995,11 +3039,10 @@ function CreateDialog({
                     group={kind === "ssh" ? "ssh" : "xray"}
                     xrayProtos={kind === "xray" ? xrayProtos : undefined}
                     value={f.cdnIds ?? []}
-                    cdnOnly={!!f.cdnOnly}
+                    cdnOnly={false}
                     onChange={(ids) =>
                       setF((previous) => ({ ...previous, cdnIds: ids }))
                     }
-                    onCdnOnly={kind === "ssh" ? (v) => setF((previous) => ({ ...previous, cdnOnly: v })) : undefined}
                     />
                     </div>
                   </details>
@@ -3044,14 +3087,13 @@ function CreateDialog({
 type StepKey = "details" | "connection" | "delivery";
 
 function genUser(prefix = "trial") {
-  const s = Math.random().toString(36).slice(2, 8);
+  const s = crypto.randomUUID().slice(0, 8);
   return `${prefix}-${s}`;
 }
 function genPass(len = 10) {
   const alpha = "abcdefghijkmnpqrstuvwxyz23456789";
-  let out = "";
-  for (let i = 0; i < len; i++) out += alpha[Math.floor(Math.random() * alpha.length)];
-  return out;
+  const bytes = crypto.getRandomValues(new Uint8Array(len));
+  return Array.from(bytes, value => alpha[value % alpha.length]).join("");
 }
 
 function TrialDialog({
@@ -3087,6 +3129,7 @@ function TrialDialog({
         speedDnKbps: 0,
         quotaGb: 0,
         trial: true,
+        assignedNodeIds: nodeIds,
         expiresAt: new Date(Date.now() + Math.max(1, hours) * 3600_000).toISOString(),
       });
     },
@@ -3118,15 +3161,15 @@ function TrialDialog({
               (acc as { uuid?: string }).uuid ||
               "",
           ),
-          onDone: (results) => reportAccountPushOutcome(username, results),
+          onDone: (results) => reportAccountPushOutcome(acc.username || username, results),
         });
       })();
       qc.invalidateQueries({ queryKey: ["accounts"] });
-      if (acc?.warning) toast.warning(`Trial saved as pending: ${acc.warning}`);
-      else {
-        const creds = protocol === "ssh" ? `${username} / ${password}` : username;
-        toast.success(`Trial created (${hours}h) — ${creds}`);
-      }
+      const login = acc?.loginUsername || acc?.username || storedUsername(kind, username);
+      const secret = acc?.password || acc?.uuid || (protocol === "ssh" ? password : "");
+      const creds = secret ? `${login} / ${secret}` : login;
+      if (acc?.warning) toast.warning(`Trial saved as pending: ${acc.warning}`, { description: `Credentials: ${creds}` });
+      else toast.success(`Trial created (${hours}h) — ${creds}`);
       onOpenChange(false);
       setUsername(genUser());
       setPassword(genPass());
@@ -3183,8 +3226,8 @@ function TrialDialog({
             <Label>Username (auto)</Label>
             <div className="flex items-center gap-1">
               <Input
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                value={storedUsername(kind, username)}
+                readOnly
                 className="font-mono"
               />
               <Button
@@ -3203,7 +3246,7 @@ function TrialDialog({
               <div className="flex items-center gap-1">
                 <Input
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  readOnly
                   className="font-mono"
                 />
                 <Button
@@ -3219,7 +3262,7 @@ function TrialDialog({
                   size="sm"
                   variant="outline"
                   iconOnly
-                  text={() => `${username} / ${password}`}
+                  text={() => `${storedUsername(kind, username)} / ${password}`}
                 />
               </div>
             </div>
@@ -3301,7 +3344,9 @@ function EditDialog({
       return `Already used by another ${protoLabel(taken.protocol)} account — pick a name that is free within ${protoLabel(taken.protocol)}.`;
     return "";
   })();
-  const cdnOnlyNow = !!(f.cdnOnly ?? acc?.cdnOnly);
+  const protoNow = String(acc?.protocol ?? "");
+  const xrayNow = ["vless", "vmess", "trojan", "xray"].includes(protoNow);
+  const cdnOnlyNow = xrayNow && !!(f.cdnOnly ?? acc?.cdnOnly);
   const save = useMutation({
     mutationFn: () => {
       if (renameError) throw new Error(renameError);
@@ -3309,11 +3354,12 @@ function EditDialog({
       const next = username
         ? storedUsername(accountPlane(String(acc?.protocol ?? "")), username)
         : acc?.username;
-      const proto = String(acc?.protocol ?? "");
+      const proto = protoNow;
       const st = { transports: (f.transports ?? acc?.transports ?? []) as string[], modes: TP.parseModes((f as any).xhttpMode ?? (acc as any)?.xhttpMode) };
       return api.accounts.update(id!, {
         ...f,
         username: next,
+        cdnOnly: cdnOnlyNow,
         ...(proto === "vless" ? { flow: TP.flowToSend(st, proto, String(f.flow ?? (acc as any)?.flow ?? "")) } : {}),
       });
     },
@@ -3526,7 +3572,7 @@ function EditDialog({
                   </span>
                 </div>
               </div>
-              {(acc.protocol === "ssh" || ["vless", "vmess", "trojan", "xray"].includes(acc.protocol)) && (
+              {(acc.protocol === "ssh" || xrayNow) && (
                 <CdnAccessPicker
                   group={acc.protocol === "ssh" ? "ssh" : "xray"}
                   xrayProtos={acc.protocol === "ssh" ? undefined : ([acc.protocol] as any)}
@@ -3535,7 +3581,7 @@ function EditDialog({
                   onChange={(ids) =>
                     setF((previous) => ({ ...previous, cdnIds: ids }))
                   }
-                  onCdnOnly={(v) => setF((previous) => ({ ...previous, cdnOnly: v }))}
+                  onCdnOnly={xrayNow ? (v) => setF((previous) => ({ ...previous, cdnOnly: v })) : undefined}
                 />
               )}
               {!cdnOnlyNow && ["vless", "vmess", "trojan", "xray"].includes(acc.protocol) && (
