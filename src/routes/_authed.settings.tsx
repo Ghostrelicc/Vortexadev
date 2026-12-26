@@ -182,7 +182,7 @@ function SettingsPage() {
       />
 
       <Tabs defaultValue="general" className="space-y-4">
-        <TabsList className="grid w-full grid-cols-2 gap-1 sm:grid-cols-3 xl:grid-cols-6">
+        <TabsList className="grid w-full grid-cols-2 gap-1 sm:grid-cols-3 xl:grid-cols-5">
           <TabsTrigger value="general" className="gap-1"><Settings2 className="h-3.5 w-3.5" /> General</TabsTrigger>
           <TabsTrigger value="network" className="gap-1"><Network className="h-3.5 w-3.5" /> Network</TabsTrigger>
           <TabsTrigger value="accounts" className="gap-1"><ShieldAlert className="h-3.5 w-3.5" /> Accounts &amp; limits</TabsTrigger>
@@ -192,7 +192,7 @@ function SettingsPage() {
 
         <TabsContent value="general" className="space-y-4">
           <SectionCard title="Panel edition">
-            <div className="grid grid-cols-1 gap-3">
+            <div className="grid max-w-sm grid-cols-1 gap-3">
               <div className="space-y-1.5">
                 <Label>Edition</Label>
                 <Select
@@ -216,31 +216,8 @@ function SettingsPage() {
             </div>
           </SectionCard>
 
-          <SectionCard title="Local storage">
-            <Button
-              variant="outline"
-              onClick={async () => {
-                if (typeof window === "undefined") return;
-                if (!window.confirm("Clear cached panel data in this browser and reload?")) return;
-                try { window.localStorage.clear(); } catch { /* ignore */ }
-                try { window.sessionStorage.clear(); } catch { /* ignore */ }
-                try {
-                  if (typeof caches !== "undefined") {
-                    const keys = await caches.keys();
-                    await Promise.all(keys.map((k) => caches.delete(k).catch(() => null)));
-                  }
-                } catch { /* ignore */ }
-                window.location.reload();
-              }}
-            >
-              Clear local storage
-            </Button>
-          </SectionCard>
-
-
-
           <SectionCard title="Panel">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:max-w-4xl lg:grid-cols-[minmax(0,1.7fr)_minmax(0,0.7fr)_minmax(0,1fr)]">
           <div className="space-y-1.5">
             <Label>Panel main domain</Label>
             <Input value={f.domain ?? ""} onChange={(e) => setF({ ...f, domain: e.target.value })} />
@@ -265,7 +242,7 @@ function SettingsPage() {
       </SectionCard>
 
           <SectionCard title="Panel timezone">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:max-w-3xl sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label>IANA timezone</Label>
             <Input
@@ -301,7 +278,7 @@ function SettingsPage() {
         </div>
       </SectionCard>
           <SectionCard title="Contact &amp; source links">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:max-w-4xl">
           <div className="space-y-1.5">
             <Label>Telegram contact</Label>
             <Input
@@ -333,6 +310,32 @@ function SettingsPage() {
 
         </div>
       </SectionCard>
+
+          <SectionCard title="Local storage" subtitle="Browser data cached by this console on this device">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="max-w-xl text-xs leading-relaxed text-muted-foreground">
+                Clears cached console data, saved timezone and currency preferences, and offline caches in this browser, then reloads the page.
+              </p>
+              <Button
+                variant="outline"
+                onClick={async () => {
+                  if (typeof window === "undefined") return;
+                  if (!window.confirm("Clear cached panel data in this browser and reload?")) return;
+                  try { window.localStorage.clear(); } catch { /* ignore */ }
+                  try { window.sessionStorage.clear(); } catch { /* ignore */ }
+                  try {
+                    if (typeof caches !== "undefined") {
+                      const keys = await caches.keys();
+                      await Promise.all(keys.map((k) => caches.delete(k).catch(() => null)));
+                    }
+                  } catch { /* ignore */ }
+                  window.location.reload();
+                }}
+              >
+                Clear local storage
+              </Button>
+            </div>
+          </SectionCard>
         </TabsContent>
 
         <TabsContent value="network" className="space-y-4">
@@ -507,10 +510,6 @@ function SettingsPage() {
 
       <IpStrikeAdminCard />
 
-
-        </TabsContent>
-
-        <TabsContent value="accounts" className="space-y-4">
         {!isBasic && (
         <SectionCard
           title="Free trials"
@@ -523,7 +522,7 @@ function SettingsPage() {
             </label>
           }
         >
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label>Duration (hours)</Label>
               <NumberField min={1} value={f.trialDurationHours ?? 1}
@@ -552,7 +551,7 @@ function SettingsPage() {
             onChange={(e) => setF({ ...f, subscriptionEnabled: e.target.checked })} />
           <span className="font-medium">Enable public subscription pages</span>
         </label>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label>Profile title</Label>
             <Input value={f.subscriptionTitle ?? BRAND_NAME}
@@ -563,20 +562,20 @@ function SettingsPage() {
             <NumberField min={1} max={720} value={f.subscriptionUpdateHours ?? 12}
               onChange={(e) => setF({ ...f, subscriptionUpdateHours: Number(e.target.value) })} />
           </div>
-          <div className="col-span-2 space-y-1.5">
+          <div className="sm:col-span-2 space-y-1.5">
             <Label>Support URL (optional)</Label>
             <Input placeholder="https://t.me/your_support"
               value={f.subscriptionSupportUrl ?? ""}
               onChange={(e) => setF({ ...f, subscriptionSupportUrl: e.target.value })} />
           </div>
-          <div className="col-span-2 space-y-1.5">
+          <div className="sm:col-span-2 space-y-1.5">
             <Label>Landing page URL (optional)</Label>
             <Input placeholder="Leave empty to use the built-in landing page"
               value={f.subscriptionLandingUrl ?? ""}
               onChange={(e) => setF({ ...f, subscriptionLandingUrl: e.target.value })} />
           </div>
 
-          <div className="col-span-2 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-muted/20 p-3">
+          <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-muted/20 p-3">
             <div>
               <div className="text-sm font-medium">Support chat bot</div>
               <p className="text-xs text-muted-foreground">
@@ -588,7 +587,7 @@ function SettingsPage() {
             </Button>
           </div>
 
-          <div className="col-span-2 rounded-lg border border-border/60 bg-muted/20 p-3 space-y-3">
+          <div className="sm:col-span-2 rounded-lg border border-border/60 bg-muted/20 p-3 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="text-sm font-medium">Public subscription host</div>
@@ -643,17 +642,17 @@ function SettingsPage() {
             )}
           </div>
 
-          <label className="flex items-center gap-2 text-sm">
+          <label className="flex items-center gap-2 text-sm sm:col-span-2">
             <input type="checkbox" checked={f.subscriptionIncludeUsage !== false}
               onChange={(e) => setF({ ...f, subscriptionIncludeUsage: e.target.checked })} />
             Include usage in header
           </label>
-          <label className="flex items-center gap-2 text-sm">
+          <label className="flex items-center gap-2 text-sm sm:col-span-2">
             <input type="checkbox" checked={f.subscriptionIncludeExpiry !== false}
               onChange={(e) => setF({ ...f, subscriptionIncludeExpiry: e.target.checked })} />
             Include expiry in header
           </label>
-          <label className="flex items-center gap-2 text-sm">
+          <label className="flex items-center gap-2 text-sm sm:col-span-2">
 
             <input type="checkbox" checked={!!f.subscriptionShowRaw}
               onChange={(e) => setF({ ...f, subscriptionShowRaw: e.target.checked })} />
@@ -665,13 +664,13 @@ function SettingsPage() {
 
         <TabsContent value="system" className="space-y-4">
           <SectionCard title="System">
-        <div className="grid grid-cols-2 gap-3 text-sm">
+        <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
           <Field label="Hostname" value={s?.hostname} />
           <Field label="IPv4" value={s?.ipv4} />
         </div>
       </SectionCard>
           <SectionCard title="Change admin password">
-        <div className="mt-3 grid grid-cols-2 gap-3">
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label>Current</Label>
             <Input type="password" value={pwd.current} onChange={(e) => setPwd({ ...pwd, current: e.target.value })} />

@@ -292,21 +292,17 @@ export function ExpandedUser({
     <div className="border-t border-border/60 bg-background/50 px-3 py-5 md:px-6">
       <div className="space-y-5">
         {/* ============ HERO ============ */}
-        <div className="relative overflow-hidden rounded-2xl border border-border/60 bg-card p-5">
-          <div className="pointer-events-none absolute -right-32 -top-32 h-72 w-72 rounded-full bg-primary/10 blur-3xl" />
+        <div className="relative overflow-hidden rounded-xl border border-border bg-card p-5">
           <div className="relative flex flex-wrap items-start gap-4">
             <div className="relative">
-              <span
-                className={`pointer-events-none absolute -inset-1 rounded-2xl bg-primary/25 opacity-70 blur-md ${online > 0 ? "animate-pulse" : ""}`}
-              />
-              <span className="relative grid h-16 w-16 place-items-center rounded-2xl bg-primary/15 font-display text-xl font-semibold text-primary ring-1 ring-primary/30 elev-2">
+              <span className="relative grid h-16 w-16 place-items-center rounded-xl bg-muted font-display text-xl font-semibold text-foreground ring-1 ring-border elev-2">
                 {initials(u.telegramName || u.telegramId || "?")}
               </span>
               <span
                 className={`absolute -bottom-1 -right-1 grid h-5 w-5 place-items-center rounded-full border-2 border-background ${online > 0 ? "bg-success elev-2" : "bg-muted-foreground/40"}`}
               >
                 <CircleDot
-                  className={`h-2.5 w-2.5 text-background ${online > 0 ? "animate-heart-pump" : ""}`}
+                  className={`h-2.5 w-2.5 text-background`}
                 />
               </span>
             </div>
@@ -320,7 +316,7 @@ export function ExpandedUser({
                 {trialBadge}
                 {online > 0 && (
                   <Badge className="flex items-center gap-1.5 border-success/30 bg-success/15 text-success">
-                    <CircleDot className="h-2.5 w-2.5 animate-pulse" />
+                    <CircleDot className="h-2.5 w-2.5" />
                     Online · {online}
                   </Badge>
                 )}
@@ -344,7 +340,7 @@ export function ExpandedUser({
               <div className="mt-2.5 flex flex-wrap gap-1.5">
                 <span className="inline-flex items-center gap-1 rounded-full border border-success/30 bg-success/10 px-2 py-0.5 text-[10px] text-success">
                   <span
-                    className={`h-1.5 w-1.5 rounded-full ${online > 0 ? "bg-success animate-heart-pump" : "bg-muted-foreground/40"}`}
+                    className={`h-1.5 w-1.5 rounded-full ${online > 0 ? "bg-success" : "bg-muted-foreground/40"}`}
                   />
                   {online > 0 ? `${online} live` : "offline"}
                 </span>
@@ -408,7 +404,7 @@ export function ExpandedUser({
                           {countryName(lastNode.country)}
                           <span className="opacity-60">· {lastNode.id}</span>
                           {nodeIsLive && (
-                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-success" />
+                            <span className="h-1.5 w-1.5 rounded-full bg-success" />
                           )}
                         </span>
                       </div>

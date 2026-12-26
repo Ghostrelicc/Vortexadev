@@ -28,7 +28,7 @@ export function UserLogsTab() {
     (!s || `${l.message} ${l.actor ?? ""} ${l.target ?? ""}`.toLowerCase().includes(s.toLowerCase())));
   return (
     <div className="space-y-3">
-      <FilterBar value={f} onChange={setF} search={s} onSearch={setS} placeholder="Search user or message"
+      <FilterBar value={f} onChange={setF} search={s} onSearch={setS} placeholder="Search user or message" viewsScope="logs-users"
         filters={[{ key: "all", label: "All", count: all.length }, ...KINDS.map((k) => ({ key: k.key, label: k.label, count: all.filter((l) => kindOf(l).key === k.key).length }))]} />
       <LogList loading={q.isLoading} error={q.isError} empty="No user activity yet."
         rows={rows.map((l) => { const k = kindOf(l); return {

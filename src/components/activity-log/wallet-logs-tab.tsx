@@ -17,7 +17,7 @@ export function WalletLogsTab() {
   const count = (k: string) => all.filter((t) => kindOf(t) === k).length;
   return (
     <div className="space-y-3">
-      <FilterBar value={f} onChange={setF} search={s} onSearch={setS} placeholder="Search Telegram ID or reason"
+      <FilterBar value={f} onChange={setF} search={s} onSearch={setS} placeholder="Search Telegram ID or reason" viewsScope="logs-wallet"
         filters={[{ key: "all", label: "All", count: all.length }, { key: "topup", label: "Top-ups", count: count("topup") },
           { key: "spent", label: "Spent", count: count("spent") }, { key: "gift", label: "Gifts", count: count("gift") }]} />
       <LogList loading={q.isLoading} error={q.isError} empty="No wallet activity yet."

@@ -1,19 +1,27 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { Check, X, PauseCircle, MessageSquare, Send, Undo2, ImageOff } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  Check, X, PauseCircle, MessageSquare, Send, Undo2, ShoppingBag,
+  CreditCard, Search, Rows3, Rows4, FileText,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+import { StatusLabel } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { CardHeaderHint, CardHeaderRow } from "@/components/patterns/card-header";
+import { SavedViewsMenu } from "@/components/saved-views";
+import { setDensity, useUiPrefs } from "@/lib/ui-prefs";
 import { api, formatDateTime, formatMoney, type Payment } from "@/lib/api";
 import { toast } from "sonner";
 import { PageBody, PageHeader, GRID_3 } from "@/components/patterns/page";
 import { StatCard } from "@/components/patterns/stat-card";
 import { EmptyState } from "@/components/patterns/empty-state";
-import { CreditCard } from "lucide-react";
 
 export const Route = createFileRoute("/_authed/payments")({
   head: () => ({ meta: [
@@ -28,6 +36,7 @@ export const Route = createFileRoute("/_authed/payments")({
 });
 
 type ActionMode = "reject" | "hold" | "message";
+type PaymentStatusFilter = Payment["status"] | "all";
 
 const REJECT_PRESETS = [
   "Screenshot is unclear — please re-upload a clearer image.",
@@ -42,41 +51,23 @@ const HOLD_PRESETS = [
   "Awaiting network confirmations for your crypto payment.",
 ];
 
-/** Payment screenshot with a real empty state.
- *
- *  The old handler mutated the DOM from `onError`, so React could re-render
- *  the broken <img> straight back on the next poll and leave a black 4:3 box
- *  with a torn-image icon. State keeps the fallback stable. */
-function ProofImage({ src, alt }: { src?: string; alt: string }) {
-  const [failed, setFailed] = useState(false);
-  if (!src || failed) {
-    return (
-      <div className="relative flex aspect-[4/3] w-full flex-col items-center justify-center gap-2 overflow-hidden border-b border-border bg-muted/20 text-xs text-muted-foreground">
-        <span className="grid h-10 w-10 place-items-center rounded-xl border border-border/70 bg-card/60">
-          <ImageOff className="h-4 w-4 opacity-60" />
-        </span>
-        No proof attached
-      </div>
-    );
-  }
-  return (
-    <div className="relative aspect-[4/3] w-full overflow-hidden border-b border-border bg-background">
-      <img
-        src={src}
-        alt={alt}
-        loading="lazy"
-        className="h-full w-full object-contain"
-        onError={() => setFailed(true)}
-      />
-    </div>
-  );
-}
+const STATUS_LABEL: Record<Payment["status"], string> = {
+  pending: "Pending",
+  on_hold: "On hold",
+  approved: "Received",
+  rejected: "Rejected",
+  revoked: "Revoked",
+};
 
 function PaymentsPage() {
-  const [status, setStatus] = useState<Payment["status"] | "all">("pending");
+  const [status, setStatus] = useState<PaymentStatusFilter>("pending");
+  const [q, setQ] = useState("");
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [proof, setProof] = useState<Payment | null>(null);
   const [active, setActive] = useState<Payment | null>(null);
   const [mode, setMode] = useState<ActionMode>("reject");
   const [reason, setReason] = useState("");
+  const prefs = useUiPrefs();
 
   const { data, isPending, isError, refetch } = useQuery({
     queryKey: ["payments", status],
@@ -98,6 +89,21 @@ function PaymentsPage() {
     mutationFn: (id: string) => api.payments.decide(id, "approved"),
     onError: (e: Error) => toast.error(e?.message || "Approve failed — the account was NOT provisioned"),
     onSuccess: () => { invalidatePayments(); toast.success("Approved — account provisioned"); },
+  });
+  const bulkApprove = useMutation({
+    mutationFn: async (ids: string[]) => {
+      for (const id of ids) await api.payments.decide(id, "approved");
+      return ids.length;
+    },
+    onSuccess: (count) => {
+      invalidatePayments();
+      setSelected({});
+      toast.success(`Approved ${count} payment${count === 1 ? "" : "s"}`);
+    },
+    onError: (e: Error) => {
+      invalidatePayments();
+      toast.error(e?.message || "Bulk approval stopped early");
+    },
   });
   const revoke = useMutation({
     mutationFn: (p: Payment) => {
@@ -140,116 +146,362 @@ function PaymentsPage() {
 
   const presets = mode === "reject" ? REJECT_PRESETS : mode === "hold" ? HOLD_PRESETS : [];
 
+  const rows = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    const list = data ?? [];
+    if (!needle) return list;
+    return list.filter((p) =>
+      `${p.telegramName ?? ""} ${p.telegramId ?? ""} ${p.planName ?? ""}`.toLowerCase().includes(needle),
+    );
+  }, [data, q]);
+
+  const eligibleRows = rows.filter((p) => p.status === "pending" || p.status === "on_hold");
+  const selectedEligible = eligibleRows.filter((p) => selected[p.id]);
+  const selectedCount = selectedEligible.length;
+  const allEligibleSelected = eligibleRows.length > 0 && selectedCount === eligibleRows.length;
+
+  const changeStatus = (next: PaymentStatusFilter) => {
+    setStatus(next);
+    setSelected({});
+  };
+
   return (
     <PageBody>
       <PageHeader
         icon={CreditCard}
         title="Payments"
-        description="Approve, hold, reject with a reason, or message the buyer directly on Telegram."
+        actions={
+          <Button asChild variant="outline" size="sm">
+            <Link to="/purchased-accounts"><ShoppingBag className="mr-1.5 h-3.5 w-3.5" /> Purchased accounts</Link>
+          </Button>
+        }
       />
-      <div className="flex justify-end">
-        <Button asChild variant="outline"><Link to="/purchased-accounts">Purchased accounts</Link></Button>
-      </div>
       <div className={GRID_3}>
         <StatCard icon={Check} label="Direct payments received" value={direct === undefined ? "—" : formatMoney(direct)} tone="success" />
         <StatCard icon={CreditCard} label="Paid wallet deposits" value={wallet.data ? deposits || "None" : "—"} tone="primary" />
         <StatCard icon={PauseCircle} label="Wallet requests" value={wallet.data ? (wallet.data.pending.topup + wallet.data.pending.prepaid) : "—"} tone="warning"
           hint={<Link to="/wallet-tracks" search={{ tab: "approvals" }} className="underline underline-offset-2">Review top-ups and prepaid requests</Link>} />
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-          <Tabs value={status} onValueChange={(v) => setStatus(v as any)}>
-            <TabsList className="h-auto flex-wrap">
-              <TabsTrigger value="pending">Pending</TabsTrigger>
-              <TabsTrigger value="on_hold">On hold</TabsTrigger>
-              <TabsTrigger value="approved">Received</TabsTrigger>
-              <TabsTrigger value="rejected">Rejected</TabsTrigger>
-              <TabsTrigger value="all">All</TabsTrigger>
-            </TabsList>
-          </Tabs>
-      </div>
+      <Tabs value={status} onValueChange={(v) => changeStatus(v as PaymentStatusFilter)}>
+        <TabsList className="h-auto flex-wrap">
+          <TabsTrigger value="pending">Pending</TabsTrigger>
+          <TabsTrigger value="on_hold">On hold</TabsTrigger>
+          <TabsTrigger value="approved">Received</TabsTrigger>
+          <TabsTrigger value="rejected">Rejected</TabsTrigger>
+          <TabsTrigger value="all">All</TabsTrigger>
+        </TabsList>
+      </Tabs>
 
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {isPending && <div className="col-span-full p-8 text-center text-sm text-muted-foreground">Loading payments…</div>}
-        {isError && <div className="col-span-full flex items-center justify-between gap-3 rounded-lg border p-4">
-          <p className="text-sm">Payments could not be loaded.</p><Button variant="outline" onClick={() => void refetch()}>Retry</Button>
-        </div>}
-        {(data ?? []).map((p, idx) => {
-          const badgeVariant =
-            p.status === "pending" ? "warning"
-            : p.status === "approved" ? "success"
-            : p.status === "on_hold" ? "info"
-            : "destructive";
-          return (
-            <Card key={p.id} className="group relative overflow-hidden border-border/60 transition-colors hover:border-primary/40">
-              <div className="absolute left-2 top-2 z-10 flex h-7 min-w-7 items-center justify-center rounded-full bg-background/80 px-2 font-mono text-xs font-semibold tabular-nums ring-1 ring-border/60 backdrop-blur">
-                #{idx + 1}
+      <Card className="overflow-hidden">
+        <CardHeaderRow
+          icon={CreditCard}
+          title="Payment queue"
+          subtitle={
+            <CardHeaderHint>
+              {rows.length} of {data?.length ?? 0} orders · {status === "all" ? "all statuses" : STATUS_LABEL[status]}
+            </CardHeaderHint>
+          }
+          meta={
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full sm:w-56">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Search buyer, ID or plan…"
+                  className="h-8 w-full pl-8 text-xs"
+                  aria-label="Search payments"
+                />
               </div>
-              {(p.proofUrl || p.status !== "approved") && <ProofImage key={p.proofUrl} src={p.proofUrl} alt="Payment proof" />}
-              <div className="space-y-2 p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0 truncate font-medium">{p.telegramName}</div>
-                  <Badge variant={badgeVariant as any} className="shrink-0 capitalize">
-                    {p.status === "on_hold" ? "On hold" : p.status === "approved" ? "Received" : p.status}
-                  </Badge>
-                </div>
-                <div className="mono text-xs text-muted-foreground">{p.telegramId}</div>
-                <div className="flex items-center justify-between text-sm">
-                  <span className="truncate text-muted-foreground">{p.planName}</span>
-                  <span className="font-display text-lg font-semibold tabular-nums">{formatMoney(p.amountCents)}</span>
-                </div>
-                <div className="text-xs text-muted-foreground">{formatDateTime(p.createdAt)}</div>
-                {p.note && (
-                  <div className="rounded-md border border-border/60 bg-muted/40 px-2 py-1.5 text-xs text-muted-foreground">
-                    {p.note}
-                  </div>
-                )}
-                {(p.status === "pending" || p.status === "on_hold") && (
-                  <div className="space-y-2 pt-2">
-                    <div className="flex gap-2">
-                      <Button size="sm" className="flex-1" onClick={() => approve.mutate(p.id)} disabled={approve.isPending}>
-                        <Check className="mr-1 h-4 w-4" /> Approve
-                      </Button>
-                      <Button size="sm" variant="outline" className="flex-1" onClick={() => open(p, "reject")}>
-                        <X className="mr-1 h-4 w-4" /> Reject
-                      </Button>
-                    </div>
-                    <div className="flex gap-2">
-                      {p.status !== "on_hold" && (
-                        <Button size="sm" variant="outline" className="flex-1" onClick={() => open(p, "hold")}>
-                          <PauseCircle className="mr-1 h-4 w-4" /> Hold
-                        </Button>
-                      )}
-                      <Button size="sm" variant="outline" className="flex-1" onClick={() => open(p, "message")}>
-                        <MessageSquare className="mr-1 h-4 w-4" /> Contact
-                      </Button>
-                    </div>
-                  </div>
-                )}
-                {(p.status === "approved" || p.status === "rejected") && (
-                  <div className="flex gap-2 pt-2">
-                    <Button size="sm" variant="outline" className="flex-1" onClick={() => open(p, "message")}>
-                      <MessageSquare className="mr-1 h-4 w-4" /> Message user
-                    </Button>
-                    {p.status === "approved" && <Button asChild size="sm" variant="outline"><a href={api.invoices.pdfUrl(p.id)} target="_blank" rel="noreferrer">Invoice</a></Button>}
-                    {p.status === "approved" && (
-                      <Button size="sm" variant="destructive" className="flex-1"
-                        onClick={() => revoke.mutate(p)} disabled={revoke.isPending}>
-                        <Undo2 className="mr-1 h-4 w-4" /> Revoke
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </div>
-            </Card>
-          );
-        })}
-        {data?.length === 0 && (
-          <div className="col-span-full">
-            <EmptyState icon={CreditCard} title={status === "approved" ? "No payments received yet" : "No payments here"} description={status === "pending" ? "Orders appear after a customer submits payment proof in Telegram." : undefined} />
+              <SavedViewsMenu
+                scope="payments"
+                current={{ status, q }}
+                onApply={(v) => {
+                  setStatus(v.status);
+                  setQ(v.q);
+                  setSelected({});
+                }}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 gap-1.5"
+                aria-pressed={prefs.density === "compact"}
+                title={prefs.density === "compact" ? "Comfortable density" : "Compact density"}
+                onClick={() => setDensity(prefs.density === "compact" ? "comfortable" : "compact")}
+              >
+                {prefs.density === "compact" ? <Rows4 className="h-3.5 w-3.5" /> : <Rows3 className="h-3.5 w-3.5" />}
+                <span className="hidden sm:inline">{prefs.density === "compact" ? "Comfortable" : "Compact"}</span>
+              </Button>
+            </div>
+          }
+        />
+
+        {selectedCount > 0 && (
+          <div className="flex flex-wrap items-center gap-3 border-b border-border bg-muted/30 px-4 py-2">
+            <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
+              <Check className="h-3.5 w-3.5 text-primary" />
+              {selectedCount} selected
+            </span>
+            <Button
+              size="sm"
+              className="ml-auto h-7"
+              disabled={bulkApprove.isPending}
+              onClick={() => bulkApprove.mutate(selectedEligible.map((p) => p.id))}
+            >
+              <Check className="mr-1 h-3.5 w-3.5" /> Approve {selectedCount}
+            </Button>
+            <Button size="sm" variant="ghost" className="h-7" onClick={() => setSelected({})}>
+              Clear
+            </Button>
           </div>
         )}
-      </div>
 
+        {isPending ? (
+          <div className="space-y-2 p-4">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="h-11 animate-pulse rounded-md bg-muted/50" />
+            ))}
+          </div>
+        ) : isError ? (
+          <div className="flex items-center justify-between gap-3 p-4">
+            <p className="text-sm text-muted-foreground">Payments could not be loaded.</p>
+            <Button variant="outline" size="sm" onClick={() => void refetch()}>Retry</Button>
+          </div>
+        ) : rows.length === 0 ? (
+          <EmptyState
+            icon={CreditCard}
+            title={status === "approved" ? "No payments received yet" : "No payments here"}
+            description={
+              q
+                ? "No orders match this search."
+                : status === "pending"
+                  ? "Orders appear after a customer submits payment proof in Telegram."
+                  : undefined
+            }
+            inset
+          />
+        ) : (
+          <div>
+            <Table containerClassName="operator-table-scroll" className="operator-table min-w-[940px]">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="w-[44px] pl-4">
+                    <Checkbox
+                      aria-label="Select all approvable payments"
+                      disabled={eligibleRows.length === 0}
+                      checked={allEligibleSelected ? true : selectedCount > 0 ? "indeterminate" : false}
+                      onCheckedChange={(value) =>
+                        setSelected(
+                          value
+                            ? Object.fromEntries(eligibleRows.map((p) => [p.id, true]))
+                            : {},
+                        )
+                      }
+                    />
+                  </TableHead>
+                  <TableHead className="text-left">Buyer</TableHead>
+                  <TableHead className="w-[150px] text-left">Plan</TableHead>
+                  <TableHead className="w-[110px] text-right">Amount</TableHead>
+                  <TableHead className="w-[170px] text-left">Submitted</TableHead>
+                  <TableHead className="w-[120px] text-left">Status</TableHead>
+                  <TableHead className="w-[92px] text-left">Proof</TableHead>
+                  <TableHead className="w-[190px] pr-4 text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((p) => {
+                  const selectable = p.status === "pending" || p.status === "on_hold";
+                  return (
+                    <TableRow key={p.id} className="group">
+                      <TableCell className="pl-4">
+                        {selectable ? (
+                          <Checkbox
+                            aria-label={`Select payment from ${p.telegramName}`}
+                            checked={!!selected[p.id]}
+                            onCheckedChange={(value) =>
+                              setSelected((current) => ({ ...current, [p.id]: !!value }))
+                            }
+                          />
+                        ) : (
+                          <span className="text-muted-foreground/40">—</span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="min-w-0">
+                          <div className="truncate text-[13px] font-medium text-foreground">{p.telegramName}</div>
+                          <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">{p.telegramId}</div>
+                          {p.note && (
+                            <div className="mt-1 line-clamp-1 max-w-[280px] text-[11px] text-muted-foreground" title={p.note}>
+                              {p.note}
+                            </div>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        <span className="line-clamp-2">{p.planName}</span>
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-[13px] font-semibold tabular-nums text-foreground">
+                        {formatMoney(p.amountCents)}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                        {formatDateTime(p.createdAt)}
+                      </TableCell>
+                      <TableCell>
+                        <StatusLabel
+                          status={
+                            p.status === "approved"
+                              ? "approved"
+                              : p.status === "rejected" || p.status === "revoked"
+                                ? "rejected"
+                                : p.status === "pending"
+                                  ? "pending"
+                                  : "warning"
+                          }
+                          label={STATUS_LABEL[p.status]}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        {p.proofUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => setProof(p)}
+                            className="block h-9 w-12 overflow-hidden rounded border border-border bg-muted/30 transition-colors hover:border-muted-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            aria-label={`View payment proof from ${p.telegramName}`}
+                            title="View payment proof"
+                          >
+                            <img src={p.proofUrl} alt="" loading="lazy" className="h-full w-full object-cover" />
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground/60">None</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="pr-4">
+                        <div className="row-actions flex items-center justify-end gap-0.5">
+                          {(p.status === "pending" || p.status === "on_hold") && (
+                            <>
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                className="h-7 w-7 text-success hover:bg-success/10 hover:text-success"
+                                title="Approve"
+                                aria-label={`Approve payment from ${p.telegramName}`}
+                                disabled={approve.isPending}
+                                onClick={() => approve.mutate(p.id)}
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                title="Reject"
+                                aria-label={`Reject payment from ${p.telegramName}`}
+                                onClick={() => open(p, "reject")}
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </Button>
+                              {p.status !== "on_hold" && (
+                                <Button
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                  title="Put on hold"
+                                  aria-label={`Put payment from ${p.telegramName} on hold`}
+                                  onClick={() => open(p, "hold")}
+                                >
+                                  <PauseCircle className="h-3.5 w-3.5" />
+                                </Button>
+                              )}
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                title="Message buyer"
+                                aria-label={`Message ${p.telegramName}`}
+                                onClick={() => open(p, "message")}
+                              >
+                                <MessageSquare className="h-3.5 w-3.5" />
+                              </Button>
+                            </>
+                          )}
+                          {p.status === "approved" && (
+                            <>
+                              <Button asChild size="icon-sm" variant="ghost" className="h-7 w-7 text-muted-foreground hover:text-foreground" title="Open invoice" aria-label={`Open invoice for ${p.telegramName}`}>
+                                <a href={api.invoices.pdfUrl(p.id)} target="_blank" rel="noreferrer">
+                                  <FileText className="h-3.5 w-3.5" />
+                                </a>
+                              </Button>
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                title="Message buyer"
+                                aria-label={`Message ${p.telegramName}`}
+                                onClick={() => open(p, "message")}
+                              >
+                                <MessageSquare className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                title="Revoke approval"
+                                aria-label={`Revoke approval for ${p.telegramName}`}
+                                disabled={revoke.isPending}
+                                onClick={() => revoke.mutate(p)}
+                              >
+                                <Undo2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </>
+                          )}
+                          {(p.status === "rejected" || p.status === "revoked") && (
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                              title="Message buyer"
+                              aria-label={`Message ${p.telegramName}`}
+                              onClick={() => open(p, "message")}
+                            >
+                              <MessageSquare className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </Card>
+
+      {/* Proof lightbox */}
+      <Dialog open={!!proof} onOpenChange={(o) => { if (!o) setProof(null); }}>
+        <DialogContent className="sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Payment proof</DialogTitle>
+            <DialogDescription>
+              {proof && (
+                <span className="font-mono text-xs">
+                  {proof.telegramName} · {formatMoney(proof.amountCents)} · {proof.planName}
+                </span>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          {proof && (
+            <div className="overflow-hidden rounded-lg border border-border bg-background">
+              <img
+                src={proof.proofUrl}
+                alt={`Payment proof from ${proof.telegramName}`}
+                className="max-h-[65vh] w-full object-contain"
+              />
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!active} onOpenChange={(o) => { if (!o) { setActive(null); setReason(""); } }}>
         <DialogContent className="sm:max-w-lg">

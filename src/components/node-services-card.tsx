@@ -201,7 +201,7 @@ export function NodeServicesCard({ nodeId }: { nodeId: string }) {
                  : "text-muted-foreground"
           }`}
         >
-          <span className={`mr-1.5 inline-flex h-1.5 w-1.5 rounded-full ${live ? "animate-pulse bg-success" : stale ? "bg-warning" : "bg-muted-foreground/60"}`} />
+          <span className={`mr-1.5 inline-flex h-1.5 w-1.5 rounded-full ${live ? "bg-success" : stale ? "bg-warning" : "bg-muted-foreground/60"}`} />
           {live ? "live · agent" : stale ? "agent quiet" : "no agent data"}
         </Badge>
       }

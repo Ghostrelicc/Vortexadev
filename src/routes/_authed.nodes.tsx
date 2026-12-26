@@ -8,6 +8,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, Suspense } fro
 
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { SavedViewsMenu } from "@/components/saved-views";
+import { setDensity, useUiPrefs } from "@/lib/ui-prefs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -72,6 +74,9 @@ import {
   DownloadCloud,
   Loader2,
   Ban,
+  Rows3,
+  Rows4,
+  X,
 } from "lucide-react";
 
 import { toast } from "sonner";
@@ -878,6 +883,8 @@ function NodesPage() {
   }, [rows]);
 
   const [view, setView] = useState<"list" | "map">("list");
+  const [nodeQuery, setNodeQuery] = useState("");
+  const prefs = useUiPrefs();
 
   // Presentational fleet filter — clicking a headline stat tile narrows the
   // rendered card list to that status channel. Purely client-side over the
@@ -896,10 +903,15 @@ function NodesPage() {
             : s === fleetFilter,
     [fleetFilter],
   );
-  const visibleRows = useMemo(
-    () => rows.filter((r) => matchesFleetFilter(liveStatus(r))),
-    [rows, matchesFleetFilter],
-  );
+  const visibleRows = useMemo(() => {
+    const needle = nodeQuery.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (!matchesFleetFilter(liveStatus(r))) return false;
+      if (!needle) return true;
+      return [r.id, r.tag, r.ip, r.country, r.panelDomain, r.vpnDomain]
+        .some((v) => String(v ?? "").toLowerCase().includes(needle));
+    });
+  }, [rows, matchesFleetFilter, nodeQuery]);
   const toggleFleetFilter = useCallback(
     (f: FleetFilter) => setFleetFilter((cur) => (cur === f ? "all" : f)),
     [],
@@ -915,10 +927,7 @@ function NodesPage() {
         icon={Server}
         eyebrow={
           <>
-            <span className="relative flex h-1.5 w-1.5" aria-hidden>
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-70" />
-              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-success" />
-            </span>
+            <span className="inline-flex h-1.5 w-1.5 rounded-full bg-success" aria-hidden />
             <span className="tabular-nums">
               {counts.online}/{counts.total} nodes online
             </span>
@@ -1068,7 +1077,7 @@ function NodesPage() {
 
       {/* Selection toolbar — lets you grab the whole fleet in one click. */}
       {rows.filter((r) => !r.isMaster).length > 0 && (
-        <Card className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border-l-2 border-l-primary/60 px-4 py-3">
+        <Card className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg px-4 py-2.5">
           <label className="flex cursor-pointer items-center gap-2.5 text-sm font-medium">
             <Checkbox
               checked={
@@ -1097,9 +1106,9 @@ function NodesPage() {
       {/* Bulk actions */}
 
       {selected.size > 0 && (
-        <Card className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border-l-2 border-l-primary bg-primary/[0.04] px-4 py-3">
+        <Card className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-4 py-2.5">
           <div className="flex items-center gap-2">
-            <StatLabel className="text-primary/90">Bulk actions</StatLabel>
+            <StatLabel>Bulk actions</StatLabel>
             <span className="mono text-xs font-semibold tabular-nums text-foreground">
               {selected.size} selected
             </span>
@@ -1193,24 +1202,65 @@ function NodesPage() {
         {rows.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <h2 className="font-display text-base font-semibold tracking-tight text-foreground">
+              <h2 className="card-title text-[15px]">
                 Node grid
               </h2>
-              <Badge variant="neutral" size="xs" className="mono tabular-nums">
-                {fleetFilter === "all" ? rows.length : `${visibleRows.length} / ${rows.length}`}
+              <Badge variant="neutral" size="xs" className="font-mono tabular-nums">
+                {fleetFilter === "all" && !nodeQuery.trim() ? rows.length : `${visibleRows.length} / ${rows.length}`}
               </Badge>
             </div>
-            {fleetFilter !== "all" && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full sm:w-56">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={nodeQuery}
+                  onChange={(e) => setNodeQuery(e.target.value)}
+                  placeholder="Search nodes, IP, region…"
+                  className="h-8 w-full pl-8 pr-7 text-xs"
+                  aria-label="Search nodes"
+                />
+                {nodeQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setNodeQuery("")}
+                    aria-label="Clear node search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              <SavedViewsMenu
+                scope="nodes"
+                current={{ fleetFilter, nodeQuery, view }}
+                onApply={(v) => {
+                  setFleetFilter(v.fleetFilter);
+                  setNodeQuery(v.nodeQuery);
+                  setView(v.view);
+                }}
+              />
               <Button
                 size="sm"
-                variant="ghost"
-                onClick={() => setFleetFilter("all")}
-                className="gap-1.5"
+                variant="outline"
+                className="h-8 gap-1.5"
+                aria-pressed={prefs.density === "compact"}
+                title={prefs.density === "compact" ? "Comfortable density" : "Compact density"}
+                onClick={() => setDensity(prefs.density === "compact" ? "comfortable" : "compact")}
               >
-                <span className="capitalize">{fleetFilter}</span>
-                <span className="text-border/70">·</span> Clear filter
+                {prefs.density === "compact" ? <Rows4 className="h-3.5 w-3.5" /> : <Rows3 className="h-3.5 w-3.5" />}
+                <span className="hidden sm:inline">{prefs.density === "compact" ? "Comfortable" : "Compact"}</span>
               </Button>
-            )}
+              {(fleetFilter !== "all" || nodeQuery.trim()) && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 gap-1.5"
+                  onClick={() => { setFleetFilter("all"); setNodeQuery(""); }}
+                >
+                  Clear filters
+                </Button>
+              )}
+            </div>
           </div>
         )}
 
@@ -1228,9 +1278,9 @@ function NodesPage() {
           ) : visibleRows.length === 0 ? (
             <EmptyState
               icon={Search}
-              title={`No ${fleetFilter} nodes`}
-              actionLabel="Clear filter"
-              onAction={() => setFleetFilter("all")}
+              title={nodeQuery.trim() ? "No matching nodes" : `No ${fleetFilter} nodes`}
+              actionLabel="Clear filters"
+              onAction={() => { setFleetFilter("all"); setNodeQuery(""); }}
               inset
             />
           ) : (

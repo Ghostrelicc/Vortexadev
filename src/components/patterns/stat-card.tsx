@@ -28,16 +28,7 @@ const TILE_TONE: Record<Tone, string> = {
   info: "tone-info",
 };
 
-/** Tone → lit icon-badge colours. */
-const BADGE_TONE: Record<Tone, string> = {
-  primary: "border-primary/30 bg-primary/12 text-primary",
-  success: "border-success/30 bg-success/12 text-success",
-  warning: "border-warning/30 bg-warning/12 text-warning",
-  destructive: "border-destructive/30 bg-destructive/12 text-destructive",
-  info: "border-info/30 bg-info/12 text-info",
-};
-
-/** Tone → text colour for icons / the drill-in arrow / accents. */
+/** Tone → text colour for icons / the hover arrow / accents. */
 const TEXT_TONE: Record<Tone, string> = {
   primary: "text-primary",
   success: "text-success",
@@ -109,37 +100,28 @@ export function StatCard({ label, value, icon: Icon, hint, trend = "flat", actio
       {...(onClick ? { type: "button" as const, onClick } : {})}
       style={toneStyle}
       className={cn(
-        "group relative flex min-w-0 w-full flex-col gap-3 p-4 text-left",
-        tone ? cn("stat-tile-tinted", TILE_TONE[tone]) : categorical ? "stat-tile-tinted" : "stat-tile",
+        "group relative flex min-w-0 w-full flex-col gap-2.5 p-4 text-left stat-tile",
         onClick &&
-          "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 hover:-translate-y-px",
+          "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
         className,
       )}
     >
       <div className="flex items-center gap-2">
         {Icon && (
-          <span className={cn("icon-chip shrink-0", accentText ?? "text-primary")}><Icon
-            className={cn(
-              "h-3.5 w-3.5 shrink-0 transition-colors",
-              accentText ?? "text-muted-foreground group-hover:text-primary",
-            )}
-          /></span>
+          <Icon className={cn("h-3.5 w-3.5 shrink-0", accentText ?? "text-muted-foreground")} />
         )}
         <StatLabel className="min-w-0 break-words">{label}</StatLabel>
         <div className="ml-auto flex items-center gap-1">
           {action}
           {onClick && !action && (
             <ArrowUpRight
-              className={cn(
-                "h-3.5 w-3.5 opacity-0 transition-all duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100",
-                accentText ?? "text-primary",
-              )}
+              className="h-3.5 w-3.5 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100"
             />
           )}
         </div>
       </div>
 
-      <div className="tabular-nums min-w-0 break-words text-[1.75rem] font-semibold leading-tight tabular-nums text-foreground">
+      <div className="min-w-0 break-words font-mono text-[1.65rem] font-semibold leading-tight tabular-nums text-foreground">
         {value}
       </div>
       {hint && (
@@ -267,75 +249,56 @@ export function MetricCard({
       {...(onClick ? { type: "button" as const, onClick } : {})}
       style={toneStyle}
       className={cn(
-        "group relative flex min-w-0 w-full flex-col text-left",
-        featured
-          ? "card-raised"
-          : activeTone
-            ? cn("stat-tile-tinted", TILE_TONE[activeTone])
-            : categorical
-              ? "stat-tile-tinted"
-              : "stat-tile before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-gradient-to-r before:from-transparent before:via-foreground/[0.07] before:to-transparent",
-        // No fixed height — compact padding sets the rhythm and content sets the
-        // height, so cards adapt to what they carry instead of a shared floor.
+        "group relative flex min-w-0 w-full flex-col text-left stat-tile",
         featured ? "p-5" : compact ? "p-3.5" : "p-4",
         onClick &&
-          "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 hover:-translate-y-px",
+          "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
         className,
       )}
     >
-      {onClick && (
-        <ArrowUpRight
-          className={cn(
-            "pointer-events-none absolute right-3 top-3 h-3.5 w-3.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100",
-            activeTone ? TEXT_TONE[activeTone] : categorical ? "text-[color:var(--tile-tone)]" : "text-primary",
-          )}
-        />
-      )}
-
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {live && (
-            <span
-              aria-hidden
-              className={cn(
-                "h-1.5 w-1.5 shrink-0 rounded-full dot-pulse",
-                activeTone
-                  ? cn(
-                      activeTone === "primary" && "bg-primary text-primary",
-                      activeTone === "success" && "bg-success text-success",
-                      activeTone === "warning" && "bg-warning text-warning",
-                      activeTone === "destructive" && "bg-destructive text-destructive",
-                      activeTone === "info" && "bg-info text-info",
-                    )
-                  : categorical
-                    ? "bg-[color:var(--tile-tone)] text-[color:var(--tile-tone)]"
-                    : "bg-success text-success",
-              )}
-            />
-          )}
-          <StatLabel className={compact ? "line-clamp-2 leading-tight" : "truncate"}>{label}</StatLabel>
-        </div>
+      <div className="flex items-center gap-2">
         {Icon && (
-          <span
+          <Icon
             className={cn(
-              "flex shrink-0 items-center justify-center rounded-lg border transition-colors",
-              featured ? "h-9 w-9" : compact ? "h-7 w-7" : "h-8 w-8",
+              "shrink-0",
               activeTone
-                ? BADGE_TONE[activeTone]
+                ? TEXT_TONE[activeTone]
                 : categorical
-                  ? "tone-badge"
-                  : "border-border/70 bg-background/40 text-muted-foreground group-hover:border-primary/40 group-hover:text-primary",
+                  ? "text-[color:var(--tile-tone)]"
+                  : "text-muted-foreground",
+              featured ? "h-[18px] w-[18px]" : "h-3.5 w-3.5",
             )}
-          >
-            <Icon className={featured ? "h-[18px] w-[18px]" : compact ? "h-3.5 w-3.5" : "h-4 w-4"} />
-          </span>
+          />
+        )}
+        {live && (
+          <span
+            aria-hidden
+            className={cn(
+              "h-1.5 w-1.5 shrink-0 rounded-full dot-pulse",
+              activeTone === "primary" && "bg-primary text-primary",
+              activeTone === "success" && "bg-success text-success",
+              activeTone === "warning" && "bg-warning text-warning",
+              activeTone === "destructive" && "bg-destructive text-destructive",
+              activeTone === "info" && "bg-info text-info",
+              !activeTone && (categorical ? "bg-[color:var(--tile-tone)] text-[color:var(--tile-tone)]" : "bg-success text-success"),
+            )}
+          />
+        )}
+        <StatLabel className={compact ? "line-clamp-2 min-w-0 leading-tight" : "min-w-0 truncate"}>{label}</StatLabel>
+        {onClick && (
+          <ArrowUpRight
+            className={cn(
+              "pointer-events-none ml-auto h-3.5 w-3.5 shrink-0 opacity-0 transition-opacity duration-200 group-hover:opacity-100",
+              activeTone ? TEXT_TONE[activeTone] : categorical ? "text-[color:var(--tile-tone)]" : "text-primary",
+            )}
+          />
         )}
       </div>
 
       <div
         className={cn(
-          "mt-3 min-w-0 truncate font-semibold leading-none tracking-tight tabular-nums",
-          featured ? "text-[1.9rem] text-gradient-accent" : compact ? "text-xl text-foreground" : "text-[1.55rem] text-foreground",
+          "mt-2.5 min-w-0 truncate font-mono font-semibold leading-none tracking-tight tabular-nums text-foreground",
+          featured ? "text-[1.85rem]" : compact ? "text-[1.45rem]" : "text-[1.55rem]",
         )}
       title={typeof value === "string" || typeof value === "number" ? String(value) : undefined}
       >

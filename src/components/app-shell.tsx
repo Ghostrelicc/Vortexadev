@@ -5,7 +5,8 @@ import {
   Wallet, FileText, ShieldCheck, ShieldOff, Route as RouteIcon, Share2,
   MessageCircle, TicketPercent, Ticket, Network, Globe2,
   Compass, UserCog, Receipt, Server, Wrench, Building2, PanelLeftClose, PanelLeftOpen,
-  Layers, Radio, ShoppingBag, X,
+  Layers, Radio, ShoppingBag, X, Sun, Moon, Rows3, Rows4, Keyboard,
+  Link2, RotateCcw, UserPlus, Command,
 } from "lucide-react";
 
 import { clearSessionCache } from "@/lib/session";
@@ -14,7 +15,9 @@ import { NotificationInbox } from "@/components/notification-inbox";
 import { RouteProgress } from "@/components/route-progress";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { CommandPalette, useCommandPalette, type PaletteGroup } from "@/components/command-palette";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { listNodes } from "@/lib/nodes-store";
+import { toggleDensity, toggleTheme, useUiPrefs } from "@/lib/ui-prefs";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -130,6 +133,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => { setCollapsed(localStorage.getItem("shell:collapsed") === "1"); }, []);
   const toggleCollapsed = () => setCollapsed((c) => { localStorage.setItem("shell:collapsed", c ? "0" : "1"); return !c; });
   const palette = useCommandPalette();
+  const prefs = useUiPrefs();
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [shortcut, setShortcut] = useState("Ctrl K");
   useEffect(() => {
     if (/Mac|iPhone|iPad|iPod/i.test(navigator.platform)) setShortcut("⌘K");
@@ -325,8 +330,93 @@ export function AppShell({ children }: { children: ReactNode }) {
     enabled: palette.open,
     staleTime: 15_000,
   });
+  async function copyAccountLink(account: { id: string; username?: string }) {
+    try {
+      const { url } = await api.accounts.subscriptionUrl(account.id);
+      if (!url) throw new Error("No subscription URL");
+      await navigator.clipboard.writeText(url);
+      toast.success(`Subscription link copied${account.username ? ` · ${account.username}` : ""}`);
+    } catch {
+      toast.error("Couldn't copy the subscription link");
+    }
+  }
+
   const paletteGroups = useMemo<PaletteGroup[]>(() => {
-    const out: PaletteGroup[] = [...visibleGroups];
+    const actions: PaletteGroup = {
+      label: "Actions",
+      items: [
+        {
+          id: "new-account",
+          label: "New account",
+          icon: UserPlus,
+          hint: "SSH",
+          keywords: "create add user account ssh",
+          onSelect: () => navigate({ to: "/accounts", search: { create: "ssh" } }),
+        },
+        {
+          id: "new-xray-account",
+          label: "New Xray account",
+          icon: UserPlus,
+          hint: "VLESS",
+          keywords: "create add user account xray vless vmess trojan",
+          onSelect: () => navigate({ to: "/accounts", search: { create: "xray" } }),
+        },
+        {
+          id: "copy-link",
+          label: paletteAccounts[0]
+            ? `Copy subscription link · ${paletteAccounts[0].username || paletteAccounts[0].id}`
+            : "Copy subscription link",
+          icon: Link2,
+          hint: paletteAccounts[0]?.protocol ?? "search an account first",
+          keywords: "subscription url clipboard copy link account",
+          onSelect: () => {
+            const first = paletteAccounts[0];
+            if (!first) {
+              navigate({ to: "/accounts" });
+              return;
+            }
+            void copyAccountLink(first);
+          },
+        },
+        {
+          id: "restart-xray",
+          label: "Restart panel Xray service",
+          icon: RotateCcw,
+          hint: "service",
+          keywords: "restart service xray panel core",
+          onSelect: () => {
+            void toast.promise(api.system.restartService("xray"), {
+              loading: "Restarting panel Xray…",
+              success: "Panel Xray restarted",
+              error: "Could not restart panel Xray",
+            });
+          },
+        },
+        {
+          id: "toggle-theme",
+          label: prefs.theme === "dark" ? "Switch to light theme" : "Switch to dark theme",
+          icon: prefs.theme === "dark" ? Sun : Moon,
+          keywords: "appearance theme dark light color",
+          onSelect: toggleTheme,
+        },
+        {
+          id: "toggle-density",
+          label: prefs.density === "compact" ? "Use comfortable density" : "Use compact density",
+          icon: prefs.density === "compact" ? Rows4 : Rows3,
+          keywords: "density spacing comfortable compact rows table",
+          onSelect: toggleDensity,
+        },
+        {
+          id: "shortcuts",
+          label: "Keyboard shortcuts",
+          icon: Keyboard,
+          shortcut: "?",
+          keywords: "help keys shortcuts hotkeys",
+          onSelect: () => setShortcutsOpen(true),
+        },
+      ],
+    };
+    const out: PaletteGroup[] = [actions, ...visibleGroups];
     if (paletteAccounts.length) {
       out.push({
         label: prefix ? "Matching accounts" : "Recent accounts",
@@ -341,24 +431,77 @@ export function AppShell({ children }: { children: ReactNode }) {
       });
     }
     if (paletteNodes.length) {
-      out.push({
-        label: "Servers",
-        items: paletteNodes.filter(n => !prefix || [n.id,n.tag,n.country,n.ip,n.panelDomain].some(v => v?.toLowerCase().includes(prefix))).slice(0, 40).map((n) => ({
-          id: n.id,
-          to: "/nodes/$id",
-          label: n.id,
-          icon: Server,
-          hint: n.country || n.ip || n.panelDomain || "",
-          onSelect: () => navigate({ to: "/nodes/$id", params: { id: n.id } }),
-        })),
-      });
+      const matching = paletteNodes
+        .filter((n) => !prefix || [n.id, n.tag, n.country, n.ip, n.panelDomain].some((v) => v?.toLowerCase().includes(prefix)))
+        .slice(0, 40);
+      if (matching.length) {
+        out.push({
+          label: "Servers",
+          items: matching.map((n) => ({
+            id: n.id,
+            to: "/nodes/$id",
+            label: n.id,
+            icon: Server,
+            hint: n.country || n.ip || n.panelDomain || "",
+            onSelect: () => navigate({ to: "/nodes/$id", params: { id: n.id } }),
+          })),
+        });
+      }
     }
     return out;
-  }, [visibleGroups, paletteAccounts, paletteNodes, navigate, prefix]);
+  }, [visibleGroups, paletteAccounts, paletteNodes, navigate, prefix, prefs.theme, prefs.density]);
+
+  // Global shortcut sheet (`?`) and navigation sequences (`g` then `o/a/s/p/l`).
+  useEffect(() => {
+    let pendingG = false;
+    let lastG = 0;
+    const isTyping = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName?.toLowerCase();
+      return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isTyping(event.target) || palette.open || shortcutsOpen) return;
+      if (event.key === "?") {
+        event.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+      if (event.key === "/") {
+        event.preventDefault();
+        palette.setOpen(true);
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (pendingG && Date.now() - lastG < 900) {
+        pendingG = false;
+        const target: Record<string, string> = {
+          o: "/",
+          a: "/accounts",
+          s: "/nodes",
+          p: "/payments",
+          l: "/logs",
+        };
+        const to = target[key];
+        if (to) {
+          event.preventDefault();
+          navigate({ to });
+        }
+        return;
+      }
+      if (key === "g") {
+        pendingG = true;
+        lastG = Date.now();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [navigate, palette, shortcutsOpen]);
 
   return (
     <div className="app-canvas relative min-h-screen text-foreground selection:bg-primary/20 selection:text-foreground">
-      <div aria-hidden className="pointer-events-none absolute inset-0 grid-lines opacity-60" />
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-md focus:border focus:border-border focus:bg-card focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-ring"
@@ -367,6 +510,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </a>
       <RouteProgress />
       <CommandPalette onSearch={setTerm} groups={paletteGroups} open={palette.open} onOpenChange={palette.setOpen} />
+      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} shortcut={shortcut} />
 
       {/* Sidebar */}
       <aside
@@ -381,9 +525,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
       >
         {/* Brand */}
-        <div className="flex h-16 shrink-0 items-center gap-2.5 border-b border-sidebar-border px-4">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-black ring-1 ring-sidebar-border">
-            <img src={brand.logoUrl} alt="" className="h-full w-full object-contain p-0.5" />
+        <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-sidebar-border px-4">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-sidebar-border bg-[#07070d]">
+            <img src={brand.logoUrl} alt="" className="h-full w-full object-contain p-1" />
           </div>
           <div className={cn("min-w-0 leading-tight", collapsed && "lg:hidden")}>
             <div className="truncate font-display text-[15px] font-semibold tracking-tight text-foreground">{brand.name}</div>
@@ -402,10 +546,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
 
         {/* Navigation — flat sections, no accordion */}
-        <nav aria-label="Main navigation" className="flex-1 space-y-4 overflow-y-auto px-3 pb-5 pt-5 scrollbar-thin">
+        <nav aria-label="Main navigation" className="sidebar-nav flex-1 space-y-3 overflow-y-auto px-3 pb-7 pt-4">
           {visibleGroups.map((g) => (
             <div key={g.label} className="space-y-1">
-              <div className={cn("px-2.5 pb-1 stat-label text-[10px] font-semibold tracking-widest", collapsed && "lg:hidden")}>{g.label === "Overview" ? "Workspace" : g.label}</div>
+              <div className={cn("px-2.5 pb-1.5 text-[11px] font-medium text-muted-foreground/80", collapsed && "lg:hidden")}>{g.label === "Overview" ? "Workspace" : g.label}</div>
               <div className="flex flex-col gap-0.5">
                 {g.items.map((item) => {
                   const isActive = active(item.to);
@@ -418,16 +562,16 @@ export function AppShell({ children }: { children: ReactNode }) {
                       aria-label={collapsed ? item.label : undefined}
                       title={collapsed ? item.label : undefined}
                       className={cn(
-                        "group relative flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-all duration-150",
+                        "group relative flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-[13px] leading-5 transition-all duration-150",
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
                         collapsed && "lg:justify-center lg:px-0",
                         isActive
-                          ? "bg-primary/10 font-semibold text-primary"
-                          : "text-sidebar-foreground/90 hover:bg-sidebar-accent/80 hover:text-foreground",
+                          ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                          : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
                       )}
                     >
                       {isActive && (
-                        <span aria-hidden className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-r-full gradient-primary" />
+                        <span aria-hidden className="absolute left-0 top-1/2 h-4 w-[2px] -translate-y-1/2 rounded-r-full bg-primary" />
                       )}
                       <item.icon className={cn(
                         "h-4 w-4 shrink-0 transition-colors",
@@ -452,9 +596,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
 
         {/* User */}
-        <div className="shrink-0 px-3 py-3">
-          <div className={cn("flex items-center gap-2.5 rounded-xl border border-sidebar-border/60 bg-sidebar-accent/20 p-2", collapsed && "lg:flex-col lg:border-transparent lg:bg-transparent lg:p-0")}>
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary text-xs font-semibold ring-1 ring-inset ring-primary/20">
+        <div className="shrink-0 border-t border-sidebar-border/70 px-3 py-3">
+          <div className={cn("flex items-center gap-2.5 rounded-lg border border-sidebar-border bg-sidebar-accent/30 p-2", collapsed && "lg:flex-col lg:border-transparent lg:bg-transparent lg:p-0")}>
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary/10 text-xs font-semibold text-primary">
               {(me?.username ?? "A").slice(0, 1).toUpperCase()}
             </div>
             <div className={cn("min-w-0 flex-1", collapsed && "lg:hidden")}>
@@ -486,7 +630,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <div inert={open} className={cn("transition-[padding]", collapsed ? "lg:pl-[64px]" : "lg:pl-[244px]")}>
         {/* Header */}
         <header className="console-bar sticky top-0 z-20">
-          <div className="flex h-16 items-center gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
+          <div className="flex h-14 items-center gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
             <Button ref={menuButtonRef} variant="ghost" size="icon" className="lg:hidden h-8 w-8" aria-label="Open navigation" aria-expanded={open} aria-controls="app-sidebar" onClick={() => setOpen(true)}>
               <Menu className="h-4 w-4" />
             </Button>
@@ -512,18 +656,38 @@ export function AppShell({ children }: { children: ReactNode }) {
                 variant="outline"
                 size="sm"
                 onClick={() => palette.setOpen(true)}
-                className="h-9 w-9 justify-center gap-2 rounded-lg border-border/70 bg-card/40 px-0 text-[12.5px] font-normal text-muted-foreground hover:bg-card/70 hover:text-foreground sm:w-[190px] sm:justify-start sm:px-3 md:w-[248px]"
+                className="h-8 w-8 justify-center gap-2 rounded-md border-border bg-card/60 px-0 text-[12.5px] font-normal text-muted-foreground hover:border-border hover:bg-card hover:text-foreground sm:w-[190px] sm:justify-start sm:px-3 md:w-[248px]"
                 aria-label="Open command palette"
               >
                 <Search className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden truncate sm:inline">Search console</span>
-                <kbd className="mono ml-auto hidden shrink-0 rounded border border-border/60 bg-muted/40 px-1.5 text-[10px] font-medium leading-4 text-muted-foreground/80 md:inline">
+                <kbd className="mono ml-auto hidden shrink-0 rounded border border-border bg-muted/50 px-1.5 text-[10px] font-medium leading-4 text-muted-foreground md:inline">
                   {shortcut}
                 </kbd>
               </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                onClick={toggleTheme}
+                aria-label={prefs.theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+                title={prefs.theme === "dark" ? "Light theme" : "Dark theme"}
+              >
+                {prefs.theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="hidden h-8 w-8 text-muted-foreground hover:text-foreground md:inline-flex"
+                onClick={toggleDensity}
+                aria-label={prefs.density === "compact" ? "Use comfortable density" : "Use compact density"}
+                title={prefs.density === "compact" ? "Comfortable density" : "Compact density"}
+              >
+                {prefs.density === "compact" ? <Rows4 className="h-4 w-4" /> : <Rows3 className="h-4 w-4" />}
+              </Button>
               <span aria-hidden className="mx-0.5 hidden h-5 w-px bg-border sm:block" />
-              <span className="hidden items-center gap-2 px-2 text-xs text-muted-foreground md:inline-flex" title="Live event stream">
-                <span className={cn("size-1.5 rounded-full", supportFeed.connected ? "bg-success ring-4 ring-success/10" : "bg-warning")} />
+              <span className="hidden items-center gap-1.5 px-2 text-xs text-muted-foreground md:inline-flex" title="Live event stream">
+                <span className={cn("size-1.5 rounded-full", supportFeed.connected ? "bg-success" : "bg-warning")} />
                 {supportFeed.connected ? "Live" : "Polling"}
               </span>
               <NotificationInbox alerts={openAlerts} support={unreadSupport} payments={pendingCount}
@@ -539,7 +703,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <main
           id="main-content"
           tabIndex={-1}
-          className="mx-auto w-full max-w-[1600px] scroll-mt-20 p-4 transition-opacity duration-250 focus:outline-none sm:p-6 lg:p-8"
+          className="mx-auto w-full max-w-[1600px] scroll-mt-20 p-4 pb-24 transition-opacity duration-150 focus:outline-none sm:p-6 sm:pb-24 lg:p-8"
         >
           {stateReady ? (
             <div key={pathname} className="animate-rise">
@@ -547,7 +711,108 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           ) : <PageSkeleton />}
         </main>
+
+        {/* Mobile bottom navigation */}
+        <nav
+          aria-label="Primary"
+          className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-border bg-sidebar/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
+        >
+          {[
+            { to: "/", label: "Overview", icon: LayoutDashboard },
+            { to: "/accounts", label: "Accounts", icon: Users },
+            { to: "/nodes", label: "Servers", icon: Server },
+            { to: "/payments", label: "Payments", icon: CreditCard },
+          ].map((item) => {
+            const isActive = active(item.to);
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                aria-current={isActive ? "page" : undefined}
+                className={cn(
+                  "flex flex-col items-center gap-1 py-2.5 text-[10px] font-medium",
+                  isActive ? "text-primary" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <item.icon className="h-4 w-4" />
+                {item.label}
+              </Link>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            className="flex flex-col items-center gap-1 py-2.5 text-[10px] font-medium text-muted-foreground hover:text-foreground"
+            aria-label="Open all navigation"
+          >
+            <Menu className="h-4 w-4" />
+            More
+          </button>
+        </nav>
       </div>
     </div>
+  );
+}
+
+const SHORTCUT_PAGES: { keys: string; label: string; to: string }[] = [
+  { keys: "G then O", label: "Overview", to: "/" },
+  { keys: "G then A", label: "Accounts", to: "/accounts" },
+  { keys: "G then S", label: "Servers", to: "/nodes" },
+  { keys: "G then P", label: "Payments", to: "/payments" },
+  { keys: "G then L", label: "Activity logs", to: "/logs" },
+];
+
+function ShortcutsDialog({
+  open,
+  onOpenChange,
+  shortcut,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  shortcut: string;
+}) {
+  const Row = ({ keys, children }: { keys: string[]; children: ReactNode }) => (
+    <div className="flex items-center justify-between gap-4 py-2">
+      <span className="text-sm text-muted-foreground">{children}</span>
+      <span className="flex shrink-0 items-center gap-1">
+        {keys.map((k) => (
+          <kbd key={k} className="mono rounded border border-border bg-muted/50 px-1.5 py-0.5 text-[11px] font-medium text-foreground">
+            {k}
+          </kbd>
+        ))}
+      </span>
+    </div>
+  );
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Keyboard className="h-4 w-4 text-muted-foreground" /> Keyboard shortcuts</DialogTitle>
+          <DialogDescription>Move around the console without leaving the keyboard.</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-5 sm:grid-cols-2">
+          <section>
+            <h3 className="stat-label mb-1">General</h3>
+            <div className="divide-y divide-border">
+              <Row keys={[shortcut]}>Command palette</Row>
+              <Row keys={["/"]}>Search pages and actions</Row>
+              <Row keys={["?"]}>Keyboard shortcuts</Row>
+              <Row keys={["Esc"]}>Close dialog or palette</Row>
+            </div>
+          </section>
+          <section>
+            <h3 className="stat-label mb-1">Go to</h3>
+            <div className="divide-y divide-border">
+              {SHORTCUT_PAGES.map((item) => (
+                <Row key={item.to} keys={item.keys.split(" then ")}>{item.label}</Row>
+              ))}
+            </div>
+          </section>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Shortcuts pause while typing in an input. On Windows and Linux use Ctrl; on macOS use ⌘.
+        </p>
+      </DialogContent>
+    </Dialog>
   );
 }

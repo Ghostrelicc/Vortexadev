@@ -153,10 +153,7 @@ export function AssignedNodesCard({
                   )}
                   {live && (
                     <Badge variant="outline" className="gap-1.5 rounded-md border-success/30 bg-success/5 px-2 py-0.5 text-success">
-                      <span className="relative h-1.5 w-1.5">
-                        <span className="absolute inset-0 animate-ping rounded-full bg-success" />
-                        <span className="absolute inset-0 rounded-full bg-success" />
-                      </span>
+                      <span className="h-1.5 w-1.5 rounded-full bg-success" />
                       <span className="font-mono text-[10px] tabular-nums">{bps(rate)}</span>
                     </Badge>
                   )}

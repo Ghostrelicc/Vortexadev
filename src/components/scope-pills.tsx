@@ -7,8 +7,8 @@ import { useState, type ReactNode } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 
-export function ProfileScopePicker({ nodes, scope, onScope, includeGlobal = true }: {
-  nodes: NodeRow[]; scope: string; onScope: (value: string) => void; includeGlobal?: boolean;
+export function ProfileScopePicker({ nodes, scope, onScope, includeGlobal = true, compact = false }: {
+  nodes: NodeRow[]; scope: string; onScope: (value: string) => void; includeGlobal?: boolean; compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const selected = nodes.find((node) => node.id === scope);
@@ -19,15 +19,28 @@ export function ProfileScopePicker({ nodes, scope, onScope, includeGlobal = true
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
       <Button type="button" variant="outline" aria-label={includeGlobal ? "Choose profile scope" : "Choose a node"} aria-expanded={open}
-        className="h-auto min-h-14 w-full justify-start gap-3 px-3 py-2 text-left sm:w-80">
-        <span className="grid size-8 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">
-          {selected || !includeGlobal ? <Server className="size-4" /> : <Globe2 className="size-4" />}
+        className={cn(
+          "justify-start text-left",
+          compact
+            ? "h-9 w-full gap-2 px-2.5 sm:w-auto sm:min-w-[190px] sm:max-w-[280px]"
+            : "h-auto min-h-14 w-full gap-3 px-3 py-2 sm:w-80",
+        )}>
+        <span className={cn("grid shrink-0 place-items-center rounded-md bg-primary/10 text-primary", compact ? "size-6" : "size-8")}>
+          {selected || !includeGlobal
+            ? <Server className={compact ? "size-3.5" : "size-4"} />
+            : <Globe2 className={compact ? "size-3.5" : "size-4"} />}
         </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-semibold">{selected?.tag || selected?.id || (includeGlobal ? "Global profiles" : "Choose a node")}</span>
-          <span className="block truncate text-xs font-normal text-muted-foreground">{selected ? selected.vpnDomain || selected.id : includeGlobal ? "Defaults shared across nodes" : "Select a certificate destination"}</span>
-        </span>
-        <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
+        {compact ? (
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
+            {selected?.tag || selected?.id || (includeGlobal ? "Global profiles" : "Choose a node")}
+          </span>
+        ) : (
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-semibold">{selected?.tag || selected?.id || (includeGlobal ? "Global profiles" : "Choose a node")}</span>
+            <span className="block truncate text-xs font-normal text-muted-foreground">{selected ? selected.vpnDomain || selected.id : includeGlobal ? "Defaults shared across nodes" : "Select a certificate destination"}</span>
+          </span>
+        )}
+        <ChevronsUpDown className={cn("shrink-0 text-muted-foreground", compact ? "size-3.5" : "size-4")} />
       </Button>
     </PopoverTrigger>
     <PopoverContent align="start" className="w-[min(22rem,calc(100vw-2rem))] p-0">

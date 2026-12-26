@@ -1419,7 +1419,7 @@ function AccountDetail() {
                         className={`inline-flex items-center gap-1.5 ${liveNow ? "text-success" : ""}`}
                       >
                         <span
-                          className={`h-1.5 w-1.5 rounded-full ${liveNow ? "bg-success animate-pulse" : "bg-muted-foreground/50"}`}
+                          className={`h-1.5 w-1.5 rounded-full ${liveNow ? "bg-success" : "bg-muted-foreground/50"}`}
                         />
                         {liveNow ? "live" : "idle"}
                       </span>
@@ -2786,9 +2786,6 @@ function ActiveIpsCard({
                 >
                   <div className="flex items-start gap-2 min-w-0 flex-1">
                     <span className="relative mt-1.5 inline-flex h-2 w-2 shrink-0">
-                      {fresh && (
-                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-70" />
-                      )}
                       <span
                         className={`relative inline-flex h-2 w-2 rounded-full ${fresh ? "bg-success" : "bg-warning"}`}
                       />
@@ -2932,10 +2929,7 @@ function SubscriptionCard({
           >
             {online ? (
               <>
-                <span className="relative h-1.5 w-1.5">
-                  <span className="absolute inset-0 animate-ping rounded-full bg-success" />
-                  <span className="absolute inset-0 rounded-full bg-success" />
-                </span>
+                <span className="h-1.5 w-1.5 rounded-full bg-success" />
                 Connected
               </>
             ) : (

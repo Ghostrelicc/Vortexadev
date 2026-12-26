@@ -33,7 +33,7 @@ export function CardHeaderRow({
       )}
     >
       <div className="flex min-w-0 items-center gap-2.5">
-        {Icon && <span className="icon-chip shrink-0 text-primary"><Icon className="h-4 w-4" /></span>}
+        {Icon && <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />}
         <div className="min-w-0">
           <h3 className="font-display text-[14px] font-semibold leading-snug break-words text-foreground">
             {title}

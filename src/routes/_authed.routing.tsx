@@ -144,9 +144,9 @@ function RoutingPage() {
         icon={RouteIcon}
         title="Routing & outbounds"
         description="Port blocks, DNS and custom outbounds — globally or per node."
+        actions={<ProfileScopePicker compact nodes={nodes} scope={scope} onScope={setScope} />}
       />
 
-      <ProfileScopePicker nodes={nodes} scope={scope} onScope={setScope} />
       <Tabs value={tab} onValueChange={value => setTab(value as Tab)}>
         <TabsList className="h-auto w-full flex-wrap justify-start sm:w-auto">
           <TabsTrigger value="ports"><Ban className="size-3.5" />Blocked ports</TabsTrigger>

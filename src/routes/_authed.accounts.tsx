@@ -1,7 +1,11 @@
 import { Toaster } from "@/components/ui/sonner";
 import { useNodes } from "@/lib/nodes-store";
 import { cdnDelivery } from "@/lib/cdn-delivery";
-import { Ellipsis, Columns3 } from "lucide-react";
+import QRCode from "qrcode";
+import { Ellipsis, Columns3, Link2, QrCode, Rows3, Rows4 } from "lucide-react";
+import { SavedViewsMenu } from "@/components/saved-views";
+import { setDensity, useUiPrefs } from "@/lib/ui-prefs";
+import { Skeleton } from "@/components/ui/skeleton";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { useIsMobile } from "@/hooks/use-mobile";
 import * as TP from "@/lib/transport-picker";
@@ -80,7 +84,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { NumberField } from "@/components/ui/number-field";
 import { Label } from "@/components/ui/label";
-import { Badge, StatusChip } from "@/components/ui/badge";
+import { Badge, StatusLabel } from "@/components/ui/badge";
 import { IpStrikeBadge } from "@/components/ip-strike-badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
@@ -213,6 +217,8 @@ function AccountsPage() {
   const [editId, setEditId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [qrAccount, setQrAccount] = useState<Account | null>(null);
+  const prefs = useUiPrefs();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { data, isPending: accountListPending, isError: accountListError, refetch: refetchAccounts } = useQuery({
@@ -689,12 +695,10 @@ function AccountsPage() {
       </div>
 
       {selectedRowCount > 0 && (
-        <Card className="rail rail-primary flex flex-wrap items-center gap-3 border-primary/40 bg-primary/[0.06] px-4 py-3 animate-in fade-in-0 slide-in-from-top-1 duration-200">
+        <Card className="flex flex-wrap items-center gap-3 border-border bg-card px-4 py-2.5 animate-in fade-in-0 slide-in-from-top-1 duration-150">
           <span className="inline-flex items-center gap-2">
-            <span className="grid h-6 w-6 place-items-center rounded-md bg-primary/15 text-primary">
-              <Check className="h-3.5 w-3.5" />
-            </span>
-            <span className="text-xs font-medium text-primary">
+            <Check className="h-3.5 w-3.5 text-primary" />
+            <span className="text-xs font-medium text-foreground">
               {selectedRowCount} selected
             </span>
           </span>
@@ -739,13 +743,34 @@ function AccountsPage() {
             </CardHeaderHint>
           }
           meta={
-            <div className="flex flex-wrap items-center gap-3">
-            {onlineCount > 0 ? (
-              <StatusChip status="online" label={`${onlineCount} online`} />
-            ) : (
-              <StatusChip status="offline" label="None online" />
-            )}
-            {!mobile && <Button size="sm" variant="outline" aria-pressed={allColumns} onClick={() => setAllColumns(v => !v)}><Columns3 />{allColumns ? "Compact view" : "All columns"}</Button>}
+            <div className="flex flex-wrap items-center gap-2">
+            <StatusLabel
+              status={onlineCount > 0 ? "online" : "offline"}
+              label={onlineCount > 0 ? `${onlineCount} online` : "None online"}
+            />
+            <SavedViewsMenu
+              scope="accounts"
+              current={{ proto, funding, q }}
+              onApply={(v) => {
+                setProto(v.proto);
+                setFunding(v.funding);
+                setQ(v.q);
+                setPageIndex(0);
+                setSelected({});
+              }}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 gap-1.5"
+              aria-pressed={prefs.density === "compact"}
+              title={prefs.density === "compact" ? "Comfortable density" : "Compact density"}
+              onClick={() => setDensity(prefs.density === "compact" ? "comfortable" : "compact")}
+            >
+              {prefs.density === "compact" ? <Rows4 className="h-3.5 w-3.5" /> : <Rows3 className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{prefs.density === "compact" ? "Comfortable" : "Compact"}</span>
+            </Button>
+            {!mobile && <Button size="sm" variant="outline" className="h-8" aria-pressed={allColumns} onClick={() => setAllColumns(v => !v)}><Columns3 />{allColumns ? "Compact view" : "All columns"}</Button>}
             </div>
           }
         />
@@ -848,7 +873,7 @@ function AccountsPage() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span
-                          className={`h-2 w-2 rounded-full shrink-0 ${dot} ${online && !isZivpn ? "animate-heart-pump" : ""}`}
+                          className={`h-2 w-2 rounded-full shrink-0 ${dot}`}
                         />
                         <span
                           className={`truncate text-sm font-medium ${isDisabled ? "line-through text-muted-foreground" : "text-foreground"}`}
@@ -918,8 +943,8 @@ function AccountsPage() {
                     </div>
                     <div className="mono max-w-[44%] shrink-0 text-right text-[11px] leading-snug">
                       {isZivpn ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-primary font-semibold">
-                          <span className="inline-block h-1 w-1 rounded-full bg-primary" /> UDP
+                        <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-1.5 py-0.5 text-muted-foreground">
+                          <span className="inline-block h-1 w-1 rounded-full bg-muted-foreground" /> UDP
                         </span>
                       ) : online ? (
                         <div>
@@ -953,6 +978,34 @@ function AccountsPage() {
                           Offline
                         </div>
                       )}
+                      <div className="mt-1.5 flex items-center justify-end gap-0.5">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                          aria-label={`Copy subscription link for ${a.username}`}
+                          title="Copy subscription link"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void copySub(a.id).catch(() => toast.error("Couldn't copy the subscription link"));
+                          }}
+                        >
+                          <Link2 className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                          aria-label={`Show subscription QR for ${a.username}`}
+                          title="Subscription QR"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setQrAccount(a);
+                          }}
+                        >
+                          <QrCode className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
                     </div>
                   </li>
                 );
@@ -960,7 +1013,7 @@ function AccountsPage() {
             </ul>
           )}
         </div> : <div className="directory-table">
-          <Table className={cn("table-fixed w-full", !allColumns && "compact-directory")}>
+          <Table containerClassName="operator-table-scroll" className={cn("operator-table table-fixed w-full", !allColumns && "compact-directory")}>
             <TableHeader>
               <TableRow className="hover:bg-transparent border-border/50 [&>th]:h-12 [&>th]:px-4 [&>th]:align-middle [&>th]:text-[10.5px] [&>th]:font-semibold [&>th]:text-muted-foreground/70 [&>th:first-child]:pl-6 [&>th:last-child]:pr-6">
                 <TableHead className="w-[52px]">
@@ -979,7 +1032,7 @@ function AccountsPage() {
                 <TableHead className="w-[300px] text-left">Bandwidth</TableHead>
                 <TableHead className="w-[140px] text-center">Online</TableHead>
                 <TableHead className="w-[130px] text-center">Status</TableHead>
-                <TableHead className="w-[100px] text-right">Actions</TableHead>
+                <TableHead className="w-[136px] text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1101,7 +1154,7 @@ function AccountsPage() {
                           return (
                             <span title={label} className="relative inline-flex h-2 w-2 shrink-0">
                               <span
-                                className={`relative inline-flex h-2 w-2 rounded-full ${color} ${online ? "animate-heart-pump" : ""}`}
+                                className={`relative inline-flex h-2 w-2 rounded-full ${color}`}
                               />
                             </span>
                           );
@@ -1164,7 +1217,7 @@ function AccountsPage() {
                           search={{ tg: a.telegramId }}
                           onClick={(e) => e.stopPropagation()}
                           title="Open this Telegram user in the panel"
-                          className="inline-flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 mono text-xs font-semibold text-primary hover:bg-primary/20 transition-colors whitespace-nowrap"
+                          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-0.5 mono text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground whitespace-nowrap"
                         >
                           <svg viewBox="0 0 24 24" className="h-3 w-3 shrink-0" fill="currentColor">
                             <path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm5.894 8.221l-1.97 9.28c-.145.658-.537.818-1.084.508l-3-2.21-1.446 1.394c-.14.18-.357.295-.6.295-.002 0-.003 0-.005 0l.213-3.054 5.56-5.022c.24-.213-.054-.334-.373-.121l-6.869 4.326-2.96-.924c-.64-.203-.654-.64.135-.954l11.566-4.458c.538-.196 1.006.128.832.94z" />
@@ -1247,7 +1300,7 @@ function AccountsPage() {
                               <span className="text-muted-foreground"> / {a.quotaGb} GB</span>
                             </span>
                             <span
-                              className={`mono tabular-nums text-xs font-semibold px-1.5 py-0.5 rounded-md ${overQuota ? "bg-destructive/15 text-destructive" : quotaPct > 80 ? "bg-warning/15 text-warning" : "bg-success/15 text-success dark:text-success"}`}
+                              className={`mono tabular-nums text-xs font-semibold ${overQuota ? "text-destructive" : quotaPct > 80 ? "text-warning" : "text-muted-foreground"}`}
                             >
                               {quotaPct}%
                             </span>
@@ -1275,10 +1328,10 @@ function AccountsPage() {
                     <TableCell className="text-center">
                       {a.protocol === "zivpn" ? (
                         <span
-                          className="mono inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary whitespace-nowrap"
+                          className="mono inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-xs font-medium text-muted-foreground whitespace-nowrap"
                           title="UDP tunnel — per-session tracking not available"
                         >
-                          <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary shrink-0" />
+                          <span className="inline-block h-1.5 w-1.5 rounded-full bg-muted-foreground shrink-0" />
                           UDP
                         </span>
                       ) : online ? (
@@ -1287,12 +1340,12 @@ function AccountsPage() {
                         // pres.onlineNodeId is the live claimer; fall back to pres.nodeId
                         // for the brief window where liveIps say online but the
                         // presence poll hasn't landed the onlineNodeId yet.
-                        <span
-                          className="mono inline-flex flex-col items-center leading-tight text-xs font-semibold text-success"
-                          title={pres?.onlineNodeId ? `On ${pres.onlineNodeId}` : "Online"}
-                        >
-                          <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-success/30 bg-success/10 px-2 py-0.5">
-                            <span className="inline-block h-1.5 w-1.5 rounded-full bg-success animate-pulse shrink-0" />
+                        <span className="mono inline-flex flex-col items-center leading-tight text-xs">
+                          <span
+                            className="inline-flex items-center gap-1.5 whitespace-nowrap font-semibold text-foreground"
+                            title={pres?.onlineNodeId ? `On ${pres.onlineNodeId}` : "Online"}
+                          >
+                            <span className="inline-block h-1.5 w-1.5 rounded-full bg-success shrink-0" />
                             Online · {ipsLive || 1}
                             {a.ipLimit ? `/${a.ipLimit}` : ""}
                           </span>
@@ -1402,39 +1455,33 @@ function AccountsPage() {
                                 ? `Pending — SSH provisioning error: ${a.note || a.warning}`
                                 : "Pending — SSH Linux user was not created yet. Click Repair SSH."
                               : a.status;
-                        const cls = isQuotaLock
-                          ? "border-destructive/40 bg-destructive/10 text-destructive"
-                          : isExpired
-                            ? "border-destructive/40 bg-destructive/10 text-destructive"
-                            : a.status === "active"
-                              ? "border-success/40 bg-success/10 text-success"
-                              : a.status === "trial"
-                                ? "border-info/40 bg-info/10 text-info"
-                                : a.status === "pending"
-                                  ? "border-warning/40 bg-warning/10 text-warning cursor-help"
-                                  : a.status === "locked"
-                                    ? "border-warning/40 bg-warning/10 text-warning"
-                                    : a.status === "suspended"
-                                      ? "border-destructive/40 bg-destructive/10 text-destructive"
-                                      : "border-destructive/40 bg-destructive/10 text-destructive";
-
                         return (
-                          <div className="flex flex-col items-center gap-1">
-                            <Badge
-                              variant="outline"
-                              title={title}
-                              className={`${cls} text-[10px] font-semibold whitespace-nowrap px-2 py-0.5 gap-1`}
-                            >
-                              {isQuotaLock && <Lock className="h-2.5 w-2.5 shrink-0" />}
-                              {label}
-                            </Badge>
+                          <div className="flex flex-col items-center gap-1" title={title}>
+                            <StatusLabel
+                              status={
+                                isQuotaLock || isExpired || a.status === "suspended"
+                                  ? "expired"
+                                  : a.status === "active"
+                                    ? "active"
+                                    : a.status === "trial"
+                                      ? "info"
+                                      : a.status === "pending" || a.status === "locked"
+                                        ? "pending"
+                                        : "unknown"
+                              }
+                              label={
+                                isQuotaLock ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <Lock className="h-2.5 w-2.5 shrink-0" /> {label}
+                                  </span>
+                                ) : (
+                                  label
+                                )
+                              }
+                              className="whitespace-nowrap"
+                            />
                             {a.trial && a.status !== "trial" && (
-                              <Badge
-                                variant="outline"
-                                className="text-[10px] font-semibold whitespace-nowrap px-2 py-0.5 border-info/40 bg-info/10 text-info"
-                              >
-                                Trial
-                              </Badge>
+                              <span className="text-[10px] font-medium text-muted-foreground">Trial</span>
                             )}
                             <IpStrikeBadge names={[String(a.id), a.username, loginUsername]} />
                           </div>
@@ -1443,9 +1490,30 @@ function AccountsPage() {
                     </TableCell>
 
                     <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                      <div className="row-actions flex items-center justify-end gap-0.5">
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                          aria-label={`Copy subscription link for ${a.username}`}
+                          title="Copy subscription link"
+                          onClick={() => void copySub(a.id).catch(() => toast.error("Couldn't copy the subscription link"))}
+                        >
+                          <Link2 className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                          aria-label={`Show subscription QR for ${a.username}`}
+                          title="Subscription QR"
+                          onClick={() => setQrAccount(a)}
+                        >
+                          <QrCode className="h-3.5 w-3.5" />
+                        </Button>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button variant="outline" size="icon-sm" aria-label={"Actions for " + a.username}><Ellipsis /></Button>
+                          <Button variant="ghost" size="icon-sm" className="h-7 w-7 text-muted-foreground hover:text-foreground" aria-label={"Actions for " + a.username}><Ellipsis /></Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-56">
                           <DropdownMenuItem asChild>
@@ -1477,6 +1545,7 @@ function AccountsPage() {
                           }}><Trash2 /> Delete account</DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
+                      </div>
                     </TableCell>
                   </TableRow>
                 );
@@ -1510,11 +1579,81 @@ function AccountsPage() {
       <TrialDialog open={trialOpen} onOpenChange={setTrialOpen} />
       <BulkCreateDialog open={bulkOpen} onOpenChange={setBulkOpen} />
       <EditDialog id={editId} onOpenChange={(b) => !b && setEditId(null)} />
+      <AccountQrDialog account={qrAccount} onOpenChange={(open) => { if (!open) setQrAccount(null); }} />
     </PageBody>
   );
 }
 
 // ============ Shared helpers ============
+
+function AccountQrDialog({
+  account,
+  onOpenChange,
+}: {
+  account: Account | null;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [src, setSrc] = useState("");
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    if (!account) {
+      setSrc("");
+      setUrl("");
+      return;
+    }
+    let alive = true;
+    setSrc("");
+    setUrl("");
+    api.accounts
+      .subscriptionUrl(account.id)
+      .then(({ url: nextUrl }) => {
+        if (!alive) return;
+        setUrl(nextUrl);
+        return QRCode.toDataURL(nextUrl, { margin: 1, width: 280, errorCorrectionLevel: "M" });
+      })
+      .then((data) => {
+        if (alive && data) setSrc(data);
+      })
+      .catch(() => {
+        if (alive) toast.error("Couldn't load the subscription QR");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [account]);
+
+  return (
+    <Dialog open={!!account} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <QrCode className="h-4 w-4 text-muted-foreground" /> Subscription QR
+          </DialogTitle>
+          <DialogDescription>{account ? account.username : ""}</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col items-center gap-3 py-1">
+          {src ? (
+            <img
+              src={src}
+              alt={`Subscription QR for ${account?.username ?? "account"}`}
+              className="h-56 w-56 rounded-lg border border-border bg-white p-2"
+            />
+          ) : (
+            <div className="flex h-56 w-56 items-center justify-center rounded-lg border border-border bg-muted/30">
+              <Skeleton className="h-44 w-44" />
+            </div>
+          )}
+          <div className="flex w-full items-center gap-2">
+            <code className="min-w-0 flex-1 truncate rounded-md border border-border bg-muted/40 px-2 py-1.5 text-[11px] text-muted-foreground">
+              {url || "Loading…"}
+            </code>
+            <CopyButton text={() => url} iconOnly label="Copy link" copiedLabel="Copied" toastMessage="Subscription link copied" className="h-8 w-8 shrink-0" />
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 const HOUR_PRESETS = [1, 2, 3, 6, 12, 24];
 const DAY_PRESETS = [7, 30, 90, 365];
