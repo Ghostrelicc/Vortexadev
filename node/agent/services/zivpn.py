@@ -12,6 +12,20 @@ _CONFIG_LOCK = RLock()
 _FW_CHECKED_AT: dict[int, float] = {}
 _HOP_CHAIN = "REIGNOVAX_ZIVPN"
 _HOP_RANGE = "6000:19999"
+# The bundled udp-zivpn binary decodes config.json into a strict Go struct:
+# ``resolver`` is a serverConfigResolver object there, so a string value makes
+# json5.Unmarshal fail and the daemon exits on startup. ``resolvers`` and
+# ``outbound`` are legacy fields the binary does not apply. DNS/egress policy is
+# enforced at the kernel level by services.system_policy instead.
+_LEGACY_CONFIG_KEYS = ("resolver", "resolvers", "outbound")
+
+
+def _sanitize_config(cfg: dict) -> dict:
+    """Return a config copy without fields that break the bundled daemon."""
+    clean = dict(cfg) if isinstance(cfg, dict) else {}
+    for key in _LEGACY_CONFIG_KEYS:
+        clean.pop(key, None)
+    return clean
 
 
 def _listen_port(cfg: dict) -> int:
@@ -34,11 +48,12 @@ def public_info() -> dict:
 
 
 def _write_config(cfg: dict) -> None:
+    payload = _sanitize_config(cfg)
     tmp = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", dir=CONFIG.parent, delete=False, encoding="utf-8") as fh:
             tmp = pathlib.Path(fh.name)
-            json.dump(cfg, fh, indent=2)
+            json.dump(payload, fh, indent=2)
             fh.write("\n")
         tmp.replace(CONFIG)
     finally:
@@ -110,6 +125,9 @@ def restart() -> None:
     unit = _service_unit()
     if not unit:
         raise RuntimeError("ZiVPN service is missing")
+    # Clear a systemd start-limit latch left by a previous crash-looping config
+    # (the invalid legacy resolver field used to make every restart fail here).
+    subprocess.run(["systemctl", "reset-failed", unit], capture_output=True, timeout=10)
     subprocess.run(["systemctl", "restart", unit], check=True, timeout=20)
 
 
@@ -162,14 +180,30 @@ def ensure_udp_health(active_users: bool) -> None:
             _repair_hop_rule(binary, None)
         _FW_CHECKED_AT.clear()
         return
-    if not active_users or not is_installed():
+    if not is_installed():
         return
     with _CONFIG_LOCK:
-        cfg = json.loads(CONFIG.read_text())
+        try:
+            raw = json.loads(CONFIG.read_text())
+        except (OSError, ValueError, AttributeError):
+            return
+        if not isinstance(raw, dict):
+            return
+        cfg = _sanitize_config(raw)
         port = _listen_port(cfg)
         if not port:
             return
-        if udp_listening(port):
+        if raw != cfg:
+            # Repair configs written by older agents (invalid resolver/outbound
+            # keys) and clear the crash-loop latch so the daemon can bind again.
+            _write_config(cfg)
+            try:
+                restart()
+            except Exception:
+                return
+            if active_users:
+                wait_until_up(port=port)
+        if active_users and udp_listening(port):
             _ensure_udp(port, wg._fw_open)
 
 
@@ -181,10 +215,14 @@ def set_obfs(value: str) -> bool:
         return False
     with _CONFIG_LOCK:
         try:
-            cfg = json.loads(CONFIG.read_text())
-        except (OSError, ValueError):
+            raw = json.loads(CONFIG.read_text())
+        except (OSError, ValueError, AttributeError):
             return False
-        if cfg.get("obfs") == value:
+        if not isinstance(raw, dict):
+            return False
+        cfg = _sanitize_config(raw)
+        changed = cfg.get("obfs") != value or raw != cfg
+        if not changed:
             return False
         from . import svcoff
         running = not svcoff.is_off("zivpn") and is_up()
@@ -198,7 +236,10 @@ def set_obfs(value: str) -> bool:
                     raise RuntimeError(f"ZiVPN did not bind UDP port {port} after updating OBFS")
         except Exception:
             _write_config(cfg)
-            restart()
+            try:
+                restart()
+            except Exception:
+                pass
             raise
         return True
 
@@ -206,11 +247,11 @@ def set_obfs(value: str) -> bool:
 def apply_users(users: list[dict], policy: dict | None = None) -> None:
     """Sync the password set and the node-level egress policy.
 
-    ZIVPN is install-and-connect: it has no per-user routing table, so the
-    panel's outbound choice for the ZIVPN plane is applied as the node's
-    default egress (resolver + optional SOCKS/WARP upstream) and the rest of
-    the policy (blocked ports / domains / torrent) is enforced by
-    ``services.system_policy`` at the kernel level.
+    ZIVPN is install-and-connect: it has no per-user routing table. The panel's
+    blocked ports / domains / DoH / torrent / DNS / outbound policy is enforced
+    by ``services.system_policy`` at the kernel level; the daemon config keeps
+    only the fields the bundled udp-zivpn binary can decode and apply (writing
+    resolver/outbound fields there made it abort on startup).
     """
     from . import svcoff, wg
     if svcoff.is_off("zivpn") or not CONFIG.exists() or not is_installed():
@@ -222,7 +263,10 @@ def apply_users(users: list[dict], policy: dict | None = None) -> None:
 
 
 def _apply_config(users: list[dict], policy: dict, open_port) -> None:
-    original = json.loads(CONFIG.read_text())
+    raw = json.loads(CONFIG.read_text())
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid ZiVPN config")
+    original = _sanitize_config(raw)
     cfg = dict(original)
     port = _listen_port(cfg)
     if not port:
@@ -230,37 +274,8 @@ def _apply_config(users: list[dict], policy: dict, open_port) -> None:
     auth = cfg.get("auth") if isinstance(cfg.get("auth"), dict) else {}
     cfg["auth"] = {**auth, "mode": "passwords", "config": _passwords(users, auth)}
 
-    pol = policy or {}
-    dns = (pol.get("dns") or {})
-    resolvers = [s for s in (str(dns.get("primary") or "").strip(),
-                             str(dns.get("secondary") or "").strip()) if s]
-    if resolvers:
-        cfg["resolver"] = resolvers[0]
-        cfg["resolvers"] = resolvers
-
-    # Outbound for the ZIVPN plane: panel policy byProtocol.zivpn, else the
-    # node default. WARP-style outbounds expose a local SOCKS port.
-    by_proto = ((pol.get("policy") or {}).get("byProtocol") or {})
-    oid = by_proto.get("zivpn") or (pol.get("policy") or {}).get("default")
-    upstream = ""
-    if oid:
-        for ob in pol.get("outbounds") or []:
-            if str(ob.get("id")) != str(oid):
-                continue
-            conf = ob.get("config") or {}
-            kind = str(ob.get("kind") or "")
-            if kind in ("warp", "warp_cf"):
-                upstream = "socks5://127.0.0.1:%d" % int(conf.get("port") or 40000)
-            elif conf.get("address") and conf.get("port"):
-                upstream = "socks5://%s:%s" % (conf.get("address"), conf.get("port"))
-            break
-    if upstream:
-        cfg["outbound"] = upstream
-    else:
-        cfg.pop("outbound", None)
-
     _ensure_udp(port, open_port)
-    changed = cfg != original
+    changed = cfg != original or raw != original
     if changed:
         _write_config(cfg)
     if changed or (users and not udp_listening(port)):
@@ -270,6 +285,10 @@ def _apply_config(users: list[dict], policy: dict, open_port) -> None:
                 raise RuntimeError(f"ZiVPN did not bind UDP port {port} after applying accounts")
         except Exception:
             if changed:
-                _write_config(original)
-                restart()
+                # Restore the sanitized original, never an invalid legacy file.
+                try:
+                    _write_config(original)
+                    restart()
+                except Exception:
+                    pass
             raise

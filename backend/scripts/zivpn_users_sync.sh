@@ -26,7 +26,13 @@ try:
     old_pw = json.loads(pw.read_text())
 except Exception:
     old_pw = None
-cfg = json.loads(p.read_text())
+raw = json.loads(p.read_text())
+if not isinstance(raw, dict):
+    raise ValueError("invalid ZiVPN config")
+# Drop legacy fields that the bundled daemon cannot decode (a string
+# `resolver` makes its JSON5 decoder abort startup). DNS/egress policy is
+# enforced by the node's kernel rules instead.
+cfg = {k: v for k, v in raw.items() if k not in ("resolver", "resolvers", "outbound")}
 old_auth = cfg.get("auth", {}) if isinstance(cfg.get("auth", {}), dict) else {}
 if not daemon_users:
     previous = old_auth.get("config")
@@ -34,12 +40,18 @@ if not daemon_users:
     if not isinstance(sentinel, str) or not sentinel.startswith("__grvpn_disabled_"):
         sentinel = "__grvpn_disabled_" + secrets.token_hex(24)
     daemon_users = [sentinel, sentinel]
-if old_pw == users and old_auth.get("mode") == "passwords" and old_auth.get("config") == daemon_users:
+stale = raw != cfg
+if old_pw == users and old_auth.get("mode") == "passwords" and old_auth.get("config") == daemon_users and not stale:
     sys.exit(10)
 pw.write_text(json.dumps(users) + "\n")
-cfg.setdefault("auth", {})["mode"] = "passwords"
-cfg["auth"]["config"] = daemon_users
-p.write_text(json.dumps(cfg, indent=2) + "\n")
+auth = cfg.get("auth") if isinstance(cfg.get("auth"), dict) else {}
+auth["mode"] = "passwords"
+auth["config"] = daemon_users
+cfg["auth"] = auth
+tmp = p.with_name(".config.json.tmp")
+tmp.write_text(json.dumps(cfg, indent=2) + "\n")
+tmp.chmod(0o600)
+tmp.replace(p)
 PY
 rc=$?
 set -e
@@ -51,7 +63,15 @@ if [[ "$rc" -ne 0 ]]; then
 fi
 
 if systemctl is-active --quiet zivpn.service; then
+  systemctl reset-failed zivpn.service >/dev/null 2>&1 || true
   systemctl restart zivpn.service
-else
-  systemctl restart grvpn-zivpn.service 2>/dev/null || true
+elif systemctl is-active --quiet grvpn-zivpn.service; then
+  systemctl reset-failed grvpn-zivpn.service >/dev/null 2>&1 || true
+  systemctl restart grvpn-zivpn.service
+elif systemctl cat zivpn.service >/dev/null 2>&1; then
+  systemctl reset-failed zivpn.service >/dev/null 2>&1 || true
+  systemctl restart zivpn.service
+elif systemctl cat grvpn-zivpn.service >/dev/null 2>&1; then
+  systemctl reset-failed grvpn-zivpn.service >/dev/null 2>&1 || true
+  systemctl restart grvpn-zivpn.service
 fi
