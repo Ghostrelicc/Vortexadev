@@ -96,7 +96,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { title: "ReignovaX VPN" },
       { name: "description", content: "Modern management console for your VPN fleet." },
       { name: "robots", content: "noindex" },
-      { name: "theme-color", content: "#08090d" },
+      { name: "theme-color", content: "#0a0b0d" },
       { name: "mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" },
@@ -124,14 +124,12 @@ function RootShell({ children }: { children: ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        {/* Dark is the only theme. Force `.dark` on <html> before first paint so
-            every `dark:` variant fires and a stale stored "light" preference from
-            an older build can never half-apply. The base stylesheet also treats
-            "no class" as dark, so the pre-script paint matches. */}
+        {/* Restore the operator's theme and density before first paint. Dark is
+            the default; light is an explicit, persisted choice. */}
         <script
           dangerouslySetInnerHTML={{
             __html:
-              "(function(){try{var e=document.documentElement;e.classList.remove('light');e.classList.add('dark');if(localStorage.getItem('theme')!=='dark')localStorage.setItem('theme','dark');}catch(_){document.documentElement.classList.add('dark');}})();",
+              "(function(){try{var e=document.documentElement;var t=localStorage.getItem('ui:theme')==='light'?'light':'dark';e.classList.toggle('light',t==='light');e.classList.toggle('dark',t==='dark');if(localStorage.getItem('ui:density')==='compact')e.classList.add('density-compact');var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content',t==='light'?'#f5f6f8':'#0a0b0d');}catch(_){document.documentElement.classList.add('dark');}})();",
           }}
         />
         <HeadContent />

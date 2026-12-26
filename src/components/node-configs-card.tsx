@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, Clock, Copy, Info, KeyRound, Layers, Pencil, Plus, RotateCcw, Trash2, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { SectionCard } from "@/components/patterns/section-card";
+import { EmptyState } from "@/components/patterns/empty-state";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
@@ -301,7 +302,14 @@ export function NodeConfigsCard({ row, global = false, initialHost, onInitialHos
       }
     >
       {configs.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{global ? "No global profiles yet." : "No custom profiles on this node yet."}</p>
+        <EmptyState
+          inset
+          icon={Layers}
+          title={global ? "No global profiles yet" : "No node profiles yet"}
+          description={global
+            ? "Assign a global profile once to make it available on the account’s selected nodes."
+            : "Create a profile on this node to override the fleet defaults for specific protocols."}
+        />
       ) : (
         <div className="space-y-4">
         {CONFIG_PROTOCOLS.filter((p) => configs.some((c) => c.protocol === p)).map((proto) => (

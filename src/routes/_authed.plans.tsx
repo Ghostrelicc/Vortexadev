@@ -127,7 +127,13 @@ function PlansPage() {
         {data.map(p => (
           <Card key={p.id} className="flex min-w-0 flex-col overflow-hidden">
             <div className="flex items-start justify-between gap-3 p-5">
-              <div className="min-w-0 space-y-2"><span className="icon-chip text-primary"><Package className="size-4" /></span><h2 className="break-words text-lg font-semibold">{p.name}</h2><div className="flex flex-wrap gap-1.5"><Badge variant="outline">{p.cdnOnly ? "CDN only" : p.protocol || "All protocols"}</Badge><TierBadge tier={(p as Plan & { tier?: string }).tier} /></div></div>
+              <div className="flex min-w-0 items-start gap-2.5">
+              <Package className="mt-1 size-4 shrink-0 text-muted-foreground" />
+              <div className="min-w-0 space-y-1.5">
+                <h2 className="break-words text-lg font-semibold">{p.name}</h2>
+                <div className="flex flex-wrap gap-1.5"><Badge variant="outline">{p.cdnOnly ? "CDN only" : p.protocol || "All protocols"}</Badge><TierBadge tier={(p as Plan & { tier?: string }).tier} /></div>
+              </div>
+              </div>
               <Badge variant={p.active && p.nodeIds?.length ? "success" : "outline"}>{!p.active ? "Hidden" : p.nodeIds?.length ? "On sale" : "Needs nodes"}</Badge>
             </div>
             <div className="px-5 pb-5"><div className="mono text-3xl font-semibold">${((p.priceUsdCents ?? p.priceCents ?? 0) / 100).toFixed(2)}</div>{p.pricePkrCents ? <div className="mt-1 text-xs text-muted-foreground">₨{(p.pricePkrCents / 100).toFixed(0)}</div> : null}</div>

@@ -6,7 +6,6 @@ import {
   Server,
   Users,
   Wifi,
-  Database,
   RefreshCw,
   Download,
   X,
@@ -14,14 +13,11 @@ import {
   ArrowUp,
   ArrowDown,
   Activity,
-  Clock,
   Cpu,
   MemoryStick,
   HardDrive,
   ShieldCheck,
   AlertTriangle,
-  WifiOff,
-  Gauge,
   UserCheck,
   CalendarClock,
   CalendarX,
@@ -30,10 +26,8 @@ import {
   CreditCard,
   Plus,
 } from "lucide-react";
-import { Card } from "@/components/ui/card";
+import { StatusLabel } from "@/components/ui/badge";
 import { sumUsageRange, type UsageBucket } from "@/components/period-usage-grid";
-import { MetricCard } from "@/components/patterns/stat-card";
-import { StatusChip } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useState, useMemo, useEffect, type ReactNode } from "react";
@@ -49,8 +43,6 @@ import {
   PieChart,
   Pie,
   Cell,
-  BarChart,
-  Bar,
 } from "recharts";
 
 import { cn } from "@/lib/utils";
@@ -72,10 +64,9 @@ import { getPushStatus } from "@/lib/node-push-status-store";
 
 import { toast } from "sonner";
 import { useNodeAlerts, clearNodeAlert } from "@/lib/node-alerts-store";
-import { AlertBanner } from "@/components/alert-banner";
 import { SmoothBytes, SmoothNumber } from "@/components/smooth-value";
 import { EmptyState } from "@/components/patterns/empty-state";
-import { PageBody, PageHeader, SectionRule } from "@/components/patterns/page";
+import { PageBody, PageHeader } from "@/components/patterns/page";
 import { useLocalUptime } from "@/lib/local-uptime";
 
 // ---- Alert thresholds --------------------------------------------------------
@@ -767,6 +758,8 @@ function DashboardPage() {
 
   const localUptime = useLocalUptime(s?.uptimeSeconds ?? null);
   const pendingCount = pendingPayments?.count ?? 0;
+  const downNow = (live ?? []).reduce((sum, c) => sum + (c.downBps || 0), 0);
+  const upNow = (live ?? []).reduce((sum, c) => sum + (c.upBps || 0), 0);
 
   return (
     <PageBody className="space-y-5">
@@ -818,39 +811,62 @@ function DashboardPage() {
         </section>
       )}
 
-      {/* Status strip — expiry/suspension counts live in Account health below,
-          so they are not repeated as KPIs here. */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Kpi to="/accounts" icon={Users} label="Accounts" value={<SmoothNumber value={userStats.total} format={(n) => String(Math.round(n))} />}
-          sub={`${userStats.newSignups} new today`} />
-        <Kpi to="/connections" icon={Wifi} label="Online now" value={<SmoothNumber value={Math.max(onlineSessions, liveUserCount)} format={(n) => String(Math.round(n))} />}
-          sub={`${(live ?? []).length} connections`} tone="success" />
-        <Kpi to="/nodes" icon={Server} label="Servers" value={`${fleetStats.online}/${fleetStats.total}`}
-          sub={!fleetStats.total ? "No servers yet" : fleetStats.offline > 0 ? `${fleetStats.offline} offline` : "All online"} tone={fleetStats.offline > 0 ? "warning" : "primary"} />
-        <Kpi to="/payments" icon={CreditCard} label="Payments" value={pendingPayments ? String(pendingCount) : "—"}
-          sub={pendingFailed ? "Refresh failed" : !pendingPayments ? "Checking…" : pendingCount > 0 ? "Waiting for review" : "Nothing to review"} tone={pendingCount > 0 ? "warning" : "primary"} />
-      </div>
+      {/* Command-center status ribbon — live fleet state at a glance. */}
+      <section aria-label="Live status" className="panel grid grid-cols-2 gap-px overflow-hidden !bg-border sm:grid-cols-3 xl:grid-cols-5">
+        <RibbonStat
+          to="/nodes" icon={Server} label="Nodes online"
+          value={`${fleetStats.online}/${fleetStats.total}`}
+          note={!fleetStats.total ? "No servers yet" : fleetStats.offline > 0 ? `${fleetStats.offline} offline` : "All reporting"}
+          status={!fleetStats.total ? "neutral" : fleetStats.offline > 0 ? "warning" : "success"}
+        />
+        <RibbonStat
+          to="/connections" icon={Wifi} label="Active sessions"
+          value={<SmoothNumber value={Math.max(onlineSessions, liveUserCount)} format={(n) => String(Math.round(n))} />}
+          note={`${(live ?? []).length} connection${(live ?? []).length === 1 ? "" : "s"}`}
+          status={(live ?? []).length > 0 ? "success" : "neutral"}
+        />
+        <RibbonStat
+          to="/connections" icon={Activity} label="Throughput now"
+          value={<span className="inline-flex items-baseline gap-2"><span>↓ {fmtBpsShort(downNow)}</span><span className="text-sm font-medium text-muted-foreground">↑ {fmtBpsShort(upNow)}</span></span>}
+          note="Across active sessions"
+          status="neutral"
+        />
+        <RibbonStat
+          to="/accounts" icon={CalendarClock} label="Expiring in 7 days"
+          value={userStats.expiringSoon}
+          note={userStats.expiringSoon > 0 ? "Renewals due this week" : "Nothing due"}
+          status={userStats.expiringSoon > 0 ? "warning" : "neutral"}
+        />
+        <RibbonStat
+          to="/payments" icon={CreditCard} label="Pending payments"
+          value={pendingPayments ? pendingCount : "—"}
+          note={pendingFailed ? "Refresh failed" : !pendingPayments ? "Checking…" : pendingCount > 0 ? "Waiting for review" : "Nothing to review"}
+          status={pendingCount > 0 ? "warning" : "neutral"}
+        />
+      </section>
 
-      {nodes.length > 0 && <nav aria-label="Server status" className="flex min-w-0 items-center gap-2 overflow-x-auto pb-1 scrollbar-thin">
-        <span className="stat-label mr-1 shrink-0">Fleet</span>
+      {nodes.length > 0 && <nav aria-label="Server health" className="panel flex min-w-0 items-center gap-2 overflow-x-auto px-3 py-2.5 scrollbar-thin">
+        <span className="stat-label mr-1 shrink-0">Fleet health</span>
         {nodes.slice(0, 8).map(node => {
           const up = isNodeUp(liveStatus(node));
           return <Link key={node.id} to="/nodes/$id" params={{ id: node.id }}
-            className="flex shrink-0 items-center gap-2 rounded-lg border bg-card/75 px-3 py-2 text-xs font-medium transition-colors hover:border-primary/50 hover:bg-muted">
+            className="flex shrink-0 items-center gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs font-medium transition-colors hover:border-muted-foreground/40 hover:bg-muted/50">
             <CountryFlag code={node.country} className="h-3.5" />
             <span className="max-w-36 truncate">{node.tag || node.id}</span>
-            <span className={cn("size-1.5 rounded-full", up ? "bg-success" : "bg-warning")} />
-            <span className={up ? "sr-only" : "text-warning"}>{up ? "Online" : "Offline"}</span>
+            <span className={cn("inline-flex items-center gap-1 text-[11px] font-normal", up ? "text-muted-foreground" : "text-warning")}>
+              <span className={cn("size-1.5 rounded-full", up ? "bg-success" : "bg-warning")} />
+              {up ? "Online" : "Offline"}
+            </span>
           </Link>;
         })}
-        <Link to="/nodes" className="ml-auto inline-flex shrink-0 items-center gap-1.5 px-2 text-xs text-muted-foreground hover:text-primary">All servers <ArrowUpRight className="size-3.5" /></Link>
+        <Link to="/nodes" className="ml-auto inline-flex shrink-0 items-center gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground">All servers <ArrowUpRight className="size-3.5" /></Link>
       </nav>}
 
       <div className="grid gap-5 xl:grid-cols-3">
         {/* Traffic chart */}
         <section className="panel dash-graph p-5 xl:col-span-2">
           <div className="mb-5 flex flex-wrap items-center gap-3">
-            <h2 className="flex items-center gap-2 text-base font-semibold"><Activity className="size-4 text-primary" /> Network traffic</h2>
+            <h2 className="card-title flex items-center gap-2 text-[15px]"><Activity className="size-4 text-muted-foreground" /> Network traffic</h2>
             <Tabs value={range} onValueChange={(v) => setRange(v as TrafficRange)} className="ml-auto">
               <TabsList className="h-8">
                 {(["24h", "7d", "30d", "365d", "all"] as TrafficRange[]).map((r) => (
@@ -862,8 +878,8 @@ function DashboardPage() {
             </Tabs>
           </div>
           <div className="mb-5 flex flex-wrap gap-x-10 gap-y-2">
-            <div><div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><ArrowDown className="size-3 text-primary" />Download</div><strong className="text-xl font-medium tabular-nums">{formatBytes(periodTx)}</strong></div>
-            <div><div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><ArrowUp className="size-3 text-info" />Upload</div><strong className="text-xl font-medium tabular-nums">{formatBytes(periodRx)}</strong></div>
+            <div><div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><ArrowDown className="size-3 text-primary" />Download</div><strong className="font-mono text-xl font-semibold tabular-nums">{formatBytes(periodTx)}</strong></div>
+            <div><div className="mb-1 flex items-center gap-1 text-xs text-muted-foreground"><ArrowUp className="size-3 text-info" />Upload</div><strong className="font-mono text-xl font-semibold tabular-nums">{formatBytes(periodRx)}</strong></div>
           </div>
           <div className="h-48 sm:h-[230px]">
             <ResponsiveContainer width="100%" height="100%">
@@ -891,7 +907,7 @@ function DashboardPage() {
 
         {/* Accounts health */}
         <section className="panel dash-health p-5">
-          <div className="mb-3 flex items-center justify-between"><h2 className="text-base">Account health</h2><Link className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-primary" to="/accounts">Directory <ArrowUpRight className="size-3.5" /></Link></div>
+          <div className="mb-3 flex items-center justify-between"><h2 className="card-title text-[15px]">Account health</h2><Link className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" to="/accounts">Directory <ArrowUpRight className="size-3.5" /></Link></div>
           <ul className="space-y-1">
             <HealthRow icon={UserCheck} label="Active" value={userStats.active} tone="success" />
             <HealthRow icon={CalendarClock} label="Expiring in 7 days" value={userStats.expiringSoon} tone="warning" />
@@ -915,38 +931,32 @@ function DashboardPage() {
       </div>
 
       {/* Usage across every period */}
-      <section className="card-raised p-4">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="card-title">Usage</h2>
-          <span className="mono inline-flex items-center gap-3 text-[11px] text-muted-foreground"><span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-primary" />Download</span><span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-info" />Upload</span></span>
+      <section className="panel p-4 sm:p-5">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="card-title text-[15px]">Usage by period</h2>
+          <span className="inline-flex items-center gap-3 text-[11px] text-muted-foreground"><span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-primary" />Download</span><span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-info" />Upload</span></span>
         </div>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border sm:grid-cols-4">
           {usagePeriods.map((u) => {
             const dlPct = u.total > 0 ? (u.dl / (u.dl + u.ul || 1)) * 100 : 0;
             return (
-              <div key={u.label} className={cn(
-                "group relative overflow-hidden rounded-xl border p-4 transition-all duration-300 hover:-translate-y-0.5",
-                u.hero
-                  ? "border-primary/40 bg-gradient-to-br from-primary/20 via-primary/5 to-transparent shadow-[0_10px_30px_-15px_var(--color-primary)]"
-                  : "border-border/70 bg-background/40 hover:border-primary/30 hover:bg-primary/5",
-              )}>
-                <div className="pointer-events-none absolute -right-6 -top-6 h-20 w-20 rounded-full bg-primary/10 opacity-0 blur-2xl transition-opacity group-hover:opacity-100" />
-                <div className="flex items-center justify-between">
+              <div key={u.label} className={cn("bg-card p-4", u.hero && "sm:col-span-2 xl:col-span-1")}>
+                <div className="flex items-center justify-between gap-2">
                   <span className="stat-label">{u.label}</span>
-                  {u.hero && <span className="rounded-full bg-primary/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-primary">Lifetime</span>}
+                  {u.hero && <span className="rounded border border-border px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Lifetime</span>}
                 </div>
-                <div className={cn("mono mt-2 font-semibold tracking-tight tabular-nums", u.hero ? "text-2xl text-gradient-accent" : "text-xl")}>
+                <div className={cn("mt-1.5 font-mono font-semibold tabular-nums text-foreground", u.hero ? "text-2xl" : "text-xl")}>
                   {usageLoading ? (
-                    <span className="inline-block h-6 w-20 animate-pulse rounded bg-muted/60 align-middle" aria-label="Loading" />
+                    <span className="inline-block h-6 w-20 animate-pulse rounded bg-muted" aria-label="Loading" />
                   ) : (
                     <SmoothBytes value={u.total} />
                   )}
                 </div>
                 <div className="meter mt-3 flex !h-1">
-                  <div className="h-full bg-primary transition-all duration-700" style={{ width: `${dlPct}%` }} />
-                  <div className="h-full bg-info transition-all duration-700" style={{ width: `${u.total > 0 ? 100 - dlPct : 0}%` }} />
+                  <div className="h-full bg-primary transition-all duration-500" style={{ width: `${dlPct}%` }} />
+                  <div className="h-full bg-info transition-all duration-500" style={{ width: `${u.total > 0 ? 100 - dlPct : 0}%` }} />
                 </div>
-                <div className="mono mt-2 flex justify-between text-[10px] text-muted-foreground">
+                <div className="mt-2 flex justify-between font-mono text-[10px] text-muted-foreground">
                   <span className="inline-flex items-center gap-0.5"><ArrowDown className="h-2.5 w-2.5 text-primary" />{usageLoading ? "…" : formatBytes(u.dl)}</span>
                   <span className="inline-flex items-center gap-0.5"><ArrowUp className="h-2.5 w-2.5 text-info" />{usageLoading ? "…" : formatBytes(u.ul)}</span>
                 </div>
@@ -958,14 +968,13 @@ function DashboardPage() {
 
       {/* Protocol usage + revenue */}
       <div className="grid gap-5 xl:grid-cols-5">
-        <section className="panel relative overflow-hidden p-5 xl:col-span-3">
-          <div className="pointer-events-none absolute -right-20 -top-20 h-56 w-56 rounded-full bg-primary/10 blur-3xl" />
-          <div className="mb-4 flex items-center justify-between">
+        <section className="panel p-5 xl:col-span-3">
+          <div className="mb-4 flex items-start justify-between gap-3">
             <div>
-              <h2 className="card-title">Usage by protocol</h2>
-              <div className="mono mt-0.5 text-[11px] text-muted-foreground">{formatBytes(protoTotal)} all time</div>
+              <h2 className="card-title text-[15px]">Usage by protocol</h2>
+              <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">{formatBytes(protoTotal)} all time</div>
             </div>
-            <Layers className="h-4 w-4 text-muted-foreground" />
+            <Layers className="h-4 w-4 shrink-0 text-muted-foreground" />
           </div>
           <div className="grid items-center gap-5 sm:grid-cols-[180px_1fr]">
             <div className="relative mx-auto h-[180px] w-[180px]">
@@ -984,9 +993,9 @@ function DashboardPage() {
             </div>
             <div className="space-y-3">
               {protoRows.map((p) => (
-                <div key={p.key} className="rounded-xl border border-border bg-card-elevated/50 p-3">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg text-[10px] font-bold" style={{ background: `color-mix(in oklab, ${p.color} 18%, transparent)`, color: p.color }}>
+                <div key={p.key} className="border-b border-border pb-3 last:border-0 last:pb-0">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-7 shrink-0 font-mono text-[10px] font-semibold" style={{ color: p.color }}>
                       {p.short}
                     </span>
                     <div className="min-w-0 flex-1">
@@ -999,7 +1008,7 @@ function DashboardPage() {
                     </div>
                   </div>
                   <div className="mt-2 h-1 overflow-hidden rounded-full bg-muted">
-                    <div className="h-full rounded-full transition-all duration-700" style={{ width: `${p.pct}%`, background: p.color }} />
+                    <div className="h-full rounded-full transition-all duration-500" style={{ width: `${p.pct}%`, background: p.color }} />
                   </div>
                 </div>
               ))}
@@ -1007,21 +1016,21 @@ function DashboardPage() {
           </div>
         </section>
 
-        <section className="panel relative overflow-hidden p-5 xl:col-span-2">
+        <section className="panel p-5 xl:col-span-2">
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="card-title">Revenue</h2>
+            <h2 className="card-title text-[15px]">Revenue</h2>
             <Link to="/payments" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
               Payments <ArrowUpRight className="h-3 w-3" />
             </Link>
           </div>
-          <div className="mono text-3xl font-semibold tracking-tight text-gradient-accent">{revenue.data ? formatMoney(revenueMonth) : revenue.isError ? "Unavailable" : "…"}</div>
+          <div className="font-mono text-[1.85rem] font-semibold leading-none tracking-tight tabular-nums text-foreground">{revenue.data ? formatMoney(revenueMonth) : revenue.isError ? "Unavailable" : "…"}</div>
           <div className="mt-0.5 text-[11px] text-muted-foreground">this month</div>
           <div className="mt-3 h-[90px]">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={revenueSeries} margin={{ top: 4, right: 0, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="rev" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--color-info)" stopOpacity={0.4} />
+                    <stop offset="0%" stopColor="var(--color-info)" stopOpacity={0.2} />
                     <stop offset="100%" stopColor="var(--color-info)" stopOpacity={0} />
                   </linearGradient>
                 </defs>
@@ -1051,30 +1060,30 @@ function DashboardPage() {
       {/* Top consumers */}
       <section className="panel overflow-hidden">
         <div className="flex items-center justify-between px-4 py-3">
-          <h2 className="card-title">Top consumers</h2>
+          <h2 className="card-title text-[15px]">Top consumers</h2>
           <Link to="/accounts" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
             All accounts <ArrowUpRight className="h-3 w-3" />
           </Link>
         </div>
         {topConsumers.length === 0 ? (
-          <div className="px-4 pb-6 text-center text-sm text-muted-foreground">No usage yet.</div>
+          <div className="border-t border-border px-4 py-6 text-center text-xs text-muted-foreground">No usage yet.</div>
         ) : (
           <ul className="grid divide-y divide-border border-t border-border md:grid-cols-2 md:divide-y-0">
             {topConsumers.map((a, i) => (
               <li key={a.id} className="border-border md:border-b">
-                <Link to="/accounts/$id" params={{ id: a.id }} className="flex items-center gap-3 px-4 py-2.5 hover:bg-accent/40">
-                  <span className="mono w-5 text-[11px] text-muted-foreground">{i + 1}</span>
+                <Link to="/accounts/$id" params={{ id: a.id }} className="flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-muted/40">
+                  <span className="w-5 shrink-0 font-mono text-[11px] text-muted-foreground">{i + 1}</span>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <span className="truncate text-xs font-medium">{a.username}</span>
-                      {presence[a.id] && <span className="h-1.5 w-1.5 rounded-full bg-success" />}
+                      {presence[a.id] && <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-success" />}
                     </div>
                     <div className="mt-1 h-1 overflow-hidden rounded-full bg-muted">
-                      <div className="h-full rounded-full gradient-primary" style={{ width: `${a.pct}%` }} />
+                      <div className="h-full rounded-full bg-primary" style={{ width: `${a.pct}%` }} />
                     </div>
                   </div>
-                  <span className="text-[10px] uppercase text-muted-foreground">{a.protocol}</span>
-                  <span className="mono w-20 text-right text-xs font-semibold">{formatBytes(a.used)}</span>
+                  <span className="font-mono text-[10px] text-muted-foreground">{a.protocol}</span>
+                  <span className="w-20 shrink-0 text-right font-mono text-xs font-semibold">{formatBytes(a.used)}</span>
                 </Link>
               </li>
             ))}
@@ -1088,17 +1097,17 @@ function DashboardPage() {
         {/* Nodes */}
         <section className="panel min-w-0 overflow-hidden xl:col-span-2">
           <div className="flex items-center justify-between px-4 py-3">
-            <h2 className="card-title">Nodes</h2>
+            <h2 className="card-title text-[15px]">Nodes</h2>
             <Link to="/nodes" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
               Manage <ArrowUpRight className="h-3 w-3" />
             </Link>
           </div>
           {nodes.length === 0 ? (
-            <div className="px-4 pb-6 text-center text-sm text-muted-foreground">No nodes yet.</div>
+            <div className="border-t border-border px-4 py-6 text-center text-xs text-muted-foreground">No nodes yet.</div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-card-elevated text-left text-muted-foreground">
+            <div className="overflow-x-auto border-t border-border">
+              <table className="operator-table w-full text-xs">
+                <thead className="text-left text-muted-foreground">
                   <tr>
                     <th className="px-4 py-2 font-medium">Node</th>
                     <th className="px-4 py-2 font-medium">Status</th>
@@ -1117,16 +1126,16 @@ function DashboardPage() {
                         .map((p) => p.user),
                     ).size;
                     return (
-                      <tr key={n.id} className="cursor-pointer border-t border-border hover:bg-accent/40"
+                      <tr key={n.id} className="cursor-pointer border-t border-border"
                         onClick={() => navigate({ to: "/nodes/$id", params: { id: n.id } })}>
                         <td className="px-4 py-2">
                           <span className="mr-1.5"><CountryFlag code={(n as { country?: string }).country} /></span>
                           <span className="font-medium">{(n as { name?: string }).name || n.id}</span>
                         </td>
                         <td className="px-4 py-2">
-                          <StatusChip status={up ? "online" : "offline"} label={up ? "Online" : "Offline"} />
+                          <StatusLabel status={up ? "online" : "offline"} />
                         </td>
-                        <td className="mono px-4 py-2 text-right">{users}</td>
+                        <td className="px-4 py-2 text-right font-mono">{users}</td>
                       </tr>
                     );
                   })}
@@ -1137,8 +1146,8 @@ function DashboardPage() {
         </section>
 
         {/* Panel server */}
-        <section className="panel min-w-0 p-4">
-          <h2 className="card-title mb-3">Panel server</h2>
+        <section className="panel min-w-0 p-4 sm:p-5">
+          <h2 className="card-title mb-2 text-[15px]">Panel server</h2>
           <Vital icon={Cpu} label="CPU" pct={s?.cpuPercent ?? 0} sev={cpuSev}
             detail={s ? [
               s.cores ? `${s.cores} core${s.cores === 1 ? "" : "s"}` : "",
@@ -1202,7 +1211,7 @@ function DashboardPage() {
           {recentAccounts.map((a) => (
             <li key={a.id}>
               <Link to="/accounts/$id" params={{ id: a.id }} className="flex items-center gap-3 px-4 py-2 hover:bg-accent/40">
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/15 text-[11px] font-semibold text-primary">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/40 text-[11px] font-semibold text-muted-foreground">
                   {String(a.username ?? "?").slice(0, 1).toUpperCase()}
                 </div>
                 <div className="min-w-0 flex-1">
@@ -1310,37 +1319,43 @@ function ActivityPanel({ title, to, extra, empty, children }: {
   const items = Array.isArray(children) ? children : [children];
   return (
     <section className="panel flex flex-col overflow-hidden">
-      <div className="flex items-center gap-2 px-4 py-3">
-        <h2 className="card-title min-w-0">{title}</h2>
-        {extra && <span className="mono truncate text-[11px] text-muted-foreground">{extra}</span>}
+      <div className="flex items-center gap-2 border-b border-border px-4 py-2.5">
+        <h2 className="card-title min-w-0 text-[13px]">{title}</h2>
+        {extra && <span className="truncate font-mono text-[11px] text-muted-foreground">{extra}</span>}
         <Link to={to} className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-muted-foreground hover:text-foreground">
           View all <ArrowUpRight className="h-3 w-3" />
         </Link>
       </div>
       {items.length === 0 ? (
-        <div className="px-4 pb-6 pt-2 text-center text-xs text-muted-foreground">{empty}</div>
+        <div className="px-4 pb-6 pt-3 text-center text-xs text-muted-foreground">{empty}</div>
       ) : (
-        <ul className="divide-y divide-border border-t border-border">{children}</ul>
+        <ul className="divide-y divide-border">{children}</ul>
       )}
     </section>
   );
 }
 
-function Kpi({ icon: Icon, label, value, sub, to, tone = "primary" }: {
-  icon: typeof Users; label: string; value: ReactNode; sub: string; to?: string;
-  tone?: "primary" | "success" | "warning";
+function RibbonStat({ icon: Icon, label, value, note, to, status }: {
+  icon: typeof Users; label: string; value: ReactNode; note: string; to: string;
+  status: "success" | "warning" | "neutral";
 }) {
-  const body = (
-    <div className={cn("stat-tile-tinted h-full p-4 sm:px-5", tone === "warning" ? "tone-warning" : tone === "success" ? "tone-success" : "tone-primary")}>
-      <div className="flex items-center gap-2 text-[13px] font-medium text-muted-foreground">
-        <Icon className="size-4 text-[var(--tile-tone)]" />{label}
-        <ArrowUpRight className="ml-auto hidden size-3.5 sm:block" />
+  const dot = status === "success" ? "bg-success" : status === "warning" ? "bg-warning" : "bg-muted-foreground/45";
+  return (
+    <Link
+      to={to}
+      className="group flex min-w-0 items-start gap-3 bg-card px-4 py-3.5 transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring first:pl-4"
+    >
+      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+      <div className="min-w-0">
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span aria-hidden className={cn("h-1.5 w-1.5 shrink-0 rounded-full", dot)} />
+          <span className="truncate">{label}</span>
+        </div>
+        <div className="mt-1 truncate font-mono text-[17px] font-semibold leading-none tabular-nums text-foreground">{value}</div>
+        <div className="mt-1.5 truncate text-[11px] text-muted-foreground">{note}</div>
       </div>
-      <div className="dash-metric mt-3">{value}</div>
-      <div className={cn("mt-1.5 text-xs", tone === "warning" ? "text-warning" : "text-muted-foreground")}>{sub}</div>
-    </div>
+    </Link>
   );
-  return to ? <Link to={to} className="block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{body}</Link> : body;
 }
 
 function HealthRow({ icon: Icon, label, value, tone }: {
@@ -1349,10 +1364,10 @@ function HealthRow({ icon: Icon, label, value, tone }: {
   const color = { success: "text-success", warning: "text-warning", destructive: "text-destructive", muted: "text-muted-foreground" }[tone];
   return (
     <li>
-      <Link to="/accounts" className="group flex items-center gap-3 rounded-lg border border-transparent px-2 py-2 transition-colors hover:border-border hover:bg-accent/40">
-        <span className={cn("icon-chip", color)}><Icon className="h-3.5 w-3.5" /></span>
-        <span className="flex-1 text-sm text-muted-foreground group-hover:text-foreground">{label}</span>
-        <span className={cn("mono text-base font-semibold tabular-nums", value > 0 ? "text-foreground" : "text-muted-foreground/60")}>{value}</span>
+      <Link to="/accounts" className="group flex items-center gap-2.5 rounded-md px-2 py-1.5 transition-colors hover:bg-muted/50">
+        <Icon className={cn("h-3.5 w-3.5 shrink-0", color)} />
+        <span className="flex-1 text-[13px] text-muted-foreground group-hover:text-foreground">{label}</span>
+        <span className={cn("font-mono text-sm font-semibold tabular-nums", value > 0 ? "text-foreground" : "text-muted-foreground/60")}>{value}</span>
       </Link>
     </li>
   );
@@ -1371,18 +1386,18 @@ function fmtUptime(sec: number) {
 }
 
 function Vital({ icon: Icon, label, pct, sev, detail }: { icon: typeof Users; label: string; pct: number; sev: Severity; detail?: string }) {
-  const bar = sev === "critical" ? "bg-destructive" : sev === "warning" ? "bg-warning" : "gradient-primary";
-  const tone = sev === "critical" ? "text-destructive" : sev === "warning" ? "text-warning" : "text-primary";
+  const bar = sev === "critical" ? "bg-destructive" : sev === "warning" ? "bg-warning" : "bg-primary";
+  const tone = sev === "critical" ? "text-destructive" : sev === "warning" ? "text-warning" : "text-muted-foreground";
   return (
-    <div className="mb-2.5 rounded-lg border border-border/60 bg-background/30 p-3">
-      <div className="mb-2 flex items-center gap-2.5 text-xs">
-        <span className={cn("icon-chip", tone)}><Icon className="h-3.5 w-3.5" /></span>
-        <span className="text-sm text-muted-foreground">{label}</span>
-        {detail ? <span className="mono truncate text-[11px] text-muted-foreground">{detail}</span> : null}
-        <span className="mono ml-auto text-base font-semibold tabular-nums">{pct.toFixed(0)}<span className="text-xs text-muted-foreground">%</span></span>
+    <div className="border-b border-border py-3 last:border-b-0">
+      <div className="mb-2 flex items-center gap-2 text-xs">
+        <Icon className={cn("h-3.5 w-3.5 shrink-0", tone)} />
+        <span className="text-[13px] text-foreground">{label}</span>
+        {detail ? <span className="ml-auto truncate font-mono text-[11px] text-muted-foreground">{detail}</span> : null}
+        <span className={cn("shrink-0 font-mono text-sm font-semibold tabular-nums text-foreground", !detail && "ml-auto")}>{pct.toFixed(0)}<span className="text-xs text-muted-foreground">%</span></span>
       </div>
       <div className="meter">
-        <div className={cn("h-full rounded-full transition-all duration-700", bar)} style={{ width: `${Math.min(100, pct)}%` }} />
+        <div className={cn("h-full rounded-full transition-all duration-500", bar)} style={{ width: `${Math.min(100, pct)}%` }} />
       </div>
     </div>
   );
@@ -1410,17 +1425,12 @@ function SessionCard({
 }) {
   const liveNow = c.upBps + c.downBps > 0;
   return (
-    <div className="stat-tile group flex flex-col gap-3 p-4">
+    <div className="stat-tile group flex flex-col gap-3 p-3.5">
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="relative shrink-0">
-            {liveNow && (
-              <span className="absolute -right-0.5 -top-0.5 z-10 h-2 w-2 rounded-full border-2 border-card bg-success text-success dot-pulse" />
-            )}
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-border/70 bg-background/40 text-primary">
-              <Users className="h-4 w-4" />
-            </div>
-          </div>
+        <div className="flex min-w-0 items-center gap-2">
+          {liveNow && (
+            <span aria-hidden title="Traffic flowing" className="h-1.5 w-1.5 shrink-0 rounded-full bg-success motion-safe:dot-pulse" />
+          )}
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-[13px] font-medium text-foreground">
               {c.country && <span className="shrink-0"><CountryFlag code={c.country} /></span>}
@@ -1428,20 +1438,20 @@ function SessionCard({
                 {c.username}
               </span>
             </div>
-            <div className="mono mt-0.5 text-[11px] text-muted-foreground">
+            <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
               {c.protocol} · {c.ips} IP{c.ips > 1 ? "s" : ""}
             </div>
           </div>
         </div>
-        <span className="mono shrink-0 text-[10px] tabular-nums text-muted-foreground/70">
+        <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
           {formatBytes(c.tx + c.rx)}
         </span>
       </div>
-      <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3">
-        <span className="mono inline-flex items-center gap-1 text-[12px] font-semibold tabular-nums text-primary">
+      <div className="flex items-center justify-between gap-3 border-t border-border pt-2.5">
+        <span className="inline-flex items-center gap-1 font-mono text-[12px] font-semibold tabular-nums text-primary">
           <ArrowDown className="h-3 w-3" /> {fmtBpsShort(c.downBps)}
         </span>
-        <span className="mono inline-flex items-center gap-1 text-[12px] font-semibold tabular-nums text-success">
+        <span className="inline-flex items-center gap-1 font-mono text-[12px] font-semibold tabular-nums text-info">
           <ArrowUp className="h-3 w-3" /> {fmtBpsShort(c.upBps)}
         </span>
       </div>

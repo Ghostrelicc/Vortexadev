@@ -40,7 +40,7 @@ const TabsTrigger = React.forwardRef<
       "text-muted-foreground hover:text-foreground",
       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
       "disabled:pointer-events-none disabled:opacity-50",
-      "data-[state=active]:bg-accent data-[state=active]:text-primary data-[state=active]:shadow-sm",
+      "data-[state=active]:bg-accent data-[state=active]:text-primary data-[state=active]:shadow-sm data-[state=active]:ring-1 data-[state=active]:ring-inset data-[state=active]:ring-primary/25",
       className,
     )}
     {...props}

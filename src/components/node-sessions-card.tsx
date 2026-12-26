@@ -67,7 +67,7 @@ export function NodeSessionsCard({
         </div>
         <div className="flex items-center gap-3">
           <Badge variant="outline" className="mono gap-1.5 rounded-md border-success/30 bg-success/5 text-success-foreground px-2 py-0.5">
-            <div className="h-1.5 w-1.5 rounded-full bg-success animate-pulse" />
+            <div className="h-1.5 w-1.5 rounded-full bg-success" />
             Live
           </Badge>
           <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform duration-200", open && "rotate-180")} />

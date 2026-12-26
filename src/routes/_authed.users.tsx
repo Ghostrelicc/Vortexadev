@@ -591,8 +591,8 @@ function UsersPage() {
     <PageBody>
       <PageHeader
         icon={UsersIcon}
-        eyebrow="Telegram users"
-        title={`${users.length.toLocaleString()} registered`}
+        eyebrow={`Telegram users · ${users.length.toLocaleString()} registered`}
+        title="Bot clients"
         description="Click a row to expand full history."
         actions={
           <>
@@ -786,7 +786,7 @@ function UsersPage() {
                   <span className="relative grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10 font-display text-xs font-semibold text-primary ring-1 ring-primary/20">
                     {initials(u.telegramName || u.telegramId || "?")}
                     {online > 0 && (
-                      <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-success ring-2 ring-card motion-safe:dot-pulse" />
+                      <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-success ring-2 ring-card" />
                     )}
                   </span>
 
@@ -1436,10 +1436,10 @@ function RowMetric({
   accent?: boolean;
 }) {
   return (
-    <div className="text-right leading-tight">
+    <div className="min-w-14 text-right leading-tight">
       <div
         className={cn(
-          "mono text-sm font-semibold tabular-nums",
+          "mono text-[13px] font-semibold tabular-nums",
           accent ? "text-primary" : "text-foreground/90",
         )}
       >

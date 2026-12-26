@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, AlertCircle, Eye, EyeOff } from "lucide-react";
+import { ArrowRight, AlertCircle, Eye, EyeOff, LockKeyhole, ShieldCheck, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -65,56 +65,84 @@ function LoginPage() {
   return (
     <div className="relative min-h-screen overflow-hidden bg-background">
       <div aria-hidden className="pointer-events-none absolute inset-0 app-canvas" />
-      <div aria-hidden className="pointer-events-none absolute inset-0 grid-lines opacity-70" />
+      <div aria-hidden className="pointer-events-none absolute inset-0 grid-lines opacity-60" />
+      <div aria-hidden className="pointer-events-none absolute left-1/2 top-[-20rem] h-[36rem] w-[56rem] -translate-x-1/2 rounded-full bg-primary/[0.11] blur-[120px]" />
+      <div aria-hidden className="pointer-events-none absolute bottom-[-14rem] right-[-10rem] h-[28rem] w-[28rem] rounded-full bg-info/[0.05] blur-[110px]" />
 
       <div className="relative grid min-h-dvh place-items-center px-5 py-10">
-        <section className="w-full max-w-[410px]">
-          <div className="panel relative overflow-hidden px-6 py-8 sm:px-9 sm:py-10">
-            <div aria-hidden className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-primary to-transparent" />
-            <img src={brandWordmark} alt="ReignovaX VPN" className="mb-8 h-auto w-44 rounded-lg bg-black p-2" fetchPriority="high" />
-            <h1 className="font-display text-2xl font-semibold tracking-tight">Sign in</h1>
-            <p className="mt-1.5 text-sm text-muted-foreground">Access your operator console.</p>
+        <section className="w-full max-w-[420px]">
+          <div className="relative overflow-hidden rounded-2xl border border-border bg-card p-6 sm:p-8">
+            <div className="relative flex items-center justify-between gap-3">
+              <div className="inline-flex items-center rounded-lg border border-border bg-black p-1.5">
+                <img src={brandWordmark} alt="ReignovaX VPN" className="h-8 w-auto" fetchPriority="high" />
+              </div>
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                <ShieldCheck className="h-3 w-3" /> Admin
+              </span>
+            </div>
+
+            <div className="relative mt-7">
+              <h1 className="font-display text-[1.7rem] font-semibold leading-tight tracking-[-0.03em]">Sign in</h1>
+              <p className="mt-1.5 text-sm text-muted-foreground">Access your operator console.</p>
+            </div>
 
             <form
-              className="mt-7 space-y-5"
+              className="relative mt-7 space-y-4"
               onSubmit={(e) => { e.preventDefault(); if (!login.isPending) login.mutate(); }}
             >
               <div className="space-y-2">
                 <Label htmlFor="u" className="text-[13px] font-medium text-foreground">Username</Label>
-                <Input
-                  id="u"
-                  autoComplete="username"
-                  value={u}
-                  onChange={(e) => setU(e.target.value)}
-                  required
-                  placeholder="operator"
-                  className="h-11 border-border/70 bg-background/50"
-                />
+                <div className="relative">
+                  <UserRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground/70" />
+                  <Input
+                    id="u"
+                    autoComplete="username"
+                    autoFocus
+                    value={u}
+                    onChange={(e) => setU(e.target.value)}
+                    required
+                    placeholder="Enter your username"
+                    className="h-11 border-border/70 bg-background/55 pl-9"
+                  />
+                </div>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="p" className="text-[13px] font-medium text-foreground">Password</Label>
-                <div className="relative"><Input
-                  id="p"
-                  type={showPassword ? "text" : "password"}
-                  autoComplete="current-password"
-                  value={p}
-                  onChange={(e) => setP(e.target.value)}
-                  required
-                  placeholder="••••••••"
-                  className="h-11 border-border/70 bg-background/50 pr-12"
-                /><Button type="button" variant="ghost" size="icon" className="absolute right-1 top-1 text-muted-foreground hover:text-foreground" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(value => !value)}>{showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}</Button></div>
+                <div className="relative">
+                  <LockKeyhole className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground/70" />
+                  <Input
+                    id="p"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    value={p}
+                    onChange={(e) => setP(e.target.value)}
+                    required
+                    placeholder="Enter your password"
+                    className="h-11 border-border/70 bg-background/55 pl-9 pr-11"
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="absolute right-1 top-1 h-9 w-9 text-muted-foreground hover:text-foreground"
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    onClick={() => setShowPassword(value => !value)}
+                  >
+                    {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  </Button>
+                </div>
               </div>
 
               <Button
                 type="submit"
                 size="lg"
-                className="h-11 w-full font-semibold"
+                className="mt-1 h-11 w-full font-semibold"
                 loading={login.isPending}
               >
                 {login.isPending ? "Signing in…" : (
                   <>
                     Sign in
-                    <ArrowRight className="ml-2 h-4 w-4" />
+                    <ArrowRight className="ml-1 h-4 w-4" />
                   </>
                 )}
               </Button>
@@ -122,7 +150,7 @@ function LoginPage() {
               {error && (
                 <div
                   role="alert"
-                  className="flex items-center gap-3 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-[11px] text-destructive"
+                  className="flex items-center gap-3 rounded-lg border border-destructive/25 bg-destructive/[0.07] p-3 text-xs text-destructive"
                 >
                   <AlertCircle className="h-4 w-4 shrink-0 text-destructive" />
                   <p className="font-medium">{error}</p>
@@ -130,9 +158,14 @@ function LoginPage() {
               )}
             </form>
 
-            <p className="mt-6 text-center text-[11px] text-muted-foreground">
-              Administrator access only
-            </p>
+            <div className="relative mt-7 flex items-center gap-2 border-t border-border/60 pt-5 text-[11px] text-muted-foreground">
+              <LockKeyhole className="h-3.5 w-3.5 text-primary/80" />
+              <span>Administrator access only</span>
+              <span className="ml-auto inline-flex items-center gap-1.5">
+                <span aria-hidden className="size-1.5 rounded-full bg-success/85" />
+                Operator console
+              </span>
+            </div>
           </div>
         </section>
       </div>

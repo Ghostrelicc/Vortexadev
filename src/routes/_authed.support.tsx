@@ -163,8 +163,12 @@ function SupportPage() {
         {/* Chat pane */}
         <Card className={cn("h-[min(76dvh,760px)] min-w-0 flex-col overflow-hidden rounded-none border-0 p-0 shadow-none lg:flex lg:h-[min(74vh,760px)]", selected ? "flex" : "hidden")}>
           {!activeThread ? (
-            <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground">
-              Select a conversation
+            <div className="flex flex-1 items-center justify-center p-6">
+              <EmptyState
+                icon={MessageCircle}
+                title="No conversation selected"
+                description="Choose a ticket from the inbox to read the thread and reply."
+              />
             </div>
           ) : (
             <>

@@ -242,7 +242,7 @@ function LivePage() {
                             className={cn(
                               "relative ml-auto inline-flex h-2 w-2 rounded-full",
                               online
-                                ? "bg-success motion-safe:dot-pulse"
+                                ? "bg-success"
                                 : "bg-muted-foreground/40",
                             )}
                           />

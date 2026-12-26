@@ -132,12 +132,6 @@ export function NodeMonitorCard({ row, beat, bench, xrayVersion, assignedUsers, 
   const capacity = bench?.bench?.ok ? bench.bench.capacity : undefined;
   const version = (beat?.version || row.version || "").replace(/^v/i, "");
 
-  // Status is expressed as a soft top hairline, not as a hard vertical bar
-  // down the middle of the layout.
-  const accent = live === "online" ? "var(--success)"
-    : live === "maintenance" ? "var(--warning)"
-    : live === "offline" ? "var(--destructive)" : "var(--muted-foreground)";
-
   const rtt = bench?.rtt?.ok ? bench.rtt.avgMs : undefined;
   const usagePct = assignedUsers && assignedUsers > 0 ? Math.min(100, Math.round((active / assignedUsers) * 100)) : 0;
   const countryLabel = countryName(row.country) || (row.country || "").toUpperCase();
@@ -146,19 +140,8 @@ export function NodeMonitorCard({ row, beat, bench, xrayVersion, assignedUsers, 
   return (
     <Card
       onClick={onClick}
-      className={`relative min-w-0 gap-0 overflow-hidden rounded-2xl p-0 transition-all duration-200 ${onClick ? "cursor-pointer hover:border-primary/40 hover:shadow-[0_18px_45px_-28px_color-mix(in_oklab,var(--primary)_55%,transparent)]" : ""} ${className ?? ""}`}
+      className={`relative min-w-0 gap-0 overflow-hidden rounded-xl p-0 transition-colors duration-150 ${onClick ? "cursor-pointer hover:border-muted-foreground/40" : ""} ${className ?? ""}`}
     >
-      <span
-        className="pointer-events-none absolute inset-x-0 top-0 h-px"
-        style={{ background: `linear-gradient(90deg, transparent, color-mix(in oklab, ${accent} 70%, transparent) 18%, color-mix(in oklab, ${accent} 70%, transparent) 82%, transparent)` }}
-        aria-hidden
-      />
-      <span
-        className="pointer-events-none absolute -top-16 left-1/2 h-32 w-2/3 -translate-x-1/2 opacity-[0.09] blur-3xl"
-        style={{ background: accent }}
-        aria-hidden
-      />
-
       {/* ---- context tiles -------------------------------------------------- */}
       <div className="grid grid-cols-1 gap-2 px-4 py-3 sm:grid-cols-2 xl:grid-cols-4">
         <Tile

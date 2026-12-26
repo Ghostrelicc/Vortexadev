@@ -12,11 +12,15 @@ import {
 
 export type PaletteItem = {
   id?: string;
-  to: string;
+  to?: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   /** Right-aligned secondary text (a path, protocol, node address). */
   hint?: string;
+  /** Keyboard shortcut shown right-aligned instead of the hint. */
+  shortcut?: string;
+  /** Extra search text that isn't part of the visible label. */
+  keywords?: string;
   /** Entity items navigate with params, so they supply their own handler. */
   onSelect?: () => void;
 };
@@ -52,7 +56,7 @@ export function CommandPalette({
 
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
-      <CommandInput onValueChange={onSearch} maxLength={80} placeholder="Search pages, accounts and nodes…" />
+      <CommandInput onValueChange={onSearch} maxLength={80} placeholder="Search pages, accounts, nodes or actions…" />
       <CommandList>
         <CommandEmpty>No matches.</CommandEmpty>
         {groups.map((g, i) => (
@@ -61,17 +65,23 @@ export function CommandPalette({
             <CommandGroup heading={g.label}>
               {g.items.map((item) => (
                 <CommandItem
-                  key={item.id ?? item.to}
-                  value={`${g.label} ${item.label} ${item.to} ${item.hint ?? ""} ${item.id ?? ""}`}
+                  key={item.id ?? item.label + (item.to ?? "")}
+                  value={`${g.label} ${item.label} ${item.to ?? ""} ${item.keywords ?? ""} ${item.hint ?? ""} ${item.id ?? ""}`}
                   onSelect={() => {
                     onOpenChange(false);
                     if (item.onSelect) item.onSelect();
-                    else navigate({ to: item.to });
+                    else if (item.to) navigate({ to: item.to });
                   }}
                 >
                   <item.icon className="mr-2 h-4 w-4 text-muted-foreground" />
                   <span className="text-xs">{item.label}</span>
-                  <span className="mono ml-auto truncate text-[10px] text-muted-foreground/70">{item.hint ?? item.to}</span>
+                  {item.shortcut ? (
+                    <kbd className="mono ml-auto shrink-0 rounded border border-border/70 bg-muted/40 px-1.5 text-[10px] leading-4 text-muted-foreground">
+                      {item.shortcut}
+                    </kbd>
+                  ) : (
+                    <span className="mono ml-auto truncate text-[10px] text-muted-foreground/70">{item.hint ?? item.to ?? ""}</span>
+                  )}
                 </CommandItem>
               ))}
             </CommandGroup>

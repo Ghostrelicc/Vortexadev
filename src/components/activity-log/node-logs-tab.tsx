@@ -17,7 +17,7 @@ export function NodeLogsTab() {
   const c = (k: string) => all.filter((l) => lvl(l) === k).length;
   return (
     <div className="space-y-3">
-      <FilterBar value={f} onChange={setF} search={s} onSearch={setS} placeholder="Search node or message"
+      <FilterBar value={f} onChange={setF} search={s} onSearch={setS} placeholder="Search node or message" viewsScope="logs-nodes"
         filters={[{ key: "all", label: "All", count: all.length }, { key: "error", label: "Errors", count: c("error") },
           { key: "warn", label: "Warnings", count: c("warn") }, { key: "info", label: "Info", count: c("info") }]} />
       <LogList loading={q.isLoading} error={q.isError} empty="No node activity yet."

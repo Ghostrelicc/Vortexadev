@@ -2,33 +2,22 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-type CardTone = "primary" | "success" | "warning" | "destructive" | "info";
-
-/** Tone → ambient `--tile-tone` class, shared with the stat-tile system. */
-const CARD_TONE: Record<CardTone, string> = {
-  primary: "tone-primary",
-  success: "tone-success",
-  warning: "tone-warning",
-  destructive: "tone-destructive",
-  info: "tone-info",
-};
+export type CardTone = "primary" | "success" | "warning" | "destructive" | "info";
 
 export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
-  /** Section / context accent — tints the border, background wash and hover
-   *  glow so a card's colour encodes its section or status. */
+  /** Kept for API compatibility; cards stay neutral surfaces. */
   tone?: CardTone;
-  /** Lift + tone-warmed border + soft shadow on hover, for clickable cards. */
+  /** Subtle border/background hover for clickable cards. */
   interactive?: boolean;
 }
 
 const Card = React.forwardRef<HTMLDivElement, CardProps>(
-  ({ className, tone, interactive, ...props }, ref) => (
+  ({ className, tone: _tone, interactive, ...props }, ref) => (
     <div
       ref={ref}
       className={cn(
-        "group/card relative rounded-lg border text-card-foreground",
-        "transition-[transform,border-color,background-color,box-shadow] duration-200 ease-out",
-        tone ? cn("card-tinted", CARD_TONE[tone]) : "surface-premium bg-card",
+        "group/card relative rounded-lg border border-border bg-card text-card-foreground",
+        "transition-colors duration-150 ease-out",
         interactive && "card-interactive",
         className,
       )}
@@ -78,4 +67,3 @@ const CardFooter = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDiv
 CardFooter.displayName = "CardFooter";
 
 export { Card, CardHeader, CardFooter, CardTitle, CardDescription, CardContent };
-export type { CardTone };

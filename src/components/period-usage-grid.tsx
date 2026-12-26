@@ -213,9 +213,6 @@ export function PeriodCard({
       aria-pressed={selected}
       title={`Show ${label} usage details`}
     >
-      {/* ambient highlight — barely-there, never a neon bloom */}
-      <div className={`pointer-events-none absolute -right-16 -top-16 h-32 w-32 rounded-full opacity-40 ${a.glow} blur-3xl`} />
-
       {/* header */}
       <div className="relative flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -237,19 +234,19 @@ export function PeriodCard({
         </div>
       ) : (
         <div className="relative mt-3 grid grid-cols-2 gap-2">
-          <div className="min-w-0 rounded-lg border border-primary/20 bg-primary/[0.04] px-2.5 py-1.5 transition-colors hover:bg-primary/[0.08]">
-            <div className="flex items-center gap-1 text-primary/80">
-              <ArrowDown className="h-3 w-3 shrink-0" />
+          <div className="min-w-0 rounded-md border border-border bg-muted/30 px-2.5 py-1.5">
+            <div className="flex items-center gap-1 text-muted-foreground">
+              <ArrowDown className="h-3 w-3 shrink-0 text-success" />
               <span className="truncate text-[10px] font-medium">Download</span>
             </div>
-            <div className="mono mt-0.5 truncate whitespace-nowrap text-[11px] font-semibold tabular-nums text-primary"><SmoothBytes value={download} /></div>
+            <div className="mono mt-0.5 truncate whitespace-nowrap text-[11px] font-semibold tabular-nums text-foreground"><SmoothBytes value={download} /></div>
           </div>
-          <div className="min-w-0 rounded-lg border border-destructive/20 bg-destructive/[0.04] px-2.5 py-1.5 transition-colors hover:bg-destructive/[0.08]">
-            <div className="flex items-center gap-1 text-destructive/80">
-              <ArrowUp className="h-3 w-3 shrink-0" />
+          <div className="min-w-0 rounded-md border border-border bg-muted/30 px-2.5 py-1.5">
+            <div className="flex items-center gap-1 text-muted-foreground">
+              <ArrowUp className="h-3 w-3 shrink-0 text-destructive" />
               <span className="truncate text-[10px] font-medium">Upload</span>
             </div>
-            <div className="mono mt-0.5 truncate whitespace-nowrap text-[11px] font-semibold tabular-nums text-destructive"><SmoothBytes value={upload} /></div>
+            <div className="mono mt-0.5 truncate whitespace-nowrap text-[11px] font-semibold tabular-nums text-foreground"><SmoothBytes value={upload} /></div>
           </div>
         </div>
       )}

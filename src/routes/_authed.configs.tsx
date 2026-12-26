@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { syncNodeConfigsToAll } from "@/lib/config-sync";
 import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
 import { PageBody, PageHeader } from "@/components/patterns/page";
-import { SectionCard } from "@/components/patterns/section-card";
+import { EmptyState } from "@/components/patterns/empty-state";
 import { ProfileScopePicker } from "@/components/scope-pills";
 import { NodeConfigsCard } from "@/components/node-configs-card";
 import { GLOBAL_CONFIG_SCOPE } from "@/lib/node-configs";
@@ -52,23 +52,28 @@ function ConfigsPage() {
 
   return (
     <PageBody className="space-y-6">
-      <PageHeader icon={Layers} title="Connection profiles" />
-      <SectionCard icon={Server} title="Profile scope">
-        {nodes.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No nodes yet. Add a node first.</p>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-          <ProfileScopePicker nodes={nodes} scope={global ? "" : row?.id ?? ""}
-            onScope={(value) => void navigate({ search: { node: value || GLOBAL_CONFIG_SCOPE } })} />
-          {row && !global && nodes.length > 1 && (
-            <Button variant="outline" size="sm" className="gap-1" disabled={syncing} onClick={() => void sync()}>
-              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} /> Copy missing profiles
-            </Button>
-          )}
-          {global && <p className="w-full text-sm text-muted-foreground">Assign a global profile once to make it available on the account’s selected nodes.</p>}
-          </div>
-        )}
-      </SectionCard>
+      <PageHeader
+        icon={Layers}
+        title="Connection profiles"
+        actions={nodes.length > 0 ? (
+          <>
+            <ProfileScopePicker compact nodes={nodes} scope={global ? "" : row?.id ?? ""}
+              onScope={(value) => void navigate({ search: { node: value || GLOBAL_CONFIG_SCOPE } })} />
+            {row && !global && nodes.length > 1 && (
+              <Button variant="outline" size="sm" className="h-9 gap-1.5" disabled={syncing} onClick={() => void sync()}>
+                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} /> Copy missing profiles
+              </Button>
+            )}
+          </>
+        ) : undefined}
+      />
+      {nodes.length === 0 && (
+        <EmptyState
+          icon={Server}
+          title="No nodes yet"
+          description="Add a node first to configure connection profiles for it."
+        />
+      )}
 
       {row && <NodeConfigsCard key={`custom:${global ? GLOBAL_CONFIG_SCOPE : row.id}:${host ?? ""}`} row={row} global={global}
         initialHost={!global ? host : undefined} onInitialHostUsed={() => void navigate({ search: { node: row.id }, replace: true })} />}
