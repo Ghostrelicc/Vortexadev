@@ -1202,7 +1202,7 @@ function NodesPage() {
         {rows.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <h2 className="card-title text-[15px]">
+              <h2 className="card-title text-subtitle">
                 Node grid
               </h2>
               <Badge variant="neutral" size="xs" className="font-mono tabular-nums">
@@ -2039,7 +2039,7 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
               </Badge>
             </div>
             {pushedGap > 0 ? (
-              <p className="mt-1 text-[10px] leading-tight text-warning">
+              <p className="mt-1 text-micro leading-tight text-warning">
                 {pushedGap} assigned account{pushedGap === 1 ? "" : "s"} not delivered
                 {appliedOnNode?.last?.detail ? ` — ${appliedOnNode.last.detail}` : ""}
               </p>
@@ -2126,15 +2126,15 @@ function MeterTile({
     <div className="col-span-6 sm:col-span-3 lg:col-span-2 space-y-1.5">
       <div className="flex items-center gap-1.5 text-muted-foreground">
         <Icon className="h-3.5 w-3.5 shrink-0" />
-        <span className="text-[10px]">{label}</span>
+        <span className="text-micro">{label}</span>
       </div>
       {unknown ? (
-        <div className="text-[11px] text-muted-foreground/70">
+        <div className="text-caption text-muted-foreground/70">
           {reason ?? "not reporting"}
         </div>
       ) : (
         <>
-          <div className="mono text-[11px] font-bold tabular-nums text-foreground">
+          <div className="mono text-caption font-bold tabular-nums text-foreground">
             {used}
             <span className="ml-0.5 text-xs font-normal text-muted-foreground">
               {" "}
@@ -2200,7 +2200,7 @@ function NodeRowView({
         <Link to="/nodes/$id" params={{ id: row.id }} className="flex items-center gap-2 group">
           <CountryFlag code={row.country} className="h-4 rounded-[1px]" />
           <div className="min-w-0">
-            <div className="mono truncate text-[11px] font-medium group-hover:text-primary">
+            <div className="mono truncate text-caption font-medium group-hover:text-primary">
               {row.id}
             </div>
             <div className="text-xs text-muted-foreground">
@@ -2240,7 +2240,7 @@ function NodeRowView({
         )}
       </td>
       <td className="px-3 py-3">
-        <div className="mono text-[11px]">{row.panelDomain || row.ip || "—"}</div>
+        <div className="mono text-caption">{row.panelDomain || row.ip || "—"}</div>
         <div className="text-xs text-muted-foreground">
           {row.ip || "—"}
           {row.agentPort ? ` · :${row.agentPort}` : ""}
@@ -2287,7 +2287,7 @@ function NodeRowView({
 
 function TrafficCell({ row, beat }: { row: NodeRow; beat?: BeatSample }) {
   if (row.trafficLimitGiB <= 0) {
-    return <span className="mono text-[11px] text-muted-foreground">Unlimited</span>;
+    return <span className="mono text-caption text-muted-foreground">Unlimited</span>;
   }
   const used = ((beat?.vpsRxBytes ?? 0) + (beat?.vpsTxBytes ?? 0)) / 1024 ** 3;
   const pct = Math.min(100, (used / row.trafficLimitGiB) * 100);
@@ -2898,7 +2898,7 @@ function NodeDialog({
                   </label>
                 ))}
               </div>
-              <p className="mt-1.5 text-[11px] text-muted-foreground">
+              <p className="mt-1.5 text-caption text-muted-foreground">
                 You can install, remove or switch any of these on and off later from the server's Setup page.
               </p>
               <FieldError message={errors.protocols} />

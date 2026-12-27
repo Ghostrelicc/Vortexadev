@@ -21,6 +21,9 @@ export type PaletteItem = {
   shortcut?: string;
   /** Extra search text that isn't part of the visible label. */
   keywords?: string;
+  /** Marks navigable results so the shell can remember them as recent items. */
+  recentKind?: "page" | "account" | "node";
+  recentId?: string;
   /** Entity items navigate with params, so they supply their own handler. */
   onSelect?: () => void;
 };
@@ -33,11 +36,13 @@ export type PaletteGroup = { label: string; items: PaletteItem[] };
 export function CommandPalette({
   groups,
   onSearch,
+  onItemSelect,
   open,
   onOpenChange,
 }: {
   groups: PaletteGroup[];
   onSearch?: (value: string) => void;
+  onItemSelect?: (item: PaletteItem) => void;
   open: boolean;
   onOpenChange: (v: boolean) => void;
 }) {
@@ -69,6 +74,7 @@ export function CommandPalette({
                   value={`${g.label} ${item.label} ${item.to ?? ""} ${item.keywords ?? ""} ${item.hint ?? ""} ${item.id ?? ""}`}
                   onSelect={() => {
                     onOpenChange(false);
+                    onItemSelect?.(item);
                     if (item.onSelect) item.onSelect();
                     else if (item.to) navigate({ to: item.to });
                   }}
@@ -76,11 +82,11 @@ export function CommandPalette({
                   <item.icon className="mr-2 h-4 w-4 text-muted-foreground" />
                   <span className="text-xs">{item.label}</span>
                   {item.shortcut ? (
-                    <kbd className="mono ml-auto shrink-0 rounded border border-border/70 bg-muted/40 px-1.5 text-[10px] leading-4 text-muted-foreground">
+                    <kbd className="mono ml-auto shrink-0 rounded border border-border/70 bg-muted/40 px-1.5 text-micro leading-4 text-muted-foreground">
                       {item.shortcut}
                     </kbd>
                   ) : (
-                    <span className="mono ml-auto truncate text-[10px] text-muted-foreground/70">{item.hint ?? item.to ?? ""}</span>
+                    <span className="mono ml-auto truncate text-micro text-muted-foreground/70">{item.hint ?? item.to ?? ""}</span>
                   )}
                 </CommandItem>
               ))}

@@ -562,95 +562,87 @@
       "sockopt": [
         "object",
         {
+          "acceptProxyProtocol": ["bool"],
           "tcpMptcp": ["bool"],
-          "tcpNoDelay": [
-            "bool"
+          "tcpNoDelay": ["bool"],
+          "tcpFastOpen": ["bool"],
+          "mark": ["int", 0, 2147483647],
+          "tproxy": ["enum", "off", "redirect", "tproxy"],
+          "penetrate": ["bool"],
+          "V6Only": ["bool"],
+          "interface": ["text", 64],
+          "dialerProxy": ["text", 64],
+          "domainStrategy": [
+            "enum",
+            "AsIs", "UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4",
+            "ForceIP", "ForceIPv4", "ForceIPv6", "ForceIPv4v6", "ForceIPv6v4"
           ],
-          "tcpFastOpen": [
-            "bool"
+          "addressPortStrategy": ["text", 64],
+          "trustedXForwardedFor": ["list", ["authority", 253], 16],
+          "customSockopt": [
+            "list",
+            [
+              "object",
+              {
+                "system": ["bool"],
+                "network": ["enum", "tcp", "udp"],
+                "type": ["enum", "int", "str"],
+                "level": ["int", 0, 65535],
+                "opt": ["int", 0, 65535],
+                "value": ["sockvalue"]
+              }
+            ],
+            16
           ],
-          "tcpKeepAliveIdle": [
-            "int",
-            -1,
-            86400
-          ],
-          "tcpKeepAliveInterval": [
-            "int",
-            -1,
-            86400
-          ],
-          "tcpUserTimeout": [
-            "int",
-            0,
-            3600000
-          ],
-          "tcpWindowClamp": [
-            "int",
-            0,
-            1048576
-          ],
-          "tcpMaxSeg": [
-            "int",
-            536,
-            8960
-          ],
+          "tcpKeepAliveIdle": ["int", -1, 86400],
+          "tcpKeepAliveInterval": ["int", -1, 86400],
+          "tcpUserTimeout": ["int", 0, 3600000],
+          "tcpWindowClamp": ["int", 0, 1048576],
+          "tcpMaxSeg": ["int", 536, 8960],
           "tcpcongestion": [
             "enum",
-            "bbr",
-            "cubic",
-            "reno",
-            "vegas",
-            "westwood",
-            "htcp",
-            "hybla",
-            "illinois",
-            "lp",
-            "scalable",
-            "veno",
-            "yeah"
+            "bbr", "cubic", "reno", "vegas", "westwood", "htcp",
+            "hybla", "illinois", "lp", "scalable", "veno", "yeah"
           ]
         }
       ],
       "tlsSettings": [
         "object",
         {
-          "minVersion": [
-            "enum",
-            "1.2",
-            "1.3"
-          ],
-          "maxVersion": [
-            "enum",
-            "1.2",
-            "1.3"
-          ],
+          "minVersion": ["enum", "1.2", "1.3"],
+          "maxVersion": ["enum", "1.2", "1.3"],
+          "cipherSuites": ["text", 2048],
+          "masterKeyLog": ["text", 512],
+          "alpn": ["list", ["token", 64], 8],
           "curvePreferences": [
             "list",
-            [
-              "enum",
-              "CurveP256",
-              "CurveP384",
-              "CurveP521",
-              "X25519",
-              "X25519MLKEM768"
-            ],
+            ["enum", "CurveP256", "CurveP384", "CurveP521", "X25519", "X25519MLKEM768"],
             5
           ],
-          "enableSessionResumption": [
-            "bool"
-          ],
-          "rejectUnknownSni": [
-            "bool"
-          ]
+          "enableSessionResumption": ["bool"],
+          "rejectUnknownSni": ["bool"]
         }
       ],
       "realitySettings": [
         "object",
         {
-          "xver": [
-            "int",
-            0,
-            2
+          "xver": ["int", 0, 2],
+          "masterKeyLog": ["text", 512],
+          "limitFallbackUpload": [
+            "object",
+            {
+              "afterBytes": ["int", 0, 1000000000000],
+              "bytesPerSec": ["int", 1, 1000000000000],
+              "burstBytesPerSec": ["int", 1, 1000000000000]
+            }
+          ],
+          "limitFallbackDownload": [
+            "object",
+            {
+              "afterBytes": ["int", 0, 1000000000000],
+              "bytesPerSec": ["int", 1, 1000000000000],
+              "burstBytesPerSec": ["int", 1, 100000000000]
+            }
           ]
         }
       ]
@@ -659,6 +651,30 @@
       "sockopt": [
         "object",
         {
+          "acceptProxyProtocol": ["bool"],
+          "mark": ["int", 0, 2147483647],
+          "tproxy": ["enum", "off", "redirect", "tproxy"],
+          "penetrate": ["bool"],
+          "V6Only": ["bool"],
+          "interface": ["text", 64],
+          "dialerProxy": ["text", 64],
+          "addressPortStrategy": ["text", 64],
+          "trustedXForwardedFor": ["list", ["authority", 253], 16],
+          "customSockopt": [
+            "list",
+            [
+              "object",
+              {
+                "system": ["bool"],
+                "network": ["enum", "tcp", "udp"],
+                "type": ["enum", "int", "str"],
+                "level": ["int", 0, 65535],
+                "opt": ["int", 0, 65535],
+                "value": ["sockvalue"]
+              }
+            ],
+            16
+          ],
           "tcpMptcp": ["bool"],
           "happyEyeballs": [
             "object",
@@ -675,46 +691,6 @@
           "tcpFastOpen": [
             "bool"
           ],
-          "tcpKeepAliveIdle": [
-            "int",
-            -1,
-            86400
-          ],
-          "tcpKeepAliveInterval": [
-            "int",
-            -1,
-            86400
-          ],
-          "tcpUserTimeout": [
-            "int",
-            0,
-            3600000
-          ],
-          "tcpWindowClamp": [
-            "int",
-            0,
-            1048576
-          ],
-          "tcpMaxSeg": [
-            "int",
-            536,
-            8960
-          ],
-          "tcpcongestion": [
-            "enum",
-            "bbr",
-            "cubic",
-            "reno",
-            "vegas",
-            "westwood",
-            "htcp",
-            "hybla",
-            "illinois",
-            "lp",
-            "scalable",
-            "veno",
-            "yeah"
-          ],
           "domainStrategy": [
             "enum",
             "AsIs",
@@ -728,44 +704,38 @@
             "ForceIPv6",
             "ForceIPv4v6",
             "ForceIPv6v4"
+          ],
+          "tcpKeepAliveIdle": ["int", -1, 86400],
+          "tcpKeepAliveInterval": ["int", -1, 86400],
+          "tcpUserTimeout": ["int", 0, 3600000],
+          "tcpWindowClamp": ["int", 0, 1048576],
+          "tcpMaxSeg": ["int", 536, 8960],
+          "tcpcongestion": [
+            "enum",
+            "bbr", "cubic", "reno", "vegas", "westwood", "htcp",
+            "hybla", "illinois", "lp", "scalable", "veno", "yeah"
           ]
         }
       ],
       "tlsSettings": [
         "object",
         {
-          "minVersion": [
-            "enum",
-            "1.2",
-            "1.3"
-          ],
-          "maxVersion": [
-            "enum",
-            "1.2",
-            "1.3"
-          ],
+          "minVersion": ["enum", "1.2", "1.3"],
+          "maxVersion": ["enum", "1.2", "1.3"],
+          "cipherSuites": ["text", 2048],
+          "masterKeyLog": ["text", 512],
+          "disableSystemRoot": ["bool"],
+          "alpn": ["list", ["token", 64], 8],
+          "pinnedPeerCertSha256": ["list", ["text", 128], 8],
+          "echConfigList": ["text", 2048],
           "curvePreferences": [
             "list",
-            [
-              "enum",
-              "CurveP256",
-              "CurveP384",
-              "CurveP521",
-              "X25519",
-              "X25519MLKEM768"
-            ],
+            ["enum", "CurveP256", "CurveP384", "CurveP521", "X25519", "X25519MLKEM768"],
             5
           ],
-          "enableSessionResumption": [
-            "bool"
-          ],
-          "useSystemCA": [
-            "bool"
-          ],
-          "verifyPeerCertByName": [
-            "hostname",
-            253
-          ]
+          "enableSessionResumption": ["bool"],
+          "useSystemCA": ["bool"],
+          "verifyPeerCertByName": ["hostname", 253]
         }
       ]
     }

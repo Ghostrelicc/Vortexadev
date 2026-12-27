@@ -36,9 +36,9 @@ export function NodeNicSpeedCard({ nics, nodeLabel }: { nics: NicStat[]; nodeLab
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <Gauge className="h-3.5 w-3.5" />
-          <span className="text-[11px] font-medium">NIC speed · {nodeLabel}</span>
+          <span className="text-caption font-medium">NIC speed · {nodeLabel}</span>
         </div>
-        <Badge variant="outline" className="text-[10px]">
+        <Badge variant="outline" className="text-micro">
           live throughput
         </Badge>
       </div>
@@ -49,7 +49,7 @@ export function NodeNicSpeedCard({ nics, nodeLabel }: { nics: NicStat[]; nodeLab
             <Wifi className="h-3.5 w-3.5" /> Combined now
           </div>
           <div className="mt-1 font-display text-xl tabular-nums text-destructive">{fmtBps(totalBps)}</div>
-          <div className="mono mt-0.5 text-[11px] text-muted-foreground">
+          <div className="mono mt-0.5 text-caption text-muted-foreground">
             {linkMbps ? `link ${fmtLink(linkMbps)}` : "link speed not reported"}
           </div>
         </div>
@@ -72,7 +72,7 @@ export function NodeNicSpeedCard({ nics, nodeLabel }: { nics: NicStat[]; nodeLab
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/40">
             <div className={`h-full rounded-full transition-colors ${tone}`} style={{ width: `${pct}%` }} />
           </div>
-          <div className="mono mt-1 flex items-center justify-between text-[11px] tabular-nums text-muted-foreground">
+          <div className="mono mt-1 flex items-center justify-between text-caption tabular-nums text-muted-foreground">
             <span>{pct.toFixed(1)}% of {fmtLink(linkMbps)} aggregate link</span>
             <span>{fmtBps(Math.max(0, capBps - totalBps))} headroom</span>
           </div>
@@ -100,7 +100,7 @@ export function NodeNicSpeedCard({ nics, nodeLabel }: { nics: NicStat[]; nodeLab
               <div key={n.name} className="rounded-lg border border-border/60 bg-muted/10 p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className={`h-2 w-2 rounded-full ${n.up ? "bg-success" : "bg-destructive"}`} />
-                  <span className="mono text-[11px] font-medium">{n.name}</span>
+                  <span className="mono text-caption font-medium">{n.name}</span>
                   <Badge variant="outline" className="mono text-xs">{link ? `${fmtLink(link)} link` : "link speed n/a"}</Badge>
                   {n.duplex && n.duplex !== "unknown" && (
                     <Badge variant="outline" className="mono text-xs">{n.duplex} duplex</Badge>
@@ -113,7 +113,7 @@ export function NodeNicSpeedCard({ nics, nodeLabel }: { nics: NicStat[]; nodeLab
                     <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/40">
                       <div className={`h-full rounded-full ${nicTone}`} style={{ width: `${nicPct}%` }} />
                     </div>
-                    <div className="mono mt-1 text-[11px] tabular-nums text-muted-foreground">
+                    <div className="mono mt-1 text-caption tabular-nums text-muted-foreground">
                       {nicPct.toFixed(1)}% of link used
                     </div>
                   </div>

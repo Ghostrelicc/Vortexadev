@@ -165,7 +165,7 @@ function WalletTracksPage() {
                 <Select value={gift.planId} onValueChange={(v) => setGift({ ...gift, planId: v })}>
                   <SelectTrigger><SelectValue placeholder="Choose plan" /></SelectTrigger>
                   <SelectContent>
-                    {plans.map((p: any) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+                    {plans.map((p: any) => <SelectItem key={p.id} value={p.id}>{p.name}{p.active === false ? " (not on sale)" : ""}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>
@@ -213,7 +213,7 @@ function OverviewPane({ summary }: { summary: any }) {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <Card className="overflow-hidden p-0">
-        <CardHeaderRow title="Top wallet holders" meta={<span className="text-[11px] text-muted-foreground">{users.length} users</span>} />
+        <CardHeaderRow title="Top wallet holders" meta={<span className="text-caption text-muted-foreground">{users.length} users</span>} />
         <div className="overflow-hidden border-t-0 p-4">
           <Table>
             <TableHeader>

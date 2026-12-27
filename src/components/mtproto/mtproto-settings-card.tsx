@@ -165,12 +165,12 @@ export function MtprotoSettingsCard() {
                       )}
                       {s.adTag && <Badge variant="outline">Ads on</Badge>}
                     </div>
-                    <div className="mono text-[11px] text-muted-foreground">
+                    <div className="mono text-caption text-muted-foreground">
                       {s.installed ? `${s.host}:${s.port} · ${s.users} account${s.users === 1 ? "" : "s"}` : s.host}
                       {s.installed && s.port !== s.wantPort ? ` · moving to ${s.wantPort}` : ""}
                     </div>
                     {!s.installed && (
-                      <div className="text-[11px] text-muted-foreground">
+                      <div className="text-caption text-muted-foreground">
                         Reinstall this server and answer yes to "Install Telegram MTProto proxy".
                       </div>
                     )}

@@ -10,6 +10,15 @@ const nodeFields = new Set<keyof NodeConfig>([
   "enabled", "directFrontend", "allowInsecure", "sockoptAcceptProxyProtocol", "vlessEncryption", "vlessDecryption",
   "tlsCertificatePin", "echMode", "echConfigList", "echServerKey", "realityDest", "realityServerNames",
   "realityDefaultDest", "realityDefaultServerNames", "realityShortIds", "realitySpiderX", "realityMldsaSeed", "realityMldsaVerify",
+  "sockoptMode", "sockoptTcpFastOpen", "sockoptTcpNoDelay", "sockoptTcpMptcp", "sockoptTcpCongestion",
+  "sockoptTcpKeepAliveIdle", "sockoptTcpKeepAliveInterval", "sockoptTcpWindowClamp", "sockoptTcpUserTimeout",
+  "sockoptTcpMaxSeg", "sockoptMark", "sockoptTproxy", "sockoptPenetrate", "sockoptV6Only", "sockoptInterface",
+  "sockoptDialerProxy", "sockoptDomainStrategy", "sockoptTrustedXForwardedFor", "sockoptCustom",
+  "sniffingMode", "sniffingDestOverride", "sniffingMetadataOnly", "sniffingRouteOnly", "sniffingDomainsExcluded", "sniffingIpsExcluded",
+  "allocateStrategy", "allocateRefresh", "allocateConcurrency",
+  "tlsMinVersion", "tlsMaxVersion", "tlsCipherSuites", "tlsMasterKeyLog", "tlsCurvePreferences", "tlsDisableSystemRoot",
+  "tlsRejectUnknownSni", "tlsSessionResumption", "realityMasterKeyLog", "realityLimitFallbackUpload", "realityLimitFallbackDownload",
+  "vlessDisableFlow", "vlessTestseed", "fingerprint", "alpn", "vmessCipher",
 ]);
 
 export function mergeLinkedProfile(before: NodeConfig, after: NodeConfig, target: NodeConfig, fleet: NodeRow[]): NodeConfig | undefined {

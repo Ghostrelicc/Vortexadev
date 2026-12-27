@@ -256,7 +256,7 @@ function ConnectionRow({ profile, username, onQr }: { profile: ConnectionProfile
     <li className="space-y-3 px-4 py-3.5">
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1 space-y-1.5">
-          <p className="truncate text-[15px] font-semibold tracking-tight" title={profile.label}>
+          <p className="truncate text-subtitle font-semibold tracking-tight" title={profile.label}>
             {title}
           </p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -273,18 +273,18 @@ function ConnectionRow({ profile, username, onQr }: { profile: ConnectionProfile
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <Badge variant="secondary" className="font-mono text-[11px]">
+            <Badge variant="secondary" className="font-mono text-caption">
               {NET_LABEL[net] ?? net.toUpperCase()}
             </Badge>
             {profile.mode ? (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <Badge variant="outline" className="font-mono text-caption">
                 {profile.mode}
               </Badge>
             ) : null}
             <Badge
               variant="outline"
               className={cn(
-                "gap-1 font-mono text-[11px]",
+                "gap-1 font-mono text-caption",
                 s === "none" ? "text-muted-foreground" : "border-success/50 text-success",
               )}
             >
@@ -319,7 +319,7 @@ function ConnectionRow({ profile, username, onQr }: { profile: ConnectionProfile
           onClick={() => setExpanded((v) => !v)}
           title={expanded ? "Collapse" : "Show the full connection string"}
           className={cn(
-            "block w-full rounded-lg border border-border bg-muted/30 px-3 py-2 text-left font-mono text-[11px] leading-relaxed text-muted-foreground transition-colors hover:bg-muted/50",
+            "block w-full rounded-lg border border-border bg-muted/30 px-3 py-2 text-left font-mono text-caption leading-relaxed text-muted-foreground transition-colors hover:bg-muted/50",
             expanded ? "break-all" : "truncate",
           )}
         >

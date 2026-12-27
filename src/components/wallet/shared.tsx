@@ -297,10 +297,10 @@ export function BigStatCard({
       className="group relative overflow-hidden rounded-2xl border border-border/50 bg-card/60 p-4 text-left backdrop-blur transition-colors hover:border-primary/40 hover:bg-muted/20"
     >
       <div className="flex items-start justify-between">
-        <div className={`flex items-center gap-1.5 text-[10px] font-medium ${tone}`}>
+        <div className={`flex items-center gap-1.5 text-micro font-medium ${tone}`}>
           <Icon className="h-3 w-3" /> {label}
         </div>
-        {badge && <Badge variant="outline" className="text-[10px]">{badge}</Badge>}
+        {badge && <Badge variant="outline" className="text-micro">{badge}</Badge>}
         {typeof trend === "number" && trend !== 0 && (
           <span className={`mono flex items-center gap-0.5 text-xs ${trend > 0 ? "text-success" : "text-destructive"}`}>
             {trend > 0 ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />}
@@ -309,7 +309,7 @@ export function BigStatCard({
         )}
       </div>
       <div className="mt-3 font-display text-2xl font-semibold tabular-nums">{value}</div>
-      <div className="mt-1 flex items-center justify-between text-[10.5px] text-muted-foreground">
+      <div className="mt-1 flex items-center justify-between text-micro text-muted-foreground">
         <span>{sub || " "}</span>
         <ChevronRight className="h-3.5 w-3.5 opacity-40 transition group-hover:translate-x-0.5 group-hover:opacity-80" />
       </div>
@@ -671,7 +671,7 @@ export function InvoiceDialog({
                 <InvField label="Paid" value={invoice.paidAt ? formatDateTime(invoice.paidAt) : "—"} />
               </div>
               <div className="rounded-lg border border-border/50 bg-background/40 p-3">
-                <div className="text-[10px] font-medium text-muted-foreground">Customer</div>
+                <div className="text-micro font-medium text-muted-foreground">Customer</div>
                 <div className="mt-1 text-sm">{bu?.telegramName || invoice.username || "—"}</div>
                 <div className="mono text-xs text-muted-foreground">{invoice.telegramId || "—"}</div>
               </div>
@@ -696,7 +696,7 @@ export function InvoiceDialog({
 function InvField({ label, value, tone }: { label: string; value: string; tone?: string }) {
   return (
     <div className="rounded-lg border border-border/50 bg-background/40 p-3">
-      <div className="text-[10px] font-medium text-muted-foreground">{label}</div>
+      <div className="text-micro font-medium text-muted-foreground">{label}</div>
       <div className={`mono mt-0.5 text-sm font-semibold tabular-nums ${tone || ""}`}>{value}</div>
     </div>
   );
@@ -740,7 +740,7 @@ export function SectionHeader({
         <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
           {stats.map((s) => (
             <div key={s.label} className="rounded-lg border border-border/50 bg-background/40 px-3 py-2">
-              <div className={`text-[10px] font-medium ${s.tone || "text-muted-foreground"}`}>{s.label}</div>
+              <div className={`text-micro font-medium ${s.tone || "text-muted-foreground"}`}>{s.label}</div>
               <div className="mono mt-0.5 truncate text-base font-semibold tabular-nums">{s.value}</div>
             </div>
           ))}

@@ -1211,7 +1211,7 @@ function OutboundPolicyCard({ outbounds, node }: { outbounds: Outbound[]; node: 
               {!p.xray && (
                 <Badge
                   variant="outline"
-                  className="border-warning/40 bg-warning/10 text-[10px] text-warning"
+                  className="border-warning/40 bg-warning/10 text-micro text-warning"
                 >
                   preview
                 </Badge>
@@ -1452,11 +1452,11 @@ function TorrentBlockCard({ node }: { node: NodeRow | null }) {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
             <Shield className="h-4 w-4 text-primary" /> Block torrents
-            <Badge variant="outline" className={cn("text-[10px]", effective ? "border-destructive/40 text-destructive" : "border-success/40 text-success")}>
+            <Badge variant="outline" className={cn("text-micro", effective ? "border-destructive/40 text-destructive" : "border-success/40 text-success")}>
               {effective ? "blocked" : "allowed"}
             </Badge>
             {node && (
-              <Badge variant="outline" className="text-[10px] text-muted-foreground">
+              <Badge variant="outline" className="text-micro text-muted-foreground">
                 {override ? "this server's own setting" : `following panel (${globalOn ? "blocked" : "allowed"})`}
               </Badge>
             )}
@@ -1516,12 +1516,12 @@ function ScopeBanner({
       {hasOverride ? (
         <Badge
           variant="outline"
-          className="border-warning/40 bg-warning/10 text-[10px] text-warning"
+          className="border-warning/40 bg-warning/10 text-micro text-warning"
         >
           override active
         </Badge>
       ) : (
-        <Badge variant="outline" className="text-[10px] text-muted-foreground">
+        <Badge variant="outline" className="text-micro text-muted-foreground">
           using global
         </Badge>
       )}
@@ -1604,7 +1604,7 @@ function PerUserAssignments({ outbounds, node }: { outbounds: Outbound[]; node: 
                     </Link>
                     <Badge
                       variant="outline"
-                      className="text-[10px] text-muted-foreground"
+                      className="text-micro text-muted-foreground"
                     >
                       {PROTOCOL_LABELS[a.protocol] ?? a.protocol}
                     </Badge>
@@ -1615,7 +1615,7 @@ function PerUserAssignments({ outbounds, node }: { outbounds: Outbound[]; node: 
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
-                  <span className="text-[10px] font-medium text-muted-foreground">
+                  <span className="text-micro font-medium text-muted-foreground">
                     via
                   </span>
                   {out ? (

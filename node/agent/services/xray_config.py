@@ -263,6 +263,187 @@ FAST_SOCKOPT = {
     "tcpKeepAliveInterval": 15,
 }
 
+# Panel-wide Xray protocol defaults (policy["xraySettings"]). Every value is
+# validated again here so an old or malformed policy can never break a node.
+_GS_SNIFF_PROTOCOLS = ("http", "tls", "quic", "fakedns")
+_GS_CURVES = ("X25519", "X25519MLKEM768", "CurveP256", "CurveP384", "CurveP521")
+_GS_TPROXY = ("off", "redirect", "tproxy")
+_GS_DOMAIN_STRATEGIES = (
+    "AsIs", "UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4",
+    "ForceIP", "ForceIPv4", "ForceIPv6", "ForceIPv4v6", "ForceIPv6v4",
+)
+_GS_LOG_RE = re.compile(r"^[A-Za-z0-9._/-]{1,512}$")
+_GS_CONGESTION_RE = re.compile(r"^[a-z0-9_]{1,24}$")
+
+
+def _gs_int(value, lo, hi, fallback=None):
+    return value if type(value) is int and lo <= value <= hi else fallback
+
+
+def _gs_shape(value):
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    for key, lo, hi in (
+        ("afterBytes", 0, 1000000000000),
+        ("bytesPerSec", 1, 1000000000000),
+        ("burstBytesPerSec", 1, 1000000000000),
+    ):
+        item = value.get(key)
+        if type(item) is not int or item < lo or item > hi:
+            return None
+        out[key] = item
+    return out
+
+
+def _gs_custom_sockopt(value):
+    if not isinstance(value, list):
+        return []
+    out = []
+    for item in value[:16]:
+        if not isinstance(item, dict):
+            continue
+        level, opt = item.get("level"), item.get("opt")
+        if type(level) is not int or type(opt) is not int or not (0 <= level <= 65535 and 0 <= opt <= 65535):
+            continue
+        kind = "str" if item.get("type") == "str" else "int"
+        raw = item.get("value")
+        if kind == "int":
+            if type(raw) is not int or not (-2147483648 <= raw <= 2147483647):
+                continue
+            normalized = raw
+        else:
+            if not isinstance(raw, str) or not raw or len(raw) > 256 or re.search(r"[\x00-\x1f\x7f]", raw):
+                continue
+            normalized = raw
+        entry = {"level": level, "opt": opt, "type": kind, "value": normalized}
+        if item.get("system") is True:
+            entry["system"] = True
+        if item.get("network") in ("tcp", "udp"):
+            entry["network"] = item["network"]
+        out.append(entry)
+    return out
+
+
+def _gs_testseed(value):
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return []
+    seed = list(value)
+    if any(type(entry) is not int or not (0 <= entry <= 2147483647) for entry in seed):
+        return []
+    return seed if seed[1] > 0 and seed[3] > 0 else []
+
+
+def _global_xray(policy) -> dict:
+    raw = (policy or {}).get("xraySettings")
+    r = raw if isinstance(raw, dict) else {}
+
+    def safe_log(value):
+        text = value.strip() if isinstance(value, str) else ""
+        return text if text and _GS_LOG_RE.fullmatch(text) else ""
+
+    dest = []
+    for item in (r.get("sniffingDest") if isinstance(r.get("sniffingDest"), list) else []):
+        proto = str(item).strip().lower()
+        if proto in _GS_SNIFF_PROTOCOLS and proto not in dest:
+            dest.append(proto)
+    if not dest:
+        dest = list(_GS_SNIFF_PROTOCOLS)
+    curves = []
+    for item in (r.get("tlsCurvePreferences") if isinstance(r.get("tlsCurvePreferences"), list) else []):
+        if item in _GS_CURVES and item not in curves:
+            curves.append(item)
+    defects = [
+        rule for rule in (r.get("sniffingDomainsExcluded") if isinstance(r.get("sniffingDomainsExcluded"), list) else [])
+        if isinstance(rule, str) and rule.strip()
+    ]
+    ips = [
+        rule for rule in (r.get("sniffingIpsExcluded") if isinstance(r.get("sniffingIpsExcluded"), list) else [])
+        if isinstance(rule, str) and rule.strip()
+    ]
+    minv = "1.3" if r.get("tlsMinVersion") == "1.3" else "1.2"
+    maxv = "1.3" if minv == "1.3" else ("1.2" if r.get("tlsMaxVersion") == "1.2" else "1.3")
+    cipher = r.get("tlsCipherSuites") if isinstance(r.get("tlsCipherSuites"), str) else ""
+    cipher = cipher.strip()
+    if len(cipher) > 2048 or re.search(r"[\x00-\x1f\x7f]", cipher):
+        cipher = ""
+    congestion = str(r.get("sockoptTcpCongestion") or "").strip().lower()
+    return {
+        "sniffingMode": r.get("sniffingMode") if r.get("sniffingMode") in ("auto", "on", "off") else "auto",
+        "sniffingDest": dest,
+        "sniffingMetadataOnly": r.get("sniffingMetadataOnly") is True,
+        "sniffingRouteOnly": r.get("sniffingRouteOnly") is True,
+        "sniffingDomainsExcluded": defects[:64],
+        "sniffingIpsExcluded": ips[:64],
+        "vlessVision": r.get("vlessVision") is not False,
+        "vlessDisableFlow": r.get("vlessDisableFlow") is True,
+        "vlessTestseed": _gs_testseed(r.get("vlessTestseed")),
+        "tlsMinVersion": minv,
+        "tlsMaxVersion": maxv,
+        "tlsCipherSuites": cipher,
+        "tlsCurvePreferences": curves,
+        "tlsSessionResumption": r.get("tlsSessionResumption") is True,
+        "tlsRejectUnknownSni": r.get("tlsRejectUnknownSni") is True,
+        "tlsMasterKeyLog": safe_log(r.get("tlsMasterKeyLog")),
+        "realityMasterKeyLog": safe_log(r.get("realityMasterKeyLog")),
+        "realityFallbackUpload": _gs_shape(r.get("realityFallbackUpload")),
+        "realityFallbackDownload": _gs_shape(r.get("realityFallbackDownload")),
+        "sockoptTcpFastOpen": r.get("sockoptTcpFastOpen") is not False,
+        "sockoptTcpNoDelay": r.get("sockoptTcpNoDelay") is not False,
+        "sockoptTcpMptcp": r.get("sockoptTcpMptcp") is True,
+        "sockoptTcpCongestion": congestion if _GS_CONGESTION_RE.fullmatch(congestion) else "bbr",
+        "sockoptTcpKeepAliveIdle": _gs_int(r.get("sockoptTcpKeepAliveIdle"), -1, 86400, 30),
+        "sockoptTcpKeepAliveInterval": _gs_int(r.get("sockoptTcpKeepAliveInterval"), -1, 86400, 15),
+        "sockoptTcpUserTimeout": _gs_int(r.get("sockoptTcpUserTimeout"), 0, 3600000),
+        "sockoptTcpWindowClamp": _gs_int(r.get("sockoptTcpWindowClamp"), 0, 1048576),
+        "sockoptTcpMaxSeg": _gs_int(r.get("sockoptTcpMaxSeg"), 536, 8960),
+        "sockoptMark": _gs_int(r.get("sockoptMark"), 0, 2147483647),
+        "sockoptTproxy": r.get("sockoptTproxy") if r.get("sockoptTproxy") in _GS_TPROXY else "off",
+        "sockoptCustom": _gs_custom_sockopt(r.get("sockoptCustom")),
+    }
+
+
+def _base_sockopt(gs: dict | None = None) -> dict:
+    gs = gs or _global_xray({})
+    out = {
+        "tcpNoDelay": gs["sockoptTcpNoDelay"],
+        "tcpFastOpen": gs["sockoptTcpFastOpen"],
+        "tcpcongestion": gs["sockoptTcpCongestion"],
+        "tcpKeepAliveIdle": gs["sockoptTcpKeepAliveIdle"],
+        "tcpKeepAliveInterval": gs["sockoptTcpKeepAliveInterval"],
+    }
+    if gs["sockoptTcpMptcp"]:
+        out["tcpMptcp"] = True
+    for key, field in (("tcpUserTimeout", "sockoptTcpUserTimeout"), ("tcpWindowClamp", "sockoptTcpWindowClamp"),
+                       ("tcpMaxSeg", "sockoptTcpMaxSeg"), ("mark", "sockoptMark")):
+        if gs[field] is not None:
+            out[key] = gs[field]
+    if gs["sockoptTproxy"] != "off":
+        out["tproxy"] = gs["sockoptTproxy"]
+    if gs["sockoptCustom"]:
+        out["customSockopt"] = copy.deepcopy(gs["sockoptCustom"])
+    return out
+
+
+def _builtin_sniffing(sniff: bool, gs: dict | None = None) -> dict:
+    gs = gs or _global_xray({})
+    mode = gs["sniffingMode"]
+    enabled = False if mode == "off" else (True if mode == "on" else bool(sniff))
+    out = {"enabled": enabled, "destOverride": list(gs["sniffingDest"])}
+    if gs["sniffingMetadataOnly"]:
+        out["metadataOnly"] = True
+    if gs["sniffingRouteOnly"]:
+        out["routeOnly"] = True
+    if gs["sniffingDomainsExcluded"]:
+        out["domainsExcluded"] = list(gs["sniffingDomainsExcluded"])
+    if gs["sniffingIpsExcluded"]:
+        out["ipsExcluded"] = list(gs["sniffingIpsExcluded"])
+    return out
+
+
+def _vision_enabled(gs: dict) -> bool:
+    return bool(gs["vlessVision"]) and not bool(gs["vlessDisableFlow"])
+
 
 VALID_XHTTP_MODES = {"auto", "packet-up", "stream-up", "stream-one"}
 PREFERRED_XHTTP_MODES = ("stream-up", "stream-one", "packet-up", "auto")
@@ -291,18 +472,19 @@ def _normalize_xhttp_mode(raw) -> str:
     return "stream-up"
 
 
-def _stream(kind: str, path: str, mode: str = "stream-up") -> dict:
+def _stream(kind: str, path: str, mode: str = "stream-up", gs: dict | None = None) -> dict:
+    sockopt = _base_sockopt(gs)
     if kind == "ws":
         return {
             "network": "ws",
             "wsSettings": {"path": path, "headers": {}},
-            "sockopt": dict(FAST_SOCKOPT),
+            "sockopt": dict(sockopt),
         }
     if kind == "hu":
         return {
             "network": "httpupgrade",
             "httpupgradeSettings": {"path": path},
-            "sockopt": dict(FAST_SOCKOPT),
+            "sockopt": dict(sockopt),
         }
     if kind == "tcp":
         # Raw TCP behind nginx stream / direct port — HTTP-camouflage header
@@ -310,13 +492,13 @@ def _stream(kind: str, path: str, mode: str = "stream-up") -> dict:
         return {
             "network": "tcp",
             "tcpSettings": {"header": {"type": "none"}},
-            "sockopt": dict(FAST_SOCKOPT),
+            "sockopt": dict(sockopt),
         }
     if kind == "gr":
         return {
             "network": "grpc",
             "grpcSettings": {"serviceName": path, "multiMode": True},
-            "sockopt": dict(FAST_SOCKOPT),
+            "sockopt": dict(sockopt),
         }
     # Every xHTTP inbound pins the exact mode its kind stands for, so all four
     # modes are always connectable side by side.
@@ -326,23 +508,27 @@ def _stream(kind: str, path: str, mode: str = "stream-up") -> dict:
             "path": path,
             "mode": XHTTP_KIND_MODES.get(kind) or _normalize_xhttp_mode(mode),
         },
-        "sockopt": dict(FAST_SOCKOPT),
+        "sockopt": dict(sockopt),
     }
 
 
-def _inbound(proto: str, kind: str, clients: list[dict], sniff: bool = False, xhttp_mode: str = "stream-up") -> dict:
+def _inbound(proto: str, kind: str, clients: list[dict], sniff: bool = False, xhttp_mode: str = "stream-up",
+             gs: dict | None = None) -> dict:
+    gs = gs or _global_xray({})
     settings: dict = {"clients": clients}
     if proto == "vmess":
         settings["disableInsecureEncryption"] = False
     elif proto == "vless":
         settings["decryption"] = "none"
+        if gs["vlessTestseed"]:
+            settings["testseed"] = list(gs["vlessTestseed"])
     if kind == "tcp" and proto == "trojan":
         # Last hop of the raw-TCP chain: anything that is not a trojan
         # handshake goes to nginx, so WS / xHTTP / gRPC keep working on the
         # same public port Xray fronts for raw TCP.
         settings["fallbacks"] = [{"dest": f"127.0.0.1:{NGINX_FALLBACK_HTTP}", "xver": 1 if nginx_fallback_proxy() else 0}]
 
-    stream = _stream(kind, path_for(proto, kind), XHTTP_KIND_MODES.get(kind, xhttp_mode))
+    stream = _stream(kind, path_for(proto, kind), XHTTP_KIND_MODES.get(kind, xhttp_mode), gs)
     if kind in HTTP_KINDS:
         stream.setdefault("sockopt", {})["trustedXForwardedFor"] = [TRUSTED_PROXY_HEADER]
     if kind == "tcp" and proto == "trojan":
@@ -354,25 +540,40 @@ def _inbound(proto: str, kind: str, clients: list[dict], sniff: bool = False, xh
         "protocol": proto,
         "settings": settings,
         "streamSettings": stream,
-        "sniffing": {"enabled": sniff, "destOverride": ["http", "tls", "quic"]},
+        "sniffing": _builtin_sniffing(sniff, gs),
     }
 
 
-def _tcp_stream(tls: tuple[str, str] | None, alpn: list[str] | None = None) -> dict:
+def _builtin_tls_settings(tls: tuple[str, str], alpn: list[str] | None = None, gs: dict | None = None) -> dict:
+    gs = gs or _global_xray({})
+    out: dict = {
+        "alpn": alpn or ["h2", "http/1.1"],
+        "minVersion": gs["tlsMinVersion"],
+        "maxVersion": gs["tlsMaxVersion"],
+        "cipherSuites": gs["tlsCipherSuites"] or TLS12_256_SUITES,
+        "certificates": [{"certificateFile": tls[0], "keyFile": tls[1]}],
+    }
+    if gs["tlsCurvePreferences"]:
+        out["curvePreferences"] = list(gs["tlsCurvePreferences"])
+    if gs["tlsMasterKeyLog"]:
+        out["masterKeyLog"] = gs["tlsMasterKeyLog"]
+    if gs["tlsRejectUnknownSni"]:
+        out["rejectUnknownSni"] = True
+    if gs["tlsSessionResumption"]:
+        out["enableSessionResumption"] = True
+    return out
+
+
+def _tcp_stream(tls: tuple[str, str] | None, alpn: list[str] | None = None, gs: dict | None = None) -> dict:
     """Raw TCP stream settings — never a path, never HTTP framing."""
     stream: dict = {
         "network": "tcp",
         "tcpSettings": {"header": {"type": "none"}},
-        "sockopt": dict(FAST_SOCKOPT),
+        "sockopt": _base_sockopt(gs),
     }
     if tls and tls[0] and tls[1]:
         stream["security"] = "tls"
-        stream["tlsSettings"] = {
-            "alpn": alpn or ["h2", "http/1.1"],
-            "minVersion": "1.2",
-            "cipherSuites": TLS12_256_SUITES,
-            "certificates": [{"certificateFile": tls[0], "keyFile": tls[1]}],
-        }
+        stream["tlsSettings"] = _builtin_tls_settings(tls, alpn, gs)
     return stream
 
 
@@ -444,10 +645,13 @@ def reality_front_port(ports: dict) -> int:
     return 443 if 443 in tls else (tls[0] if tls else 0)
 
 
-def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
+def _front_inbounds(buckets: dict, sniff: bool, gs: dict | None = None) -> list[dict]:
     """Public inbounds, with an all-or-nothing REALITY chain on port 443."""
+    gs = gs or _global_xray({})
     ports, cert, reality = front_ports(), cert_paths(), reality_settings()
-    sniffing = {"enabled": sniff, "destOverride": ["http", "tls", "quic"]}
+    sniffing = _builtin_sniffing(sniff, gs)
+    vision = _vision_enabled(gs)
+    seed = list(gs["vlessTestseed"])
     trojan_dest, out = local_port("trojan", "tcp"), []
     split = "directRealityTcp" in ports
     direct_tls = ports.get("directTls") or 0
@@ -455,34 +659,43 @@ def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
 
     nginx_xver = 1 if nginx_fallback_proxy() else 0
 
+    def vless_extra() -> dict:
+        return {"testseed": list(seed)} if seed else {}
+
     def vless_front(tag: str, port: int, tls: bool, listen: str = "0.0.0.0", *, dedicated: bool = False) -> dict:
         fallback = DIRECT_TROJAN_LOOPBACK_PORT if dedicated else trojan_dest
         fallbacks = ([{"alpn": "h2", "dest": f"127.0.0.1:{NGINX_FALLBACK_H2C}", "xver": nginx_xver}] if tls and not dedicated else []) + [{"dest": f"127.0.0.1:{fallback}", "xver": 1}]
         clients = copy.deepcopy(buckets[("vless", "tcp")]) if not split or dedicated else []
         # XTLS Vision needs TLS (or REALITY); on a plaintext front it is invalid.
-        if not tls:
+        if not tls or not vision:
             for client in clients: client["flow"] = ""
-        stream = _tcp_stream(cert if tls else None)
+        stream = _tcp_stream(cert if tls else None, gs=gs)
         if listen == "127.0.0.1":
             _accept_proxy(stream)
-        return {"tag": tag, "listen": listen, "port": port, "protocol": "vless", "settings": {"clients": clients, "decryption": "none", "fallbacks": fallbacks}, "streamSettings": stream, "sniffing": sniffing}
+        return {"tag": tag, "listen": listen, "port": port, "protocol": "vless", "settings": {"clients": clients, "decryption": "none", "fallbacks": fallbacks, **vless_extra()}, "streamSettings": stream, "sniffing": sniffing}
 
     def reality_front(tag: str, port: int, kind: str, hop: dict, dest: int) -> dict:
         target = hop.get("forwardDest") if kind == "rxh" and hop.get("forwardDest") else f"127.0.0.1:{dest}"
-        stream = {"network": "xhttp" if kind == "rxh" else "tcp", "security": "reality", "realitySettings": {"show": False, "dest": target, "xver": 1 if str(target).startswith("127.0.0.1:") else 0, "serverNames": hop["serverNames"], "privateKey": hop["privateKey"], "shortIds": hop["shortIds"]}, "sockopt": dict(FAST_SOCKOPT)}
+        stream = {"network": "xhttp" if kind == "rxh" else "tcp", "security": "reality", "realitySettings": {"show": False, "dest": target, "xver": 1 if str(target).startswith("127.0.0.1:") else 0, "serverNames": hop["serverNames"], "privateKey": hop["privateKey"], "shortIds": hop["shortIds"]}, "sockopt": _base_sockopt(gs)}
         if kind == "rxh":
             _accept_proxy(stream)
         if hop.get("maxTimeDiff"): stream["realitySettings"]["maxTimeDiff"] = int(hop["maxTimeDiff"])
+        if gs["realityMasterKeyLog"]:
+            stream["realitySettings"]["masterKeyLog"] = gs["realityMasterKeyLog"]
+        if gs["realityFallbackUpload"]:
+            stream["realitySettings"]["limitFallbackUpload"] = dict(gs["realityFallbackUpload"])
+        if gs["realityFallbackDownload"]:
+            stream["realitySettings"]["limitFallbackDownload"] = dict(gs["realityFallbackDownload"])
         if kind == "rxh": stream["xhttpSettings"] = {"mode": "stream-one", "path": path_for("vless", "xh1")}
         else: stream["tcpSettings"] = {"header": {"type": "none"}}
         clients = copy.deepcopy(buckets[("vless", kind)])
         if kind == "rtcp":
             for client in clients:
-                client["flow"] = "xtls-rprx-vision"
+                client["flow"] = "xtls-rprx-vision" if vision else ""
                 client["level"] = REALITY_TCP_USER_LEVEL
         else:
             for client in clients: client.pop("flow", None)
-        return {"tag": tag, "listen": "127.0.0.1" if kind == "rxh" else "0.0.0.0", "port": port, "protocol": "vless", "settings": {"clients": clients, "decryption": "none"}, "streamSettings": stream, "sniffing": sniffing}
+        return {"tag": tag, "listen": "127.0.0.1" if kind == "rxh" else "0.0.0.0", "port": port, "protocol": "vless", "settings": {"clients": clients, "decryption": "none", **vless_extra()}, "streamSettings": stream, "sniffing": sniffing}
 
     if cert[0]:
         reality_port = reality_front_port(ports)
@@ -516,7 +729,7 @@ def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
         if direct_tls and direct_tls not in ports["tls"]:
             out.append(vless_front(f"front-tls-{direct_tls}", direct_tls, True, dedicated=split))
             if split:
-                trojan = _inbound("trojan", "tcp", buckets[("trojan", "tcp")], sniff)
+                trojan = _inbound("trojan", "tcp", buckets[("trojan", "tcp")], sniff, gs=gs)
                 trojan.update(tag="trojan-tcp-dedicated", port=DIRECT_TROJAN_LOOPBACK_PORT)
                 trojan["settings"].pop("fallbacks", None)
                 out.append(trojan)
@@ -528,8 +741,8 @@ def _front_inbounds(buckets: dict, sniff: bool) -> list[dict]:
                 settings["dest"] = reality["xhttp"]["forwardDest"]
             out.append(inbound)
     for port in ports["plain"]: out.append(vless_front(f"front-plain-{port}", port, False))
-    if ports["vmessTls"] and cert[0]: out.append({"tag":"vmess-tcp-tls","listen":"0.0.0.0","port":ports["vmessTls"],"protocol":"vmess","settings":{"clients":buckets[("vmess","tcp")],"disableInsecureEncryption":False},"streamSettings":_tcp_stream(cert,["http/1.1"]),"sniffing":sniffing})
-    if ports["vmessPlain"]: out.append({"tag":"vmess-tcp-plain","listen":"0.0.0.0","port":ports["vmessPlain"],"protocol":"vmess","settings":{"clients":buckets[("vmess","tcp")],"disableInsecureEncryption":False},"streamSettings":_tcp_stream(None),"sniffing":sniffing})
+    if ports["vmessTls"] and cert[0]: out.append({"tag":"vmess-tcp-tls","listen":"0.0.0.0","port":ports["vmessTls"],"protocol":"vmess","settings":{"clients":buckets[("vmess","tcp")],"disableInsecureEncryption":False},"streamSettings":_tcp_stream(cert,["http/1.1"],gs),"sniffing":sniffing})
+    if ports["vmessPlain"]: out.append({"tag":"vmess-tcp-plain","listen":"0.0.0.0","port":ports["vmessPlain"],"protocol":"vmess","settings":{"clients":buckets[("vmess","tcp")],"disableInsecureEncryption":False},"streamSettings":_tcp_stream(None,gs=gs),"sniffing":sniffing})
     return out
 
 
@@ -1032,6 +1245,8 @@ def build(users: list[dict] | None, policy: dict | None = None, *, build_errors:
     buckets: dict[tuple[str, str], list[dict]] = {
         (p, k): [] for p in PROTOS for k in KINDS
     }
+    policy = policy or {}
+    gs = _global_xray(policy)
 
     for user in users or []:
         proto = str(user.get("protocol") or "").lower()
@@ -1048,7 +1263,8 @@ def build(users: list[dict] | None, policy: dict | None = None, *, build_errors:
             continue
         entry = dict(entry)
         entry["level"] = _user_level(user)
-        flow = _wanted_flow(user, proto)
+        vision = _vision_enabled(gs)
+        flow = _wanted_flow(user, proto) if vision else ""
         for kind in kinds:
             # Each bucket gets its own copy: XTLS Vision is only legal on raw
             # TCP + TLS / REALITY-TCP inbounds; WS / xHTTP / gRPC must stay
@@ -1061,12 +1277,11 @@ def build(users: list[dict] | None, policy: dict | None = None, *, build_errors:
                 if kind == "tcp":
                     per["flow"] = "xtls-rprx-vision" if flow else ""
                 elif kind == "rtcp":
-                    per["flow"] = "xtls-rprx-vision"
+                    per["flow"] = "xtls-rprx-vision" if vision else ""
                 else:
                     per["flow"] = ""
             buckets[(proto, kind)].append(per)
 
-    policy = policy or {}
     pol = (policy.get("policy") or {})
     default_ob = pol.get("default")
     # Prefer the node-wide value when present; otherwise derive one from the
@@ -1104,7 +1319,7 @@ def build(users: list[dict] | None, policy: dict | None = None, *, build_errors:
             clients = buckets[(proto, kind)]
             if kind == "tcp" and split_fronts:
                 clients = []
-            inbound = _inbound(proto, kind, clients, sniff, xhttp_mode)
+            inbound = _inbound(proto, kind, clients, sniff, xhttp_mode, gs)
             stream = inbound["streamSettings"]
             network = stream["network"]
             tuning = listener_tuning.get(f"{proto}|{network}")
@@ -1124,7 +1339,7 @@ def build(users: list[dict] | None, policy: dict | None = None, *, build_errors:
             inbounds.append(inbound)
     # Public raw-TCP fronts (443 / 80 / dedicated VMess ports). Appended last so
     # the loopback map above stays byte-stable for the path audit.
-    inbounds.extend(_front_inbounds(buckets, sniff))
+    inbounds.extend(_front_inbounds(buckets, sniff, gs))
     inbounds.extend(custom_inbounds(users or [], policy, sniff, build_errors))
     inbounds[:] = attach_shared_fallbacks(inbounds, build_errors)
 
@@ -1220,7 +1435,7 @@ CUSTOM_XHTTP_MODES = ("auto", "packet-up", "stream-up", "stream-one")
 _CUSTOM_SECRET_RE = re.compile(r"^[A-Za-z0-9._+/-]{1,2048}={0,2}$")
 _CUSTOM_HEADER_HOST_RE = re.compile(r"^[a-z0-9.-]{1,253}(?::\d{1,5})?$")
 _CUSTOM_SNIFF_PROTOCOLS = ("http", "tls", "quic", "fakedns")
-_CUSTOM_SNIFF_DEFAULT = ["http", "tls", "quic"]
+_CUSTOM_SNIFF_DEFAULT = ["http", "tls", "quic", "fakedns"]
 _CUSTOM_CONGESTION_RE = re.compile(r"^[a-z0-9_]{1,24}$")
 _CUSTOM_DOMAIN_RULE_RE = re.compile(r"^[a-z0-9*_.-]{1,253}$", re.IGNORECASE)
 _CUSTOM_REGEXP_RULE_RE = re.compile(r"^regexp:.+$", re.IGNORECASE)
@@ -1295,7 +1510,7 @@ def _clean_sniff_dest(value: object) -> list[str]:
         s = str(item).strip().lower()
         if s in _CUSTOM_SNIFF_PROTOCOLS and s not in out:
             out.append(s)
-    return out or list(_CUSTOM_SNIFF_DEFAULT)
+    return out
 
 
 def _clean_domain_rules(value: object) -> list[str]:
@@ -1337,6 +1552,30 @@ def _clean_congestion(value: object) -> str:
     return s if _CUSTOM_CONGESTION_RE.fullmatch(s) else ""
 
 
+def _clean_gs_path(value: object) -> str:
+    s = str(value or "").strip()
+    return s if s and _GS_LOG_RE.fullmatch(s) else ""
+
+
+def _clean_sockopt_name(value: object) -> str:
+    s = str(value or "").strip()
+    return s if _GS_CONGESTION_RE.fullmatch(s) or re.fullmatch(r"[A-Za-z0-9_.:@-]{1,64}", s) else ""
+
+
+def _clean_trusted_proxies(value: object) -> list[str]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip()
+        if s and len(s) <= 64 and re.fullmatch(r"[A-Za-z0-9.:/_-]+", s) and s not in out:
+            out.append(s)
+    return out[:16]
+
+
+def _clean_toggle_str(value: object) -> str:
+    return "on" if value == "on" else ("off" if value == "off" else "default")
+
+
 def _clean_xmux_range(value: object, fallback: str) -> str:
     s = str(value or "").strip()
     return s if _XMUX_RANGE_RE.fullmatch(s) else fallback
@@ -1356,12 +1595,38 @@ def _custom_core_fields(c: dict, transport: str, proto: str) -> dict:
         "sniffingIpsExcluded": _clean_ip_rules(c.get("sniffingIpsExcluded")),
         "sockoptMode": _clean_sockopt_mode(c.get("sockoptMode")),
         "sockoptTcpFastOpen": _clean_toggle(c.get("sockoptTcpFastOpen")),
+        "sockoptTcpNoDelay": _clean_toggle(c.get("sockoptTcpNoDelay")),
+        "sockoptTcpMptcp": _clean_toggle(c.get("sockoptTcpMptcp")),
         "sockoptTcpCongestion": _clean_congestion(c.get("sockoptTcpCongestion")),
         "sockoptTcpKeepAliveIdle": _clean_opt_int(c.get("sockoptTcpKeepAliveIdle"), -1, 86400),
         "sockoptTcpKeepAliveInterval": _clean_opt_int(c.get("sockoptTcpKeepAliveInterval"), -1, 86400),
         "sockoptAcceptProxyProtocol": _clean_toggle(c.get("sockoptAcceptProxyProtocol")),
         "sockoptTcpWindowClamp": _clean_opt_int(c.get("sockoptTcpWindowClamp"), 0, 1048576),
         "sockoptTcpUserTimeout": _clean_opt_int(c.get("sockoptTcpUserTimeout"), 0, 3600000),
+        "sockoptTcpMaxSeg": _clean_opt_int(c.get("sockoptTcpMaxSeg"), 536, 8960),
+        "sockoptMark": _clean_opt_int(c.get("sockoptMark"), 0, 2147483647),
+        "sockoptTproxy": c.get("sockoptTproxy") if c.get("sockoptTproxy") in _GS_TPROXY else "off",
+        "sockoptPenetrate": _clean_toggle(c.get("sockoptPenetrate")),
+        "sockoptV6Only": _clean_toggle(c.get("sockoptV6Only")),
+        "sockoptInterface": _clean_sockopt_name(c.get("sockoptInterface")),
+        "sockoptDialerProxy": _clean_sockopt_name(c.get("sockoptDialerProxy")),
+        "sockoptDomainStrategy": c.get("sockoptDomainStrategy") if c.get("sockoptDomainStrategy") in _GS_DOMAIN_STRATEGIES else "",
+        "sockoptTrustedXForwardedFor": _clean_trusted_proxies(c.get("sockoptTrustedXForwardedFor")),
+        "sockoptCustom": _gs_custom_sockopt(c.get("sockoptCustom")),
+        "vlessDisableFlow": c.get("vlessDisableFlow") is True,
+        "vlessTestseed": _gs_testseed(c.get("vlessTestseed")),
+        "tlsMaxVersion": c.get("tlsMaxVersion") if c.get("tlsMaxVersion") in ("1.2", "1.3") else "",
+        "tlsCipherSuites": (
+            c.get("tlsCipherSuites").strip()
+            if isinstance(c.get("tlsCipherSuites"), str) and len(c.get("tlsCipherSuites").strip()) <= 2048
+            and not re.search(r"[\x00-\x1f\x7f]", c.get("tlsCipherSuites"))
+            else ""
+        ),
+        "tlsMasterKeyLog": _clean_gs_path(c.get("tlsMasterKeyLog")),
+        "tlsCurvePreferences": [x for x in (c.get("tlsCurvePreferences") or []) if x in _GS_CURVES] if isinstance(c.get("tlsCurvePreferences"), list) else [],
+        "realityMasterKeyLog": _clean_gs_path(c.get("realityMasterKeyLog")),
+        "realityLimitFallbackUpload": _gs_shape(c.get("realityLimitFallbackUpload")),
+        "realityLimitFallbackDownload": _gs_shape(c.get("realityLimitFallbackDownload")),
         "allocateStrategy": allocate,
         "allocateRefresh": _clean_opt_int(c.get("allocateRefresh"), 1, 1440) if allocate != "default" else None,
         "allocateConcurrency": _clean_opt_int(c.get("allocateConcurrency"), 1, 1024) if allocate != "default" else None,
@@ -1569,37 +1834,56 @@ def custom_configs(policy: dict | None, env: dict | None = None) -> tuple[list[d
     return ok, list(errors.values())
 
 
-def _custom_sniffing(c: dict, sniff: bool) -> dict:
+def _custom_sniffing(c: dict, sniff: bool, gs: dict | None = None) -> dict:
+    gs = gs or _global_xray({})
+    dest = list(c.get("sniffingDestOverride") or gs["sniffingDest"] or _CUSTOM_SNIFF_DEFAULT)
     mode = c.get("sniffingMode") or "default"
-    if mode == "off":
-        return {"enabled": False, "destOverride": list(_CUSTOM_SNIFF_DEFAULT)}
-    out: dict = {
-        "enabled": True if mode == "on" else bool(sniff),
-        "destOverride": list(c.get("sniffingDestOverride") or _CUSTOM_SNIFF_DEFAULT),
-    }
-    for field, key in (("sniffingMetadataOnly", "metadataOnly"), ("sniffingRouteOnly", "routeOnly")):
+    global_mode = gs["sniffingMode"]
+    if mode == "off" or (mode == "default" and global_mode == "off"):
+        return {"enabled": False, "destOverride": dest}
+    if mode == "on":
+        enabled = True
+    elif global_mode == "on":
+        enabled = True
+    else:
+        enabled = bool(sniff)
+    out: dict = {"enabled": enabled, "destOverride": dest}
+    for field, key, global_key in (
+        ("sniffingMetadataOnly", "metadataOnly", "sniffingMetadataOnly"),
+        ("sniffingRouteOnly", "routeOnly", "sniffingRouteOnly"),
+    ):
         toggle = c.get(field) or "default"
         if toggle == "on":
             out[key] = True
         elif toggle == "off":
             out[key] = False
-    domains = c.get("sniffingDomainsExcluded") or []
+        elif gs[global_key]:
+            out[key] = True
+    domains = c.get("sniffingDomainsExcluded") or gs["sniffingDomainsExcluded"]
     if domains:
         out["domainsExcluded"] = list(domains)
-    ips = c.get("sniffingIpsExcluded") or []
+    ips = c.get("sniffingIpsExcluded") or gs["sniffingIpsExcluded"]
     if ips:
         out["ipsExcluded"] = list(ips)
     return out
 
 
-def _custom_sockopt(c: dict) -> dict | None:
+def _custom_sockopt(c: dict, gs: dict | None = None) -> dict | None:
+    gs = gs or _global_xray({})
     mode = c.get("sockoptMode") or "default"
     if mode == "off":
         return None
-    out = dict(FAST_SOCKOPT)
+    out = _base_sockopt(gs)
     if mode != "custom":
         return out
-    for field, key in (("sockoptTcpFastOpen", "tcpFastOpen"), ("sockoptAcceptProxyProtocol", "acceptProxyProtocol")):
+    for field, key in (
+        ("sockoptTcpFastOpen", "tcpFastOpen"),
+        ("sockoptAcceptProxyProtocol", "acceptProxyProtocol"),
+        ("sockoptTcpNoDelay", "tcpNoDelay"),
+        ("sockoptTcpMptcp", "tcpMptcp"),
+        ("sockoptV6Only", "V6Only"),
+        ("sockoptPenetrate", "penetrate"),
+    ):
         toggle = c.get(field) or "default"
         if toggle == "on":
             out[key] = True
@@ -1613,10 +1897,28 @@ def _custom_sockopt(c: dict) -> dict | None:
         ("sockoptTcpKeepAliveInterval", "tcpKeepAliveInterval"),
         ("sockoptTcpWindowClamp", "tcpWindowClamp"),
         ("sockoptTcpUserTimeout", "tcpUserTimeout"),
+        ("sockoptTcpMaxSeg", "tcpMaxSeg"),
+        ("sockoptMark", "mark"),
     ):
         value = c.get(field)
-        if isinstance(value, int) and not isinstance(value, bool):
+        if type(value) is int:
             out[key] = value
+    tproxy = c.get("sockoptTproxy")
+    if tproxy in ("redirect", "tproxy"):
+        out["tproxy"] = tproxy
+    elif tproxy == "off":
+        out.pop("tproxy", None)
+    for field, key in (("sockoptInterface", "interface"), ("sockoptDialerProxy", "dialerProxy"),
+                       ("sockoptDomainStrategy", "domainStrategy")):
+        value = c.get(field)
+        if isinstance(value, str) and value:
+            out[key] = value
+    trusted = c.get("sockoptTrustedXForwardedFor") or []
+    if trusted:
+        out["trustedXForwardedFor"] = list(trusted)
+    custom = c.get("sockoptCustom") or []
+    if custom:
+        out["customSockopt"] = copy.deepcopy(custom)
     return out
 
 
@@ -1632,7 +1934,9 @@ def _custom_allocate(c: dict) -> dict | None:
     return out
 
 
-def _custom_stream(c: dict, tls: tuple[str, str] | None, reality_key: str = "", ech_server_keys: str = "") -> dict:
+def _custom_stream(c: dict, tls: tuple[str, str] | None, reality_key: str = "", ech_server_keys: str = "",
+                   gs: dict | None = None) -> dict:
+    gs = gs or _global_xray({})
     transport = c["transport"]
     path = str(c.get("path") or "").strip()
     hh = _clean_header_host(c.get("headerHost"))
@@ -1690,7 +1994,7 @@ def _custom_stream(c: dict, tls: tuple[str, str] | None, reality_key: str = "", 
         settings["extra"] = {**settings.get("extra", {}), **inbound}
     else:
         settings.update(inbound)
-    sockopt = _custom_sockopt(c)
+    sockopt = _custom_sockopt(c, gs)
     if sockopt is not None or socket_override:
         stream["sockopt"] = {**(sockopt or {}), **socket_override}
     if c.get("shared"):
@@ -1721,25 +2025,59 @@ def _custom_stream(c: dict, tls: tuple[str, str] | None, reality_key: str = "", 
         tolerance = c.get("realityMaxTimeDiff")
         if type(tolerance) is int and 0 <= tolerance <= 300000:
             stream["realitySettings"]["maxTimeDiff"] = tolerance
+        key_log = c.get("realityMasterKeyLog") or gs["realityMasterKeyLog"]
+        if key_log:
+            stream["realitySettings"]["masterKeyLog"] = key_log
+        for field, global_key in (("realityLimitFallbackUpload", "realityFallbackUpload"),
+                                  ("realityLimitFallbackDownload", "realityFallbackDownload")):
+            shape = c.get(field) or gs[global_key]
+            if shape:
+                stream["realitySettings"][field] = dict(shape)
+        for key, value in reality_override.items():
+            if key != "xver":
+                stream["realitySettings"][key] = value
         return stream
     if c.get("security") == "tls" and tls and tls[0] and tls[1]:
         alpn = ["h2"] if transport == "grpc" else (["http/1.1"] if transport in ("ws", "httpupgrade") else ["h2", "http/1.1"])
         stream["security"] = "tls"
-        stream["tlsSettings"] = {
+        profile_min = c.get("tlsMinVersion") if c.get("tlsMinVersion") in ("1.2", "1.3") else ""
+        profile_max = c.get("tlsMaxVersion") if c.get("tlsMaxVersion") in ("1.2", "1.3") else ""
+        min_version = profile_min or gs["tlsMinVersion"]
+        max_version = profile_max or gs["tlsMaxVersion"]
+        if min_version == "1.3":
+            max_version = "1.3"
+        elif max_version == "1.2":
+            max_version = "1.2"
+        else:
+            max_version = "1.3"
+        cipher_suites = c.get("tlsCipherSuites") or gs["tlsCipherSuites"] or TLS12_256_SUITES
+        tls_settings: dict = {
             "alpn": alpn,
-            "minVersion": "1.2",
-            "cipherSuites": TLS12_256_SUITES,
+            "minVersion": min_version,
+            "maxVersion": max_version,
+            "cipherSuites": cipher_suites,
             "certificates": [{"certificateFile": tls[0], "keyFile": tls[1]}],
         }
-        if c.get("tlsMinVersion") == "1.3":
-            stream["tlsSettings"]["minVersion"] = "1.3"
-        if c.get("tlsRejectUnknownSni") in ("on", "off"):
-            stream["tlsSettings"]["rejectUnknownSni"] = c["tlsRejectUnknownSni"] == "on"
-        if c.get("tlsSessionResumption") in ("on", "off"):
-            stream["tlsSettings"]["enableSessionResumption"] = c["tlsSessionResumption"] == "on"
-        stream["tlsSettings"].update(tls_override)
+        curves = c.get("tlsCurvePreferences") or gs["tlsCurvePreferences"]
+        if curves:
+            tls_settings["curvePreferences"] = list(curves)
+        key_log = c.get("tlsMasterKeyLog") or gs["tlsMasterKeyLog"]
+        if key_log:
+            tls_settings["masterKeyLog"] = key_log
+        reject = c.get("tlsRejectUnknownSni")
+        if reject in ("on", "off"):
+            tls_settings["rejectUnknownSni"] = reject == "on"
+        elif gs["tlsRejectUnknownSni"]:
+            tls_settings["rejectUnknownSni"] = True
+        resumption = c.get("tlsSessionResumption")
+        if resumption in ("on", "off"):
+            tls_settings["enableSessionResumption"] = resumption == "on"
+        elif gs["tlsSessionResumption"]:
+            tls_settings["enableSessionResumption"] = True
+        tls_settings.update(tls_override)
         if ech_server_keys:
-            stream["tlsSettings"].update(minVersion="1.3", echServerKeys=ech_server_keys)
+            tls_settings.update(minVersion="1.3", maxVersion="1.3", echServerKeys=ech_server_keys)
+        stream["tlsSettings"] = tls_settings
     return stream
 
 
@@ -1794,6 +2132,8 @@ def _matching_ech_key(value: str, public_config: str) -> str:
 
 def custom_inbounds(users: list[dict], policy: dict | None, sniff: bool = False, errors: dict | None = None) -> list[dict]:
     cfgs, validation_errors = custom_configs_detailed(policy)
+    gs = _global_xray(policy)
+    vision = _vision_enabled(gs)
     if errors is not None:
         errors.update(validation_errors)
     if not cfgs:
@@ -1839,7 +2179,7 @@ def custom_inbounds(users: list[dict], policy: dict | None, sniff: bool = False,
             entry = dict(entry)
             entry["level"] = _user_level(u)
             if c["protocol"] == "vless":
-                flow = _wanted_flow(u, c["protocol"])
+                flow = _wanted_flow(u, c["protocol"]) if vision and not c.get("vlessDisableFlow") else ""
                 entry["flow"] = ""
                 raw_http = ((c.get("advancedTransport") or {}).get("shared", {}).get("header") or {}).get("type") == "http"
                 if not raw_http and c["transport"] == "tcp" and c["security"] in ("reality", "tls"):
@@ -1867,6 +2207,9 @@ def custom_inbounds(users: list[dict], policy: dict | None, sniff: bool = False,
         settings: dict = {"clients": clients}
         if c["protocol"] == "vless":
             settings["decryption"] = _clean_secret(c.get("vlessDecryption")) or "none"
+            seed = c.get("vlessTestseed") or gs["vlessTestseed"]
+            if seed:
+                settings["testseed"] = list(seed)
         elif c["protocol"] == "vmess":
             settings["disableInsecureEncryption"] = False
         fallback_rules = options.get("inbound", {}).get("fallbacks") or []
@@ -1902,8 +2245,8 @@ def custom_inbounds(users: list[dict], policy: dict | None, sniff: bool = False,
             "port": c["listenPort"] if shared else c["port"],
             "protocol": c["protocol"],
             "settings": settings,
-            "streamSettings": _custom_stream(c, tls, rkey, ech_server_keys),
-            "sniffing": _custom_sniffing(c, sniff),
+            "streamSettings": _custom_stream(c, tls, rkey, ech_server_keys, gs),
+            "sniffing": _custom_sniffing(c, sniff, gs),
             "_shared": {"port": c["port"], "path": c.get("path"), "security": c["security"], "nginx": c.get("nginxShared")} if shared else None,
         }
         allocate = _custom_allocate(c)

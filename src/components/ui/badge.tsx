@@ -29,9 +29,9 @@ const badgeVariants = cva(
         solid: "border-transparent bg-primary text-primary-foreground",
       },
       size: {
-        xs: "h-4.5 px-1.5 text-[10px]",
-        sm: "h-5 px-1.5 text-[10px]",
-        default: "h-6 px-2 py-0.5 text-[11px]",
+        xs: "h-4.5 px-1.5 text-micro",
+        sm: "h-5 px-1.5 text-micro",
+        default: "h-6 px-2 py-0.5 text-caption",
         lg: "h-7 gap-1.5 px-2.5 text-xs",
       },
     },
@@ -49,11 +49,13 @@ export interface BadgeProps
   dot?: boolean;
   /** Pulse the dot — reserve this for genuinely live state. */
   pulse?: boolean;
+  /** Add the soft glowing halo used for online presence dots. */
+  dotGlow?: boolean;
   /** Optional leading lucide icon. */
   icon?: LucideIcon;
 }
 
-function Badge({ className, variant, size, dot, pulse, icon: Icon, children, ...props }: BadgeProps) {
+function Badge({ className, variant, size, dot, pulse, dotGlow, icon: Icon, children, ...props }: BadgeProps) {
   return (
     <div data-slot="badge" className={cn(badgeVariants({ variant, size }), className)} {...props}>
       {dot && (
@@ -61,6 +63,7 @@ function Badge({ className, variant, size, dot, pulse, icon: Icon, children, ...
           aria-hidden
           className={cn(
             "h-[5px] w-[5px] shrink-0 rounded-full bg-current",
+            dotGlow && "online-dot-glow",
             pulse && "motion-safe:dot-pulse",
           )}
         />
@@ -98,7 +101,7 @@ export interface StatusChipProps extends Omit<BadgeProps, "variant"> {
 
 function StatusChip({ status, label, dot = true, pulse, children, ...props }: StatusChipProps) {
   return (
-    <Badge variant={STATUS_VARIANT[status]} dot={dot} pulse={pulse} {...props}>
+    <Badge variant={STATUS_VARIANT[status]} dot={dot} pulse={pulse} dotGlow={status === "online"} {...props}>
       {children ?? label ?? STATUS_LABEL[status] ?? status}
     </Badge>
   );
@@ -150,7 +153,12 @@ function StatusLabel({
     <span className={cn("inline-flex items-center gap-1.5 text-xs font-medium text-foreground", className)}>
       <span
         aria-hidden
-        className={cn("h-1.5 w-1.5 shrink-0 rounded-full", STATUS_DOT[status], pulse && "motion-safe:dot-pulse")}
+        className={cn(
+          "h-1.5 w-1.5 shrink-0 rounded-full",
+          STATUS_DOT[status],
+          status === "online" && "online-dot-glow",
+          pulse && "motion-safe:dot-pulse",
+        )}
       />
       {label ?? STATUS_LABEL[status]}
     </span>

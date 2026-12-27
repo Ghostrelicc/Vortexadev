@@ -5,8 +5,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Activity, ArrowDown, ArrowDownToLine, ArrowRight, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronDown,
-  Clipboard, Globe2, KeyRound, Link2, MessageCircle, QrCode, Radio, RefreshCw, Search, Server, ShieldCheck, Wifi, X,
+  Activity, AlertTriangle, ArrowDown, ArrowDownToLine, ArrowRight, ArrowUp, ArrowUpRight, CalendarDays, Check, ChevronDown,
+  Clipboard, Clock, Globe2, KeyRound, Link2, MessageCircle, QrCode, Radio, RefreshCw, Search, Server, ShieldCheck, Wifi, X,
 } from "lucide-react";
 
 export const Route = createFileRoute("/sub/$token")({
@@ -120,6 +120,31 @@ function displayDate(value: string, options?: Intl.DateTimeFormatOptions) {
     : "";
 }
 
+function useNow(intervalMs = 30_000) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+
+/** Human countdown like "3d 4h left" / "in 5h 20m" / "Expired 2 days ago". */
+function formatCountdown(targetMs: number, now: number): { text: string; expired: boolean } | null {
+  if (!Number.isFinite(targetMs)) return null;
+  const diff = targetMs - now;
+  const expired = diff <= 0;
+  let abs = Math.abs(diff);
+  const days = Math.floor(abs / 86_400_000); abs -= days * 86_400_000;
+  const hours = Math.floor(abs / 3_600_000); abs -= hours * 3_600_000;
+  const mins = Math.floor(abs / 60_000);
+  let span: string;
+  if (days > 0) span = `${days}d ${hours}h`;
+  else if (hours > 0) span = `${hours}h ${mins}m`;
+  else span = `${Math.max(1, mins)}m`;
+  return { text: expired ? `Expired ${span} ago` : `${span} left`, expired };
+}
+
 function useClipboard() {
   const [feedback, setFeedback] = useState<{ key: string; ok: boolean }>();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -207,19 +232,35 @@ function PageFrame({ children, data, usageOnly, busy }: {
   </div>;
 }
 
-function Overview({ data, stats, name, servers }: { data: Subscription; stats: Stats; name: string; servers: number }) {
+function Overview({ data, stats, name, servers, contactUrl }: { data: Subscription; stats: Stats; name: string; servers: number; contactUrl?: string }) {
+  const now = useNow();
   const active = stats.status === "active" || stats.status === "trial";
   const status = active ? (stats.online ? "Connected" : stats.status === "trial" ? "Trial active" : "Active") : stats.status || "Unavailable";
   const metered = data.protocol !== "zivpn";
   const capped = stats.quotaBytes > 0;
   const remaining = Math.max(0, stats.quotaBytes - stats.usedBytes);
-  const share = capped ? Math.min(100, Math.max(0, Math.round(stats.usedBytes / stats.quotaBytes * 100))) : 0;
+  const share = capped ? Math.min(100, Math.max(0, (stats.usedBytes / stats.quotaBytes) * 100)) : 0;
+  const expiresMs = Date.parse(data.expiresAt);
+  const countdown = formatCountdown(expiresMs, now);
+  const expired = countdown?.expired === true;
+  const expiringSoon = !expired && Number.isFinite(expiresMs) && expiresMs - now <= 3 * 86_400_000;
+  const quotaReached = capped && stats.usedBytes >= stats.quotaBytes;
+  const ipFull = stats.ipLimit > 0 && (stats.onlineIps || 0) >= stats.ipLimit;
 
   return <section className="signal-hero" aria-labelledby="subscription-title">
     <div className="signal-hero-content">
       <div className="signal-hero-meta"><span className="signal-status" data-active={active}><span />{status}</span><span>{data.planName || name}</span></div>
       <h1 id="subscription-title">{BRAND_NAME}<br />subscription<span>.</span></h1>
       <p><span>{data.subscriptionName || data.username}</span><span className="signal-divider" aria-hidden="true" /><span>{name} subscription</span></p>
+      {(expired || expiringSoon || quotaReached || ipFull) && <div className="signal-hero-alerts" role="status">
+        {expired && <span data-tone="danger"><AlertTriangle aria-hidden="true" />Expired {countdown?.text.replace("Expired ", "").replace(" ago", "")} ago</span>}
+        {expiringSoon && <span data-tone="warn"><Clock aria-hidden="true" />Expires in {countdown?.text.replace(" left", "")}</span>}
+        {quotaReached && <span data-tone="danger"><AlertTriangle aria-hidden="true" />Data allowance used up</span>}
+        {ipFull && <span data-tone="warn"><Wifi aria-hidden="true" />Device limit reached</span>}
+      </div>}
+      {(expired || expiringSoon || quotaReached) && contactUrl && <a className="signal-button signal-hero-cta" data-primary="true" href={contactUrl} target="_blank" rel="noreferrer">
+        <RefreshCw aria-hidden="true" />{expired || quotaReached ? "Renew / top up plan" : "Renew early"}<ArrowUpRight aria-hidden="true" />
+      </a>}
     </div>
     <div className="signal-orbit" aria-label={metered ? (capped ? share + "% of plan used" : "Unlimited data") : servers + " assigned servers"}>
       <i className="signal-orbit-dot" aria-hidden="true" />
@@ -227,12 +268,12 @@ function Overview({ data, stats, name, servers }: { data: Subscription; stats: S
         {metered && capped
           ? <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="54" /><circle cx="60" cy="60" r="54" pathLength="100" strokeDasharray={share + " 100"} /></svg>
           : null}
-        <div><strong>{metered ? (capped ? share + "%" : "∞") : servers}</strong><span>{metered ? (capped ? "Data used" : "Unlimited data") : "Servers"}</span></div>
+        <div><strong>{metered ? (capped ? Math.round(share) + "%" : "∞") : servers}</strong><span>{metered ? (capped ? "Data used" : "Unlimited data") : "Servers"}</span></div>
       </div>
     </div>
     <dl className="signal-hero-stats">
       <Field label={metered ? (capped ? "Data remaining" : "Total data used") : "Protocol"}>{metered ? formatSize(capped ? remaining : stats.usedBytes) : "ZIVPN · UDP"}</Field>
-      <Field label="Expires"><CalendarDays aria-hidden="true" />{displayDate(data.expiresAt) || "No expiry"}</Field>
+      <Field label="Expires"><CalendarDays aria-hidden="true" />{displayDate(data.expiresAt) || "No expiry"}{countdown && <small className="signal-countdown" data-expired={expired}>{countdown.text}</small>}</Field>
       <Field label="Assigned servers"><Globe2 aria-hidden="true" />{servers}</Field>
       <Field label={stats.online ? "Connected devices" : "Devices"}>
         <Wifi aria-hidden="true" />
@@ -243,6 +284,59 @@ function Overview({ data, stats, name, servers }: { data: Subscription; stats: S
         {active && stats.online ? formatSize((stats.downBps || 0) + (stats.upBps || 0), true) : "—"}
       </Field>
     </dl>
+    {metered && <div className="signal-hero-usage">
+      <div className="signal-hero-usage-head"><span>{formatSize(stats.usedBytes)} used</span>{capped && <span>{formatSize(stats.quotaBytes)} allowance</span>}</div>
+      <div className="signal-usage-bar" role="progressbar" aria-label="Data allowance used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={capped ? Math.round(share) : 0} aria-valuetext={capped ? `${Math.round(share)}% of ${formatSize(stats.quotaBytes)} used` : "Unlimited data"}>
+        <i style={{ width: (capped ? share : 0) + "%" }} data-full={quotaReached} />
+      </div>
+    </div>}
+  </section>;
+}
+
+function StatusHints({ data, stats, contactUrl }: { data: Subscription; stats: Stats; contactUrl?: string }) {
+  const now = useNow(60_000);
+  const expiresMs = Date.parse(data.expiresAt);
+  const expired = Number.isFinite(expiresMs) && expiresMs <= now;
+  const capped = stats.quotaBytes > 0;
+  const quotaReached = capped && stats.usedBytes >= stats.quotaBytes;
+  const nearQuota = capped && !quotaReached && stats.usedBytes / stats.quotaBytes >= 0.85;
+  const ipFull = stats.ipLimit > 0 && (stats.onlineIps || 0) >= stats.ipLimit;
+  const inactive = stats.status !== "active" && stats.status !== "trial";
+  const hints: { tone: "danger" | "warn" | "info"; title: string; body: string; cta?: boolean }[] = [];
+  if (expired || inactive) hints.push({
+    tone: "danger",
+    title: expired ? "This subscription has expired" : `Subscription is ${stats.status || "inactive"}`,
+    body: "Renew your plan to restore access and refresh the servers below. Existing app imports will resume automatically.",
+    cta: true,
+  });
+  if (quotaReached) hints.push({
+    tone: "danger", title: "Data allowance finished",
+    body: "You have used all the data in this plan. Top up or upgrade your plan to continue browsing, or wait for the next reset.",
+    cta: true,
+  });
+  else if (nearQuota) hints.push({
+    tone: "warn", title: "Almost out of data",
+    body: `Only ${formatSize(Math.max(0, stats.quotaBytes - stats.usedBytes))} left in this plan. Consider topping up before it runs out.`,
+    cta: true,
+  });
+  if (ipFull) hints.push({
+    tone: "warn", title: "Device limit reached",
+    body: `You are connected on ${stats.onlineIps} of ${stats.ipLimit} allowed devices. Disconnect another device or close extra app tabs, then reconnect here.`,
+  });
+  if (!stats.online && !expired && !inactive) hints.push({
+    tone: "info", title: "Not connected right now",
+    body: "Import the subscription in your VPN app and pick any server below. If the app shows an old server list, refresh the subscription inside the app.",
+  });
+  if (!hints.length) return null;
+  return <section className="signal-card signal-hints" aria-labelledby="hints-title">
+    <div className="signal-row signal-panel-heading"><div className="signal-section-icon"><ShieldCheck /></div>
+      <div><h2 id="hints-title">Connection help</h2><p>What to do about the current status.</p></div></div>
+    <ul className="signal-hint-list">{hints.map((hint) => <li key={hint.title} className="signal-hint" data-tone={hint.tone}>
+      <AlertTriangle aria-hidden="true" />
+      <div><strong>{hint.title}</strong><p>{hint.body}</p>
+        {hint.cta && contactUrl && <a className="signal-text-link" href={contactUrl} target="_blank" rel="noreferrer"><MessageCircle aria-hidden="true" />Contact support to renew<ArrowRight aria-hidden="true" /></a>}
+      </div>
+    </li>)}</ul>
   </section>;
 }
 
@@ -356,6 +450,9 @@ function ImportCard({ url, hours, clipboard }: { url: string; hours: number; cli
     ["Hiddify", "hiddify://install-config?url=" + encodeURIComponent(url)],
     ["Streisand", "streisand://import/" + url],
     ["sing-box", "sing-box://import-remote-profile?url=" + encodeURIComponent(url)],
+    ["Karing", "karing://install-config?url=" + encodeURIComponent(url)],
+    ["NekoBox", "sn://subscription?url=" + encodeURIComponent(url)],
+    ["Shadowrocket", "sub://" + btoa(url).replace(/=+$/, "")],
   ];
   return <section id="connect" className="signal-card signal-setup" aria-labelledby="connect-title">
     <div className="signal-row signal-panel-heading"><div className="signal-section-icon"><Link2 /></div>
@@ -546,9 +643,12 @@ function SubscriptionPage() {
   const count = tunnel ? d.wireguard?.length ?? 0 : proxy ? d.mtproto?.length ?? 0 : groups.length;
   const name = protocolNames[d.protocol] || d.protocol;
   const url = d.subUrl || (typeof window === "undefined" ? "" : window.location.origin + path);
+  const renewContact = d.contacts?.find((c) => /renew|top.?up|support|ticket|billing|wallet|telegram/i.test(`${c.label} ${c.kind}`)) ?? d.contacts?.[0];
+  const contactUrl = renewContact?.url;
 
   return <PageFrame data={d}>
-    <Overview data={d} stats={live} name={name} servers={count} />
+    <Overview data={d} stats={live} name={name} servers={count} contactUrl={contactUrl} />
+    <StatusHints data={d} stats={live} contactUrl={contactUrl} />
     <div className="signal-workspace" data-full={d.protocol === "zivpn"}>
       {xray ? <ImportCard url={url} hours={d.updateHours} clipboard={clipboard} />
         : <DirectConnections data={d} name={name} groups={groups} clipboard={clipboard} />}

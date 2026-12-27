@@ -1,6 +1,6 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Check, X, PauseCircle, MessageSquare, Send, Undo2, ShoppingBag,
   CreditCard, Search, Rows3, Rows4, FileText,
@@ -32,6 +32,12 @@ export const Route = createFileRoute("/_authed/payments")({
 { property: "og:type", content: "website" },
 { name: "twitter:card", content: "summary" }
 ] }),
+  validateSearch: (s: Record<string, unknown>): { status?: PaymentStatusFilter } => {
+    if (typeof s.status === "string" && ["pending", "approved", "rejected", "revoked", "on_hold", "all"].includes(s.status)) {
+      return { status: s.status as PaymentStatusFilter };
+    }
+    return {};
+  },
   component: PaymentsPage,
 });
 
@@ -60,7 +66,10 @@ const STATUS_LABEL: Record<Payment["status"], string> = {
 };
 
 function PaymentsPage() {
-  const [status, setStatus] = useState<PaymentStatusFilter>("pending");
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
+  const [status, setStatus] = useState<PaymentStatusFilter>(search.status ?? "pending");
+  useEffect(() => { setStatus(search.status ?? "pending"); }, [search.status]);
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [proof, setProof] = useState<Payment | null>(null);
@@ -163,6 +172,10 @@ function PaymentsPage() {
   const changeStatus = (next: PaymentStatusFilter) => {
     setStatus(next);
     setSelected({});
+    void navigate({
+      search: (prev) => ({ ...prev, status: next === "pending" ? undefined : next }),
+      replace: true,
+    });
   };
 
   return (
@@ -329,10 +342,10 @@ function PaymentsPage() {
                       </TableCell>
                       <TableCell>
                         <div className="min-w-0">
-                          <div className="truncate text-[13px] font-medium text-foreground">{p.telegramName}</div>
-                          <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">{p.telegramId}</div>
+                          <div className="truncate text-body-sm font-medium text-foreground">{p.telegramName}</div>
+                          <div className="mt-0.5 font-mono text-caption text-muted-foreground">{p.telegramId}</div>
                           {p.note && (
-                            <div className="mt-1 line-clamp-1 max-w-[280px] text-[11px] text-muted-foreground" title={p.note}>
+                            <div className="mt-1 line-clamp-1 max-w-[280px] text-caption text-muted-foreground" title={p.note}>
                               {p.note}
                             </div>
                           )}
@@ -341,7 +354,7 @@ function PaymentsPage() {
                       <TableCell className="text-xs text-muted-foreground">
                         <span className="line-clamp-2">{p.planName}</span>
                       </TableCell>
-                      <TableCell className="text-right font-mono text-[13px] font-semibold tabular-nums text-foreground">
+                      <TableCell className="text-right font-mono text-body-sm font-semibold tabular-nums text-foreground">
                         {formatMoney(p.amountCents)}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
@@ -373,7 +386,7 @@ function PaymentsPage() {
                             <img src={p.proofUrl} alt="" loading="lazy" className="h-full w-full object-cover" />
                           </button>
                         ) : (
-                          <span className="text-[11px] text-muted-foreground/60">None</span>
+                          <span className="text-caption text-muted-foreground/60">None</span>
                         )}
                       </TableCell>
                       <TableCell className="pr-4">

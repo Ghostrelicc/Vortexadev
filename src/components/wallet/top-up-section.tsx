@@ -477,7 +477,7 @@ export function MixedFundingCard({
           <div className="text-xs text-muted-foreground">{subtitle}</div>
           {prev && (
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              <span className="text-[11px] font-medium text-muted-foreground">Previous month:</span>
+              <span className="text-caption font-medium text-muted-foreground">Previous month:</span>
               <Badge variant="outline" className="text-xs">{prev.totals.users} users</Badge>
               <Badge variant="outline" className="text-xs">{prev.totals.plans} plans</Badge>
               <Badge variant="outline" className="border-success/30 text-success/80 text-xs">{realLabel} {formatValue(prev.totals.real)}</Badge>
@@ -570,7 +570,7 @@ function MixedPlanList({
   return (
     <div className="rounded-lg border border-border/50 bg-card/40 p-3">
       <div className="mb-2 flex items-center justify-between">
-        <div className={`flex items-center gap-1 text-[10px] font-medium ${tone}`}>
+        <div className={`flex items-center gap-1 text-micro font-medium ${tone}`}>
           <Icon className="h-3 w-3" /> {title}
         </div>
         <span className="mono text-xs tabular-nums">{rows.length} · {formatValue(total)}</span>

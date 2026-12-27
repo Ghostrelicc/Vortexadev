@@ -253,7 +253,7 @@ export function UsageExplorerCard({
         </div>
         <div className="flex items-center gap-2">
           {badge && (
-            <Badge variant="outline" className="text-[10px] font-medium">{badge}</Badge>
+            <Badge variant="outline" className="text-micro font-medium">{badge}</Badge>
           )}
           <Select value={span} onValueChange={(v) => setSpan(v as UsageSpan)}>
             <SelectTrigger className="h-8 w-[150px]"><SelectValue /></SelectTrigger>
@@ -301,14 +301,14 @@ export function UsageExplorerCard({
 
       {/* ---- interactive bucket chart ---------------------------------- */}
       <div className="mt-4 overflow-hidden rounded-lg border border-border/60">
-        <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-2 text-[11px] font-medium text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-2 text-caption font-medium text-muted-foreground">
           <BarChart3 className="h-3.5 w-3.5" />
           {grain === "hour" ? "Per hour" : grain === "day" ? "Per day" : "Per month"}
           <span className="ml-auto flex items-center gap-3 normal-case tracking-normal">
             <LegendDot className="bg-primary" label={userPerspective ? "Down" : "RX"} />
             <LegendDot className="bg-primary/80" label={userPerspective ? "Up" : "TX"} />
             {active && (
-              <Button variant="ghost" size="sm" className="h-6 gap-1 px-2 text-[11px]" onClick={() => setPicked(null)}>
+              <Button variant="ghost" size="sm" className="h-6 gap-1 px-2 text-caption" onClick={() => setPicked(null)}>
                 <X className="h-3 w-3" /> clear
               </Button>
             )}
@@ -330,7 +330,7 @@ export function UsageExplorerCard({
                 line is unreadable, especially when the window holds a single
                 bucket (it filled the whole card edge to edge). */}
             <div className="relative flex gap-2">
-              <div className="mono flex h-32 w-14 shrink-0 flex-col justify-between py-[1px] text-right text-[10px] leading-none text-muted-foreground/70">
+              <div className="mono flex h-32 w-14 shrink-0 flex-col justify-between py-[1px] text-right text-micro leading-none text-muted-foreground/70">
                 <span>{fmtUsageBytes(peak)}</span>
                 <span>{fmtUsageBytes(peak / 2)}</span>
                 <span>0</span>
@@ -364,7 +364,7 @@ export function UsageExplorerCard({
                     style={{ height: `${h}%`, minWidth: 4, maxWidth: buckets.length < 6 ? 72 : undefined }}
                   >
                     {buckets.length <= 12 && (
-                      <span className="mono pointer-events-none absolute inset-x-0 -top-4 truncate text-center text-[10px] tabular-nums text-muted-foreground">
+                      <span className="mono pointer-events-none absolute inset-x-0 -top-4 truncate text-center text-micro tabular-nums text-muted-foreground">
                         {fmtUsageBytes(t)}
                       </span>
                     )}
@@ -377,7 +377,7 @@ export function UsageExplorerCard({
                     {/* hover tooltip — the bar is a stacked DOWN+UP total, so
                         spell the split out. Reading only the total is what made
                         a 36 MB download look like 44 MB of usage. */}
-                    <span className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 hidden -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-popover px-2 py-1 text-[11px] elev-2 group-hover:block">
+                    <span className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 hidden -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-popover px-2 py-1 text-caption elev-2 group-hover:block">
                       <span className="mono block text-muted-foreground">{b.long}</span>
                       <span className="mono block tabular-nums">total {fmtUsageBytes(t)}</span>
                       <span className="mono block tabular-nums text-primary">↓ {fmtUsageBytes(userPerspective ? b.tx : b.rx)}</span>
@@ -389,7 +389,7 @@ export function UsageExplorerCard({
             </div>
               </div>
             </div>
-            <div className="mono mt-1.5 flex items-center justify-between text-[10px] text-muted-foreground">
+            <div className="mono mt-1.5 flex items-center justify-between text-micro text-muted-foreground">
               <span>{buckets[0]?.long}</span>
               <span className="hidden sm:inline">peak {fmtUsageBytes(peak)}</span>
               <span>{buckets.length > 1 ? buckets[buckets.length - 1]?.long : ""}</span>
@@ -398,7 +398,7 @@ export function UsageExplorerCard({
         )}
 
         {active && (
-          <div className="grid grid-cols-2 gap-2 border-t border-border/60 bg-primary/5 px-3 py-2 text-[11px] sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 border-t border-border/60 bg-primary/5 px-3 py-2 text-caption sm:grid-cols-4">
             <Detail label="Bucket" value={active.long} />
             <Detail label="Total" value={fmtUsageBytes(active.rx + active.tx)} />
             <Detail label="Download" value={fmtUsageBytes(userPerspective ? active.tx : active.rx)} />
@@ -408,7 +408,7 @@ export function UsageExplorerCard({
       </div>
 
       <div className="mt-4 overflow-hidden rounded-lg border border-border/60">
-        <div className="flex items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-2 text-[11px] font-medium text-muted-foreground">
+        <div className="flex items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-2 text-caption font-medium text-muted-foreground">
           <CalendarDays className="h-3.5 w-3.5" /> Month-by-month
         </div>
         <div className="divide-y divide-border/50">
@@ -428,16 +428,16 @@ export function UsageExplorerCard({
                   isOn ? "bg-primary/10" : ""
                 }`}
               >
-                <span className="mono text-[11px]">{monthLabel(m.month)}</span>
+                <span className="mono text-caption">{monthLabel(m.month)}</span>
                 <div className="h-2 overflow-hidden rounded-full bg-muted">
                   <div
                     className={`h-full rounded-full transition-all duration-500 ${isOn ? "bg-primary" : "bg-primary/70"}`}
                     style={{ width: `${(t / maxMonth) * 100}%` }}
                   />
                 </div>
-                <span className="mono text-right text-[11px] tabular-nums">
+                <span className="mono text-right text-caption tabular-nums">
                   {fmtUsageBytes(t)}
-                  <span className="block text-[10px] text-muted-foreground">
+                  <span className="block text-micro text-muted-foreground">
                     ↓ {fmtUsageBytes(userPerspective ? m.tx : m.rx)} · ↑ {fmtUsageBytes(userPerspective ? m.rx : m.tx)}
                   </span>
                 </span>
@@ -463,7 +463,7 @@ function LegendDot({ className, label }: { className: string; label: string }) {
 function Detail({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <div className="truncate text-[10px] font-medium text-muted-foreground">{label}</div>
+      <div className="truncate text-micro font-medium text-muted-foreground">{label}</div>
       <div className="mono truncate tabular-nums">{value}</div>
     </div>
   );
@@ -482,7 +482,7 @@ function MiniStat({
         <Icon className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">{label}</span>
       </div>
       <div className="mt-1 font-display text-lg tabular-nums">{value}</div>
-      {sub && <div className="mt-0.5 text-[11px] text-muted-foreground tabular-nums">{sub}</div>}
+      {sub && <div className="mt-0.5 text-caption text-muted-foreground tabular-nums">{sub}</div>}
     </div>
   );
 }

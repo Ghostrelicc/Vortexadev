@@ -52,7 +52,7 @@ export function LastConnectedCard({
       icon={Server}
       title={liveRows.length > 1 ? `Connected nodes (${liveRows.length})` : "Last connected node"}
       subtitle={
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-caption text-muted-foreground">
           {online ? "Current session" : shown.length ? "Most recent session" : "No sessions yet"}
         </span>
       }
@@ -64,8 +64,8 @@ export function LastConnectedCard({
           variant="outline"
           className={
             online
-              ? "gap-1 rounded-md border-success/30 bg-success/5 px-1.5 py-0.5 text-[10px] font-medium text-success"
-              : "gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+              ? "gap-1 rounded-md border-success/30 bg-success/5 px-1.5 py-0.5 text-micro font-medium text-success"
+              : "gap-1 rounded-md px-1.5 py-0.5 text-micro font-medium text-muted-foreground"
           }
         >
           {online ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
@@ -97,20 +97,20 @@ function SessionRow({ row }: { row: PresenceRow }) {
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <Server className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          <span className="mono truncate text-[13px] font-semibold">
+          <span className="mono truncate text-body-sm font-semibold">
             {row.onlineNodeId ?? row.nodeId}
           </span>
           {row.estimated ? (
             <Badge
               variant="outline"
-              className="shrink-0 border-warning/40 px-1 py-0 text-[10px] text-warning"
+              className="shrink-0 border-warning/40 px-1 py-0 text-micro text-warning"
             >
               est.
             </Badge>
           ) : null}
         </div>
         <span
-          className={`mono shrink-0 text-[11px] font-medium tabular-nums ${
+          className={`mono shrink-0 text-caption font-medium tabular-nums ${
             live ? "text-success" : "text-muted-foreground"
           }`}
         >
@@ -147,11 +147,11 @@ function Detail({
 }) {
   return (
     <div className={`min-w-0 ${className ?? ""}`}>
-      <dt className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+      <dt className="flex items-center gap-1 text-micro font-medium uppercase tracking-wide text-muted-foreground">
         {Icon && <Icon className="h-3 w-3 shrink-0" />}
         <span className="truncate">{label}</span>
       </dt>
-      <dd className="mono mt-0.5 truncate text-[12px] text-foreground" title={value}>
+      <dd className="mono mt-0.5 truncate text-meta text-foreground" title={value}>
         {value}
       </dd>
     </div>

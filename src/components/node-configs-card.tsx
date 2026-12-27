@@ -43,6 +43,7 @@ import {
   DEFAULT_CONGESTION,
   DEFAULT_MUX_CONCURRENCY,
   DEFAULT_SNIFF_DEST,
+  DOMAIN_STRATEGIES,
   FEATURE_TOGGLES,
   FEATURE_TOGGLE_LABEL,
   FINGERPRINTS,
@@ -52,6 +53,8 @@ import {
   SNIFF_PROTOCOLS,
   SOCKOPT_MODES,
   SOCKOPT_MODE_LABEL,
+  TLS_CURVE_OPTIONS,
+  TPROXY_MODES,
   TRANSPORT_LABEL,
   XHTTP_MODES,
   XHTTP_MODE_LABEL,
@@ -95,6 +98,7 @@ import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
 import { copyForNode, mergeLinkedProfile } from "@/lib/config-sync";
 import { ProfileCertificate } from "@/components/profile-certificate";
 import { XraySettingControls } from "@/components/xray-setting-controls";
+import type { TrafficShape } from "@/lib/global-xray-settings";
 
 export function domainOptionsFor(row: NodeRow, security: ConfigSecurity): NodeDomainOption[] {
   const root = row.vpnDomain || "";
@@ -176,6 +180,16 @@ function blank(row: NodeRow, existing: NodeConfig[]): NodeConfig {
     grpcMultiMode: true,
     vlessEncryption: "",
     vlessDecryption: "",
+    vlessDisableFlow: false,
+    vlessTestseed: [],
+    tlsMaxVersion: "default",
+    tlsCipherSuites: "",
+    tlsMasterKeyLog: "",
+    tlsCurvePreferences: [],
+    tlsDisableSystemRoot: "default",
+    realityMasterKeyLog: "",
+    realityLimitFallbackUpload: null,
+    realityLimitFallbackDownload: null,
     sniffingMode: "default",
     sniffingDestOverride: [...DEFAULT_SNIFF_DEST],
     sniffingMetadataOnly: "default",
@@ -184,12 +198,24 @@ function blank(row: NodeRow, existing: NodeConfig[]): NodeConfig {
     sniffingIpsExcluded: [],
     sockoptMode: "default",
     sockoptTcpFastOpen: "default",
+    sockoptTcpNoDelay: "default",
+    sockoptTcpMptcp: "default",
     sockoptTcpCongestion: "",
     sockoptTcpKeepAliveIdle: null,
     sockoptTcpKeepAliveInterval: null,
     sockoptAcceptProxyProtocol: "default",
     sockoptTcpWindowClamp: null,
     sockoptTcpUserTimeout: null,
+    sockoptTcpMaxSeg: null,
+    sockoptMark: null,
+    sockoptTproxy: "off",
+    sockoptPenetrate: "default",
+    sockoptV6Only: "default",
+    sockoptInterface: "",
+    sockoptDialerProxy: "",
+    sockoptDomainStrategy: "",
+    sockoptTrustedXForwardedFor: [],
+    sockoptCustom: [],
     allocateStrategy: "default",
     allocateRefresh: null,
     allocateConcurrency: null,
@@ -464,6 +490,43 @@ function TriSelect({
   );
 }
 
+function ShapeInput({ label, value, onChange, error }: {
+  label: string;
+  value: TrafficShape | null | undefined;
+  onChange: (next: TrafficShape | null) => void;
+  error?: React.ReactNode;
+}) {
+  const enabled = value != null;
+  const row = value ?? { afterBytes: 1048576, bytesPerSec: 1048576, burstBytesPerSec: 2097152 };
+  const update = (key: keyof TrafficShape, raw: string) =>
+    onChange({ ...row, [key]: Math.max(0, Math.floor(Number(raw) || 0)) });
+  return (
+    <div className="space-y-2 rounded-lg border border-border/60 bg-background/50 p-3">
+      <label className="flex items-center gap-2 text-xs font-medium">
+        <Switch checked={enabled} onCheckedChange={(on) => onChange(on ? row : null)} aria-label={label} />
+        {label}
+      </label>
+      {enabled && (
+        <div className="grid gap-2 sm:grid-cols-3">
+          <Field label="After bytes">
+            <Input type="number" min={0} max={1000000000000} value={row.afterBytes}
+              onChange={(event) => update("afterBytes", event.target.value)} className="bg-background font-mono" />
+          </Field>
+          <Field label="Bytes / sec">
+            <Input type="number" min={1} max={100000000000} value={row.bytesPerSec}
+              onChange={(event) => update("bytesPerSec", event.target.value)} className="bg-background font-mono" />
+          </Field>
+          <Field label="Burst / sec">
+            <Input type="number" min={1} max={100000000000} value={row.burstBytesPerSec}
+              onChange={(event) => update("burstBytesPerSec", event.target.value)} className="bg-background font-mono" />
+          </Field>
+        </div>
+      )}
+      {error}
+    </div>
+  );
+}
+
 function SniffDestPicker({
   value,
   onChange,
@@ -553,6 +616,19 @@ function NodeConfigDialog({
   const selectedAccount = eligibleAccounts.find((account) => account.id === assignmentId);
   const [transportJson, setTransportJson] = useState(() => JSON.stringify(initial.advancedTransport ?? {}, null, 2));
   const [transportJsonError, setTransportJsonError] = useState("");
+  const [sockoptJson, setSockoptJson] = useState(() => JSON.stringify(initial.sockoptCustom ?? [], null, 2));
+  const [sockoptJsonError, setSockoptJsonError] = useState("");
+  const editSockoptJson = (value: string) => {
+    setSockoptJson(value);
+    try {
+      const parsed = JSON.parse(value || "[]");
+      if (!Array.isArray(parsed)) throw new Error("Custom sockopt must be a JSON array");
+      set("sockoptCustom", parsed);
+      setSockoptJsonError("");
+    } catch (error) {
+      setSockoptJsonError(error instanceof Error ? error.message : "Invalid custom sockopt JSON");
+    }
+  };
   const editTransportJson = (value: string) => {
     setTransportJson(value);
     try {
@@ -662,6 +738,7 @@ function NodeConfigDialog({
     selectedNodes.some((node) => globalProfileTargets(profile, node.id, node.uuid))) : siblings);
   const selectionError = global && c.enabled && !selectedNodes.length ? "Select at least one available node." : "";
   if (transportJsonError) errors.advancedTransport = transportJsonError;
+  if (sockoptJsonError && (c.sockoptMode ?? "default") === "custom") errors.sockoptCustom = sockoptJsonError;
   if (encOn && c.vlessDecryption === PROFILE_SECRET_STORED && c.vlessEncryption !== initial.vlessEncryption) {
     errors.vlessDecryption = "Enter a matching server token or generate a new pair";
   }
@@ -701,7 +778,7 @@ function NodeConfigDialog({
   const reality = c.security === "reality";
   const ports = portOptions(c.security);
   const sniffOff = (c.sniffingMode ?? "default") === "off";
-  const customSockopt = (c.sockoptMode ?? "default") === "custom";
+  const sockoptCustomOn = (c.sockoptMode ?? "default") === "custom";
   const allocateOn = (c.allocateStrategy ?? "default") !== "default";
   const xmuxAvailable = c.transport === "xhttp" && c.protocol !== "vmess";
   const xmuxOn = xmuxAvailable && c.xmuxMode === "on";
@@ -972,7 +1049,7 @@ function NodeConfigDialog({
             variant={index === step ? "secondary" : "ghost"} aria-current={index === step ? "step" : undefined}
             className="min-w-0 gap-1 rounded-lg px-1 text-xs sm:gap-2 sm:px-3" disabled={busy}
             onClick={() => goToStep(index)}>
-            <span className="hidden size-5 shrink-0 place-items-center rounded-full border border-current/30 text-[10px] sm:grid">{index + 1}</span>
+            <span className="hidden size-5 shrink-0 place-items-center rounded-full border border-current/30 text-micro sm:grid">{index + 1}</span>
             <span className="truncate">{label}</span>
           </Button>)}
         </nav>
@@ -1126,6 +1203,49 @@ function NodeConfigDialog({
               </div>
               <Switch checked={c.enabled} onCheckedChange={(v) => set("enabled", v)} aria-label="Enabled" />
             </div>
+            {c.protocol === "vless" && (
+              <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3 sm:col-span-2">
+                <div>
+                  <Label className="font-medium">VLESS flow &amp; testseed</Label>
+                  <p className="text-xs text-muted-foreground">
+                    XTLS Vision is offered on raw TCP TLS / REALITY listeners. Suppress flow removes it from this profile’s clients and links.
+                  </p>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <Label>Suppress VLESS flow</Label>
+                  <Switch
+                    aria-label="Suppress VLESS flow"
+                    checked={c.vlessDisableFlow === true}
+                    onCheckedChange={(v) => set("vlessDisableFlow", v)}
+                  />
+                </div>
+                <Field label="testseed (4 whole numbers; 2nd and 4th above zero)" error={err("vlessTestseed")}>
+                  <div className="grid grid-cols-4 gap-2">
+                    {[0, 1, 2, 3].map((index) => (
+                      <Input
+                        key={index}
+                        aria-label={`VLESS testseed ${index + 1}`}
+                        type="number"
+                        min={0}
+                        max={2147483647}
+                        placeholder={String(index)}
+                        className="bg-background font-mono"
+                        value={(c.vlessTestseed ?? [])[index] ?? ""}
+                        onChange={(event) => {
+                          const next = [0, 1, 2, 3].map((slot) =>
+                            slot === index ? Math.max(0, Math.floor(Number(event.target.value) || 0)) : Number((c.vlessTestseed ?? [])[slot] ?? 0),
+                          );
+                          set("vlessTestseed", event.target.value === "" && next.every((value) => value === 0) ? [] : next);
+                        }}
+                      />
+                    ))}
+                  </div>
+                  <div className="mt-1 flex justify-end">
+                    <Button type="button" size="sm" variant="ghost" className="h-7" onClick={() => set("vlessTestseed", [])}>Clear testseed</Button>
+                  </div>
+                </Field>
+              </div>
+            )}
           </section>
 
           </div>}
@@ -1253,10 +1373,9 @@ function NodeConfigDialog({
                 )}
               </div>
             )}
-            {(c.security === "tls" || reality) && <details className="rounded-lg border bg-background/55 p-3"
-              open={touched && Object.keys(errors).some((key) => /^(tls|ech)/.test(key)) ? true : undefined}>
-              <summary className="cursor-pointer text-sm font-medium">Advanced transport security</summary>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {(c.security === "tls" || reality) && <section className="space-y-3 rounded-lg border bg-background/55 p-3">
+              <h3 className="text-sm font-semibold">Transport security</h3>
+              <div className="grid gap-3 sm:grid-cols-2">
             {(c.security === "tls" || reality) && (
               <Field label="Fingerprint">
                 <Select value={c.fingerprint || "chrome"} onValueChange={(v) => set("fingerprint", v)}>
@@ -1290,8 +1409,27 @@ function NodeConfigDialog({
                       </SelectContent>
                     </Select>
                   </Field>
+                  <Field label="Maximum listener TLS" error={err("tlsMaxVersion")}>
+                    <Select value={c.tlsMaxVersion || "default"} onValueChange={(v) => set("tlsMaxVersion", v as NodeConfig["tlsMaxVersion"])}>
+                      <SelectTrigger aria-label="Maximum listener TLS"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="default">Default (TLS 1.3)</SelectItem>
+                        <SelectItem value="1.2">TLS 1.2</SelectItem>
+                        <SelectItem value="1.3">TLS 1.3</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
                   <Field label="Reject unknown SNI">
                     <TriSelect label="Reject unknown SNI" value={c.tlsRejectUnknownSni ?? "default"} onChange={(v) => set("tlsRejectUnknownSni", v)} />
+                  </Field>
+                  <Field label="TLS cipher suites" error={err("tlsCipherSuites")}>
+                    <Input aria-label="TLS cipher suites" className="bg-background font-mono" maxLength={2048}
+                      placeholder="TLS1.2 cipher list (colon separated)"
+                      value={c.tlsCipherSuites ?? ""} onChange={(e) => set("tlsCipherSuites", e.target.value.trim())} />
+                  </Field>
+                  <Field label="TLS master key log" error={err("tlsMasterKeyLog")}>
+                    <Input aria-label="TLS master key log" className="bg-background font-mono" placeholder="/var/log/xray/tls-key.log"
+                      value={c.tlsMasterKeyLog ?? ""} onChange={(e) => set("tlsMasterKeyLog", e.target.value.trim())} />
                   </Field>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -1302,6 +1440,27 @@ function NodeConfigDialog({
                     <Input aria-label="Client certificate pin" className="font-mono" placeholder="SHA-256 in hex, separated by commas"
                       value={c.tlsCertificatePin ?? ""} onChange={(e) => set("tlsCertificatePin", e.target.value.trim())} />
                   </Field>
+                  <Field label="Client: ignore system root CAs">
+                    <TriSelect label="Client disable system root CAs" value={c.tlsDisableSystemRoot ?? "default"} onChange={(v) => set("tlsDisableSystemRoot", v)} />
+                  </Field>
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label>TLS curve preferences</Label>
+                    <div className="flex flex-wrap gap-2">
+                      {TLS_CURVE_OPTIONS.map((curve) => {
+                        const selected = (c.tlsCurvePreferences ?? []).includes(curve);
+                        return (
+                          <button key={curve} type="button"
+                            onClick={() => set("tlsCurvePreferences", selected
+                              ? (c.tlsCurvePreferences ?? []).filter((item) => item !== curve)
+                              : [...(c.tlsCurvePreferences ?? []), curve])}
+                            className={`rounded-md border px-2.5 py-1 font-mono text-xs ${selected ? "border-primary bg-primary/10 text-primary" : "border-border/60 text-muted-foreground"}`}>
+                            {curve}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {err("tlsCurvePreferences")}
+                  </div>
                 </div>
                 <p className="text-xs text-muted-foreground">Listener TLS controls apply to dedicated ports. The shared HTTPS frontend manages TLS on shared ports.</p>
                 <Field label="Encrypted Client Hello (ECH)" error={err("echMode")}>
@@ -1340,7 +1499,7 @@ function NodeConfigDialog({
               </div>
             )}
               </div>
-            </details>}
+            </section>}
           {reality && (
               <section className="space-y-4 rounded-xl border border-primary/25 bg-primary/5 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1379,6 +1538,16 @@ function NodeConfigDialog({
                     <Input type="number" min={0} max={300000} value={c.realityMaxTimeDiff ?? ""} placeholder="0 (off)"
                       aria-label="Maximum REALITY clock difference" onChange={(e) => set("realityMaxTimeDiff", e.target.value === "" ? null : Number(e.target.value))} />
                   </Field>
+                  <Field label="REALITY master key log" error={err("realityMasterKeyLog")}>
+                    <Input aria-label="REALITY master key log" className="bg-background font-mono" placeholder="/var/log/xray/reality-key.log"
+                      value={c.realityMasterKeyLog ?? ""} onChange={(e) => set("realityMasterKeyLog", e.target.value.trim())} />
+                  </Field>
+                  <div className="space-y-2 sm:col-span-2">
+                    <ShapeInput label="Limit fallback upload" value={c.realityLimitFallbackUpload}
+                      onChange={(value) => set("realityLimitFallbackUpload", value)} error={err("realityLimitFallbackUpload")} />
+                    <ShapeInput label="Limit fallback download" value={c.realityLimitFallbackDownload}
+                      onChange={(value) => set("realityLimitFallbackDownload", value)} error={err("realityLimitFallbackDownload")} />
+                  </div>
                   <Field label="Dest (host:port)" error={err("realityDest")}>
                     <Input aria-label="REALITY dest" value={c.realityDest ?? ""} onChange={(e) => { set("realityDest", e.target.value.trim().toLowerCase()); setDestError(""); }} className="font-mono" />
                     {destError && <p className="text-xs text-destructive">{destError}</p>}
@@ -1405,10 +1574,9 @@ function NodeConfigDialog({
             <div>
               <h3 className="text-sm font-semibold">Transport options</h3>
             </div>
-            <details className="rounded-lg border border-border/60 bg-background/50 p-3"
-              open={errors.advancedTransport ? true : undefined}>
-              <summary className="cursor-pointer text-sm font-medium">Advanced Xray settings</summary>
-              <div className="mt-3 space-y-2">
+            <section className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
+              <h4 className="text-sm font-medium">Advanced Xray settings</h4>
+              <div className="space-y-2">
                 {c.transport === "tcp" && c.security !== "ntls" && !sharesFront(c) && (
                   <div className="flex flex-wrap gap-2">
                     {!c.advancedTransport?.shared?.finalmask && <Button type="button" size="sm" variant="outline"
@@ -1455,8 +1623,8 @@ function NodeConfigDialog({
                 {!transportJsonError && <XraySettingControls transport={c.transport} security={c.security}
                   sharedFrontend={sharesFront(c)} value={c.advancedTransport ?? {}}
                   onChange={(value) => editTransportJson(JSON.stringify(value, null, 2))} />}
-                <details className="space-y-2" open={transportJsonError ? true : undefined}>
-                <summary className="cursor-pointer text-sm font-medium">Raw transport JSON ({transportSchema[c.transport].settings})</summary>
+                <div className="space-y-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Raw transport JSON ({transportSchema[c.transport].settings})</h4>
                 <Textarea aria-label="Advanced Xray transport JSON" value={transportJson} onChange={(event) => editTransportJson(event.target.value)}
                   maxLength={transportObjectLimit * 2} spellCheck={false} className="min-h-44 font-mono text-xs" />
                 {errors.advancedTransport && <p className="text-xs text-destructive">{errors.advancedTransport}</p>}
@@ -1474,9 +1642,9 @@ function NodeConfigDialog({
                   const fields = Object.keys(transportSchema[c.transport][direction]);
                   return fields.length > 0 && <p key={direction} className="break-words text-xs text-muted-foreground"><code className="text-foreground">{direction}</code> · {fields.join(", ")}</p>;
                 })}
-                </details>
+                </div>
               </div>
-            </details>
+            </section>
             <div className="grid gap-3 sm:grid-cols-2">
               {c.transport === "ws" && (
                 <Field label="WebSocket heartbeat (seconds)" error={err("wsHeartbeatPeriod")}>
@@ -1539,9 +1707,8 @@ function NodeConfigDialog({
             </div>
           </section>
 
-          <details className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4"
-            open={touched && Object.keys(errors).some((key) => /^(sniffing|sockopt|allocate)/.test(key)) ? true : undefined}>
-            <summary className="cursor-pointer text-sm font-semibold">Sniffing, socket options, and allocation</summary>
+          <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">
+            <h3 className="text-sm font-semibold">Sniffing, socket options, and allocation</h3>
             <div className="space-y-3 rounded-lg border border-border/60 bg-background/50 p-3">
               <div>
                 <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Sniffing</h4>
@@ -1630,7 +1797,7 @@ function NodeConfigDialog({
                   </SelectContent>
                 </Select>
               </Field>
-              {customSockopt && (
+              {sockoptCustomOn && (
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="TCP Fast Open">
                     <TriSelect
@@ -1638,6 +1805,12 @@ function NodeConfigDialog({
                       value={c.sockoptTcpFastOpen ?? "default"}
                       onChange={(v) => set("sockoptTcpFastOpen", v)}
                     />
+                  </Field>
+                  <Field label="TCP no-delay">
+                    <TriSelect label="TCP no-delay" value={c.sockoptTcpNoDelay ?? "default"} onChange={(v) => set("sockoptTcpNoDelay", v)} />
+                  </Field>
+                  <Field label="Multipath TCP">
+                    <TriSelect label="Multipath TCP" value={c.sockoptTcpMptcp ?? "default"} onChange={(v) => set("sockoptTcpMptcp", v)} />
                   </Field>
                   <Field label="Accept proxy protocol">
                     <TriSelect
@@ -1650,6 +1823,29 @@ function NodeConfigDialog({
                         Shared-front configs always keep acceptProxyProtocol on for the fallback.
                       </p>
                     )}
+                  </Field>
+                  <Field label="Penetrate">
+                    <TriSelect label="Penetrate" value={c.sockoptPenetrate ?? "default"} onChange={(v) => set("sockoptPenetrate", v)} />
+                  </Field>
+                  <Field label="IPv6 only">
+                    <TriSelect label="IPv6 only" value={c.sockoptV6Only ?? "default"} onChange={(v) => set("sockoptV6Only", v)} />
+                  </Field>
+                  <Field label="TPROXY mode">
+                    <Select value={c.sockoptTproxy ?? "off"} onValueChange={(v) => set("sockoptTproxy", v as NodeConfig["sockoptTproxy"])}>
+                      <SelectTrigger aria-label="TPROXY mode" className="bg-background"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {TPROXY_MODES.map((mode) => <SelectItem key={mode} value={mode}>{mode}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="Domain strategy">
+                    <Select value={c.sockoptDomainStrategy || "default"} onValueChange={(v) => set("sockoptDomainStrategy", v === "default" ? "" : v)}>
+                      <SelectTrigger aria-label="Sockopt domain strategy" className="bg-background"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="default">Default</SelectItem>
+                        {DOMAIN_STRATEGIES.map((mode) => <SelectItem key={mode} value={mode}>{mode}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
                   </Field>
                   <Field label="TCP congestion" error={err("sockoptTcpCongestion")}>
                     <Input
@@ -1708,6 +1904,41 @@ function NodeConfigDialog({
                       className="bg-background font-mono"
                     />
                   </Field>
+                  <Field label="TCP max segment" error={err("sockoptTcpMaxSeg")}>
+                    <Input aria-label="TCP max segment" type="number" min={536} max={8960} value={c.sockoptTcpMaxSeg ?? ""}
+                      onChange={(e) => set("sockoptTcpMaxSeg", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder="Blank = Xray default" className="bg-background font-mono" />
+                  </Field>
+                  <Field label="SO_MARK" error={err("sockoptMark")}>
+                    <Input aria-label="Socket mark" type="number" min={0} max={2147483647} value={c.sockoptMark ?? ""}
+                      onChange={(e) => set("sockoptMark", e.target.value === "" ? null : Number(e.target.value))}
+                      placeholder="Blank = off" className="bg-background font-mono" />
+                  </Field>
+                  <Field label="Network interface" error={err("sockoptInterface")}>
+                    <Input aria-label="Network interface" value={c.sockoptInterface ?? ""} maxLength={64}
+                      onChange={(e) => set("sockoptInterface", e.target.value.trim())} placeholder="eth0" className="bg-background font-mono" />
+                  </Field>
+                  <Field label="Dialer proxy tag" error={err("sockoptDialerProxy")}>
+                    <Input aria-label="Dialer proxy" value={c.sockoptDialerProxy ?? ""} maxLength={64}
+                      onChange={(e) => set("sockoptDialerProxy", e.target.value.trim())} placeholder="proxy-out" className="bg-background font-mono" />
+                  </Field>
+                  <div className="sm:col-span-2">
+                    <ListTextarea
+                      label="Trusted X-Forwarded-For proxies"
+                      ariaLabel="Trusted X-Forwarded-For proxies"
+                      value={c.sockoptTrustedXForwardedFor ?? []}
+                      onChange={(v) => set("sockoptTrustedXForwardedFor", v)}
+                      placeholder={"127.0.0.1\n10.0.0.0/8"}
+                      error={err("sockoptTrustedXForwardedFor")}
+                    />
+                  </div>
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label>Custom socket options (JSON)</Label>
+                    <Textarea aria-label="Custom socket options JSON" value={sockoptJson} onChange={(event) => editSockoptJson(event.target.value)}
+                      spellCheck={false} className="min-h-28 bg-background font-mono text-xs"
+                      placeholder={'[{"level":6,"opt":31,"type":"int","value":3}]'} />
+                    {err("sockoptCustom")}
+                  </div>
                 </div>
               )}
             </div>
@@ -1766,7 +1997,7 @@ function NodeConfigDialog({
                 )}
               </div>
             </div>
-          </details>
+          </section>
 
           {c.transport !== "xhttp" ? (
             <section className="space-y-4 rounded-xl border border-border/70 bg-muted/10 p-4">

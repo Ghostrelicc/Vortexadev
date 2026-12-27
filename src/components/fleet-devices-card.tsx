@@ -147,7 +147,7 @@ export function FleetDevicesCard({
                   <span className="mono text-xs text-muted-foreground">{g.nodeId}</span>
                 )}
                 {g.node && cityLabel(g.node.city, g.node.seq) && (
-                  <span className="text-[10px] font-medium text-muted-foreground">
+                  <span className="text-micro font-medium text-muted-foreground">
                     {g.node.country} · {cityLabel(g.node.city, g.node.seq)}
                   </span>
                 )}
@@ -164,14 +164,14 @@ export function FleetDevicesCard({
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span className="mono truncate text-xs">{r.ip}</span>
                       {r.conns > 1 && (
-                        <Badge variant="outline" className="shrink-0 px-1 py-0 text-[10px] tabular-nums">
+                        <Badge variant="outline" className="shrink-0 px-1 py-0 text-micro tabular-nums">
                           ×{r.conns}
                         </Badge>
                       )}
                     </span>
                     <span className="flex shrink-0 items-center gap-1.5">
                       {(r.down !== undefined || r.up !== undefined) && (
-                        <span className="text-[10px] tabular-nums text-muted-foreground">
+                        <span className="text-micro tabular-nums text-muted-foreground">
                           <span className="text-primary">↓{formatBytes(r.down ?? 0, 1)}</span>
                           {" · "}
                           <span className="text-success">↑{formatBytes(r.up ?? 0, 1)}</span>

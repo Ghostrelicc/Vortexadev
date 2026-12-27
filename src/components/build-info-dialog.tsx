@@ -81,7 +81,7 @@ export function BuildInfoDialog() {
             </div>
             <div>
               <div className="text-sm font-semibold">Build Info</div>
-              <div className="text-[10px] font-medium text-muted-foreground">ReignovaX VPN</div>
+              <div className="text-micro font-medium text-muted-foreground">ReignovaX VPN</div>
             </div>
           </div>
           <button
@@ -105,7 +105,7 @@ export function BuildInfoDialog() {
                 {b.integrity.notice}
               </p>
               {!!b.integrity.issues?.length && (
-                <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] text-destructive/70">
+                <ul className="mt-2 list-disc space-y-0.5 pl-4 text-caption text-destructive/70">
                   {b.integrity.issues.map((i: string) => <li key={i}>{i}</li>)}
                 </ul>
               )}
@@ -237,7 +237,7 @@ function InfoTile({ icon: Icon, label, value, tint }: {
   const c = tint === "violet" ? "text-primary" : "text-destructive";
   return (
     <div className="rounded-md border border-border/50 bg-background/40 p-3">
-      <div className={`mb-1 flex items-center gap-1.5 text-[10px] font-medium ${c}`}>
+      <div className={`mb-1 flex items-center gap-1.5 text-micro font-medium ${c}`}>
         <Icon className="h-3 w-3" /> {label}
       </div>
       <div className="mono text-sm font-medium">{value}</div>
@@ -280,7 +280,7 @@ function StatChip({ icon: Icon, label, value, accent }: {
     <div className="flex items-center gap-2 rounded-md border border-border/50 bg-background/40 px-3 py-2">
       <Icon className={`h-4 w-4 ${accent}`} fill={accent.includes("amber") ? "currentColor" : "none"} />
       <div className="min-w-0">
-        <div className="text-[11px] font-medium text-muted-foreground">{label}</div>
+        <div className="text-caption font-medium text-muted-foreground">{label}</div>
         <div className="mono text-sm font-semibold tabular-nums">{value}</div>
       </div>
     </div>

@@ -457,7 +457,8 @@ function UsersPage() {
     reasonOverride?: string,
   ) {
     setGrantTarget(u);
-    const firstPlan = (plans[0] as Plan | undefined)?.id ?? "";
+    const planList = plans as Plan[];
+    const firstPlan = (planList.find((p) => p.active !== false) ?? planList[0])?.id ?? "";
     setGrant({
       track,
       mode,
@@ -735,7 +736,7 @@ function UsersPage() {
                   )}
                 >
                   {t.label}
-                  <span className="mono ml-1.5 tabular-nums text-[11px] opacity-70">{t.n}</span>
+                  <span className="mono ml-1.5 tabular-nums text-caption opacity-70">{t.n}</span>
                 </button>
               ))}
             </div>
@@ -786,7 +787,7 @@ function UsersPage() {
                   <span className="relative grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10 font-display text-xs font-semibold text-primary ring-1 ring-primary/20">
                     {initials(u.telegramName || u.telegramId || "?")}
                     {online > 0 && (
-                      <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-success ring-2 ring-card" />
+                      <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-success online-dot-glow ring-2 ring-card" />
                     )}
                   </span>
 
@@ -806,7 +807,7 @@ function UsersPage() {
                         <span
                           title={`${nodeIsLive ? "Currently on" : "Last connected via"} ${countryName(lastNode.country)} (${lastNode.id})`}
                           className={cn(
-                            "mono inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold",
+                            "mono inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-micro font-semibold",
                             nodeIsLive
                               ? "border-success/30 bg-success/10 text-success"
                               : "border-border/60 bg-muted/30 text-muted-foreground",
@@ -828,7 +829,7 @@ function UsersPage() {
                         </Badge>
                       )}
                     </div>
-                    <div className="mono mt-0.5 truncate text-[10.5px] text-muted-foreground">
+                    <div className="mono mt-0.5 truncate text-micro text-muted-foreground">
                       {u.telegramId} · Ref {u.referralCode || "—"} · {formatDate(u.joinedAt)}
                       {u.referredBy &&
                         (() => {
@@ -1063,12 +1064,37 @@ function UsersPage() {
                 type="button"
                 size="sm"
                 variant={grant.track === "prepaid" ? "default" : "outline"}
-                onClick={() => setGrant({ ...grant, track: "prepaid" })}
+                onClick={() => setGrant({
+                  ...grant,
+                  track: "prepaid",
+                  planId: grant.planId || (plans as Plan[])[0]?.id || "",
+                })}
               >
                 <Package className="mr-1 h-3.5 w-3.5" />
                 Prepaid
               </Button>
             </div>
+            {grant.track === "prepaid" && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium">
+                  Plan{" "}
+                  <span className="text-muted-foreground">(hidden plans are allowed)</span>
+                </label>
+                <select
+                  aria-label="Plan for this credit"
+                  className="h-9 w-full rounded-md border border-input bg-background px-2"
+                  value={grant.planId}
+                  onChange={(e) => setGrant({ ...grant, planId: e.target.value })}
+                >
+                  <option value="">Select plan…</option>
+                  {(plans as Plan[]).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}{p.active === false ? " (not on sale)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             {(() => {
               const w = grantTarget
                 ? (byTg.walletMap.get(grantTarget.telegramId) ?? EMPTY_WALLET)
@@ -1149,7 +1175,7 @@ function UsersPage() {
             </Button>
             <Button
               onClick={() => doGrant.mutate()}
-              disabled={doGrant.isPending || !grant.amount}
+              disabled={doGrant.isPending || !grant.amount || (grant.track === "prepaid" && !grant.planId)}
               variant={grant.mode === "deduct" ? "destructive" : "default"}
             >
               {grant.mode === "deduct" ? (
@@ -1439,7 +1465,7 @@ function RowMetric({
     <div className="min-w-14 text-right leading-tight">
       <div
         className={cn(
-          "mono text-[13px] font-semibold tabular-nums",
+          "mono text-body-sm font-semibold tabular-nums",
           accent ? "text-primary" : "text-foreground/90",
         )}
       >

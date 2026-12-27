@@ -32,7 +32,7 @@ export function ProtoUsageCard({
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h3 className="font-display text-sm font-semibold tracking-tight text-foreground">{title}</h3>
-          <p className="mt-1 text-[11px] text-muted-foreground">{subtitle}</p>
+          <p className="mt-1 text-caption text-muted-foreground">{subtitle}</p>
         </div>
         <div className="mono text-sm font-semibold tabular-nums text-primary bg-primary/5 px-2 py-1 rounded border border-primary/10">{fmt(total)}</div>
       </div>
@@ -45,13 +45,13 @@ export function ProtoUsageCard({
             <div key={r.key} className="rounded-lg border border-border bg-muted/20 p-4 transition-colors hover:border-border">
               <div className="flex items-center gap-2 mb-2">
                 <div className={`h-1.5 w-1.5 rounded-full ${r.pill}`} />
-                <div className="text-[11px] font-medium text-muted-foreground">{r.label}</div>
+                <div className="text-caption font-medium text-muted-foreground">{r.label}</div>
               </div>
               <div className={`mono text-base font-semibold tabular-nums ${bytes > 0 ? r.tone : "text-muted-foreground/50"}`}>
                 {fmt(bytes)}
               </div>
               <Progress value={share} className="mt-3 h-1" />
-              <div className="mono mt-2 text-[10px] font-medium tabular-nums text-muted-foreground/60">{share.toFixed(1)}% share</div>
+              <div className="mono mt-2 text-micro font-medium tabular-nums text-muted-foreground/60">{share.toFixed(1)}% share</div>
             </div>
           );
         })}
@@ -59,7 +59,7 @@ export function ProtoUsageCard({
 
       {services?.length ? (
         <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-border pt-4">
-          <span className="text-[11px] font-medium text-muted-foreground/60 mr-1">System health</span>
+          <span className="text-caption font-medium text-muted-foreground/60 mr-1">System health</span>
           {services.map((s) => (
             <Badge
               key={s.label}

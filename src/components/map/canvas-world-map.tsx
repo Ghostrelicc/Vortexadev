@@ -261,14 +261,14 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
 
       // ---- ocean: deep vertical gradient + soft equatorial light -----------
       const ocean = ctx.createLinearGradient(0, 0, 0, h);
-      ocean.addColorStop(0, "#15172c");
-      ocean.addColorStop(0.5, "#101225");
-      ocean.addColorStop(1, "#0c0e1d");
+      ocean.addColorStop(0, "#12161c");
+      ocean.addColorStop(0.5, "#0e1217");
+      ocean.addColorStop(1, "#0a0d11");
       ctx.fillStyle = ocean;
       ctx.fillRect(0, 0, w, h);
       const halo = ctx.createRadialGradient(w * 0.5, h * 0.5, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.6);
-      halo.addColorStop(0, "rgba(91, 103, 180, 0.20)");
-      halo.addColorStop(1, "rgba(91, 103, 180, 0)");
+      halo.addColorStop(0, "rgba(107, 158, 255, 0.16)");
+      halo.addColorStop(1, "rgba(107, 158, 255, 0)");
       ctx.fillStyle = halo;
       ctx.fillRect(0, 0, w, h);
 
@@ -308,8 +308,8 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
       };
 
       const landFill = ctx.createLinearGradient(0, oy, 0, oy + mh);
-      landFill.addColorStop(0, "#35384f");
-      landFill.addColorStop(1, "#292c42");
+      landFill.addColorStop(0, "#2a303a");
+      landFill.addColorStop(1, "#222830");
       ctx.save();
       ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
       ctx.shadowBlur = 10 / v.k;
@@ -321,13 +321,13 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
 
       // internal country borders — faint hairlines, so China/India/EU read as
       // distinct territories rather than one landmass
-      ctx.strokeStyle = "rgba(123, 128, 160, 0.45)";
+      ctx.strokeStyle = "rgba(160, 170, 186, 0.28)";
       ctx.lineWidth = 0.5 / v.k;
       tracePaths(borderUnit, false);
       ctx.stroke();
 
       // coastlines — brighter land/ocean edge
-      ctx.strokeStyle = "rgba(144, 164, 220, 0.6)";
+      ctx.strokeStyle = "rgba(107, 158, 255, 0.45)";
       ctx.lineWidth = 0.7 / v.k;
       tracePaths(coastUnit, false);
       ctx.stroke();
@@ -401,13 +401,13 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
         ctx.shadowOffsetY = 2;
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fillStyle = "#131625";
+        ctx.fillStyle = "#0e1217";
         ctx.fill();
         ctx.restore();
 
         // glass body: vertical gradient from a lifted tint to the base colour
         const body = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.45, r * 0.1, cx, cy, r);
-        body.addColorStop(0, "rgba(241, 245, 249, 0.85)");
+        body.addColorStop(0, "rgba(231, 233, 237, 0.85)");
         body.addColorStop(0.32, `${c.hex}`);
         body.addColorStop(1, `${c.hex}`);
         ctx.beginPath();
@@ -417,7 +417,7 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
 
         // crisp rim + inner hairline for that machined, premium edge
         ctx.lineWidth = isHover || isSel ? 2 : 1.3;
-        ctx.strokeStyle = isHover || isSel ? "#f1f5f9" : "rgba(23, 27, 45, 0.9)";
+        ctx.strokeStyle = isHover || isSel ? "#f1f5f9" : "rgba(10, 11, 13, 0.9)";
         ctx.stroke();
         ctx.beginPath();
         ctx.arc(cx, cy, Math.max(1, r - 1.6), 0, Math.PI * 2);
@@ -436,7 +436,7 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
 
         // count inside a cluster bubble
         if (many) {
-          ctx.fillStyle = "#1b1f33";
+          ctx.fillStyle = "#141a22";
           ctx.font = "700 10px ui-sans-serif, system-ui, sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
@@ -461,13 +461,13 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
             if (!fits(px, py, pw, ph)) { ctx.textBaseline = "alphabetic"; continue; }
           }
           labelRects.push({ x: px, y: py, w: pw, h: ph });
-          ctx.fillStyle = isHover || isSel ? "rgba(47, 52, 78, 0.95)" : "rgba(31, 35, 56, 0.8)";
+          ctx.fillStyle = isHover || isSel ? "rgba(30, 36, 46, 0.95)" : "rgba(22, 27, 34, 0.82)";
           roundRect(px, py, pw, ph, 8);
           ctx.fill();
-          ctx.strokeStyle = isHover || isSel ? `${c.hex}cc` : "rgba(105, 111, 145, 0.5)";
+          ctx.strokeStyle = isHover || isSel ? `${c.hex}cc` : "rgba(130, 140, 155, 0.45)";
           ctx.lineWidth = 1;
           ctx.stroke();
-          ctx.fillStyle = "#e8edf7";
+          ctx.fillStyle = "#e7e9ed";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillText(c.label, cx, py + ph / 2 + 0.5);
@@ -482,13 +482,13 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
       const km = Math.round(barPx * degPerPx * 111);
       const bx = 14;
       const by = h - 16;
-      ctx.strokeStyle = "rgba(220, 226, 240, 0.7)";
+      ctx.strokeStyle = "rgba(214, 220, 230, 0.7)";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(bx, by - 4); ctx.lineTo(bx, by);
       ctx.lineTo(bx + barPx, by); ctx.lineTo(bx + barPx, by - 4);
       ctx.stroke();
-      ctx.fillStyle = "rgba(220, 226, 240, 0.8)";
+      ctx.fillStyle = "rgba(214, 220, 230, 0.8)";
       ctx.font = "600 9px ui-sans-serif, system-ui, sans-serif";
       ctx.textAlign = "left";
       ctx.fillText(km >= 1000 ? `${Math.round(km / 100) / 10}k km` : `${km} km`, bx + barPx + 6, by);

@@ -68,7 +68,7 @@ export function IpStrikeAdminCard() {
         </span>
       }
       subtitle={
-        <span className="text-[11px] font-normal normal-case tracking-normal text-muted-foreground">
+        <span className="text-caption font-normal normal-case tracking-normal text-muted-foreground">
           Every live strike, its offending addresses and the time left. Actions affect only the
           selected account and address.
         </span>
@@ -122,7 +122,7 @@ export function IpStrikeAdminCard() {
                 {(row.offendingIps ?? []).map((b) => (
                   <div
                     key={b.ip}
-                    className="flex items-center gap-2 rounded border border-warning/40 bg-warning/10 px-2 py-1 text-[11px]"
+                    className="flex items-center gap-2 rounded border border-warning/40 bg-warning/10 px-2 py-1 text-caption"
                   >
                     <span className="mono">{b.ip}</span>
                     <span className="tabular-nums text-muted-foreground">{fmt(b.remainingMs)}</span>

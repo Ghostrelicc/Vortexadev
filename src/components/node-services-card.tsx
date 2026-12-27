@@ -195,7 +195,7 @@ export function NodeServicesCard({ nodeId }: { nodeId: string }) {
       meta={
         <Badge
           variant="outline"
-          className={`text-[10px] font-medium ${
+          className={`text-micro font-medium ${
             live ? "border-success/40 bg-success/10 text-success"
                  : stale ? "border-warning/40 bg-warning/10 text-warning"
                  : "text-muted-foreground"
@@ -231,7 +231,7 @@ export function NodeServicesCard({ nodeId }: { nodeId: string }) {
             </Button>
           </div>
           {showJobLog ? (
-            <pre className="mono mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border/50 bg-background/70 p-2 text-[11px] leading-relaxed text-foreground/85">
+            <pre className="mono mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border/50 bg-background/70 p-2 text-caption leading-relaxed text-foreground/85">
               {job!.log?.trim() || "Waiting for the server…"}
             </pre>
           ) : null}
@@ -379,7 +379,7 @@ function SvcRow({
           ) : null}
           {managed && present && allowed("disable") ? (
             <div className="flex items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 py-1">
-              <span className="text-[10px] font-medium text-muted-foreground">{st === "off" ? "off" : "on"}</span>
+              <span className="text-micro font-medium text-muted-foreground">{st === "off" ? "off" : "on"}</span>
               <Switch
                 checked={st !== "off"}
                 disabled={disabled}
@@ -430,7 +430,7 @@ function SvcRow({
         <div className="overflow-hidden">
           <div className="border-t border-border/50 p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="mono text-[10px] text-muted-foreground">
+              <span className="mono text-micro text-muted-foreground">
                 {logLines.length} line{logLines.length === 1 ? "" : "s"} · {agentLog ? "journalctl (live)" : "panel buffer"}
                 {logBusy ? " · refreshing" : ""}
               </span>

@@ -233,7 +233,7 @@ function ReferralsPage() {
             </div>
             <div className="flex items-center gap-3 rounded-lg border border-border/60 bg-background/60 px-3 py-2">
               <div className="text-right">
-                <div className="text-[10px] font-medium text-muted-foreground">Program</div>
+                <div className="text-micro font-medium text-muted-foreground">Program</div>
                 <div className="text-sm font-medium">
                   {toggleEnabled.isPending ? "Saving…" : program.isPending ? "Loading…" : programEnabled === undefined ? "Unavailable" : programEnabled ? "Enabled" : "Disabled"}
                 </div>

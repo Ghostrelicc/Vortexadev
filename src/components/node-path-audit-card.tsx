@@ -52,7 +52,7 @@ export function NodePathAuditCard({ row }: { row: NodeRow }) {
         icon={Route}
         title="Client paths"
         subtitle={
-          <span className="text-[10px] font-medium text-muted-foreground">
+          <span className="text-micro font-medium text-muted-foreground">
             {CLIENT_PATH_TABLE.length} defined · ws · httpupgrade · xhttp modes
           </span>
         }
@@ -108,12 +108,12 @@ export function NodePathAuditCard({ row }: { row: NodeRow }) {
               >
                 <div className="min-w-0">
                   <div className="font-mono text-xs text-foreground">{p.path}</div>
-                  <div className="text-[10px] text-muted-foreground">
+                  <div className="text-micro text-muted-foreground">
                     {p.transport}
                     {p.mode ? ` / ${p.mode}` : ""} · {p.protocol} · {p.detail}
                   </div>
                 </div>
-                <Badge variant="outline" className="shrink-0 border-amber-500/30 text-[10px] capitalize text-amber-400">
+                <Badge variant="outline" className="shrink-0 border-amber-500/30 text-micro capitalize text-amber-400">
                   {p.status}
                 </Badge>
               </div>

@@ -394,7 +394,7 @@ function CdnsPage() {
         <CardHeaderRow
           title="Endpoints"
           subtitle={
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-caption text-muted-foreground">
               Verify that each edge's origin node actually serves the paths for the xHTTP modes it advertises.
             </span>
           }
@@ -508,7 +508,7 @@ function AssignedUsers({
           className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-0.5 text-xs hover:border-primary hover:text-primary"
         >
           <span className="font-medium">{u.username}</span>
-          {u.protocol && <span className="mono text-[10px] uppercase text-muted-foreground">{u.protocol}</span>}
+          {u.protocol && <span className="mono text-micro uppercase text-muted-foreground">{u.protocol}</span>}
         </Link>
       ))}
       {users.length > limit && (

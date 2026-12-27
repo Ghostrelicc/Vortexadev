@@ -291,7 +291,7 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
       meta={
         <div className="flex flex-wrap items-center gap-2">
           {latest && (
-            <Badge variant="neutral" className="mono text-[11px]">
+            <Badge variant="neutral" className="mono text-caption">
               latest v{latest}
             </Badge>
           )}
@@ -351,14 +351,14 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
       </div>
 
       {busy && (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           Installing on selected nodes (up to 4 at a time). A failed build rolls back automatically on
           that node.
         </p>
       )}
 
       <div className="divide-y divide-border/60 rounded-lg border border-border/60">
-        <div className="hidden grid-cols-[28px_minmax(0,1fr)_120px_110px_110px] items-center gap-2 px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground sm:grid">
+        <div className="hidden grid-cols-[28px_minmax(0,1fr)_120px_110px_110px] items-center gap-2 px-3 py-2 text-micro font-semibold uppercase tracking-wider text-muted-foreground sm:grid">
           <span />
           <span>Node</span>
           <span>Running</span>
@@ -413,7 +413,7 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
                 </div>
                 {(rs?.detail || !can) && (
                   <p
-                    className={`mt-1 break-words text-[11px] ${
+                    className={`mt-1 break-words text-caption ${
                       rs?.state === "error" ? "text-destructive" : "text-muted-foreground"
                     }`}
                   >
@@ -452,7 +452,7 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
         )}
       </div>
 
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
+      <p className="text-caption leading-relaxed text-muted-foreground">
         Upgrade selected nodes here. Use each node’s Setup page to roll back Xray.
       </p>
     </SectionCard>

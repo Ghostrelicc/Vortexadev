@@ -104,7 +104,7 @@ export function RealityKeysCard() {
           </RealitySub>
 
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-muted-foreground">Updated {new Date(data.updatedAt).toLocaleString()}</span>
+            <span className="text-caption text-muted-foreground">Updated {new Date(data.updatedAt).toLocaleString()}</span>
             <Button size="sm" disabled={save.isPending} onClick={submit}>{save.isPending ? "Pushing…" : "Save settings & push to all nodes"}</Button>
           </div>
         </>

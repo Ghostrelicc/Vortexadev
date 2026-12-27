@@ -1,6 +1,7 @@
 import { BRAND_ICONS } from "@/lib/brand";
 import type { ErrorComponentProps } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Toaster } from "@/components/ui/sonner";
 import {
   Outlet,
   Link,
@@ -159,10 +160,9 @@ function RootComponent() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      {/* Toasts disabled panel-wide by request — no toast host is mounted. */}
-      {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+      {/* Action feedback (copy, restarts, bulk results). Styled by the panel tokens. */}
       <Outlet />
-
+      <Toaster />
     </QueryClientProvider>
   );
 }

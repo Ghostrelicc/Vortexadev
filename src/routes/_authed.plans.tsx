@@ -35,7 +35,12 @@ export const Route = createFileRoute("/_authed/plans")({
 { property: "og:type", content: "website" },
 { name: "twitter:card", content: "summary" }
 ] }),
-  validateSearch: (s: Record<string, unknown>) => ({ open: typeof s.open === "string" ? s.open : undefined }),
+  validateSearch: (s: Record<string, unknown>): { open?: string; new?: "1" } => {
+    const out: { open?: string; new?: "1" } = {};
+    if (typeof s.open === "string") out.open = s.open;
+    if (s.new === "1") out.new = "1";
+    return out;
+  },
   component: PlansPage,
 });
 
@@ -79,6 +84,11 @@ function PlansPage() {
     const found = data.find((p) => p.id === search.open);
     if (found) setViewing(found);
   }, [search.open, data]);
+  useEffect(() => {
+    if (search.new !== "1") return;
+    setEditing(null);
+    setOpen(true);
+  }, [search.new]);
   const qc = useQueryClient();
 
   const remove = useMutation({
@@ -545,7 +555,7 @@ function PlanCdnPicker({ types, value, onChange }: { types: ("ssh" | "xray")[]; 
             >
               <span>{cdn.name || cdn.address || cdn.id}</span>
               {tags.length > 0 && (
-                <span className={`text-[10px] opacity-70`}>
+                <span className={`text-micro opacity-70`}>
                   {tags.join(" · ")}
                 </span>
               )}
@@ -656,7 +666,7 @@ function PlanDetailDialog({ plan, onOpenChange, onEdit }: { plan: Plan | null; o
               <div className="p-4 text-sm text-muted-foreground text-center">No log entries reference this plan.</div>
             ) : planLogs.slice(0, 100).map((l) => (
               <div key={l.id} className="p-2 text-xs flex items-start gap-2">
-                <Badge variant="outline" className="text-[10px] shrink-0">{l.level}</Badge>
+                <Badge variant="outline" className="text-micro shrink-0">{l.level}</Badge>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
                     <span>{new Date(l.ts).toLocaleString()}</span>

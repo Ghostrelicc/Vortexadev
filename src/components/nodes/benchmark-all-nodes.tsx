@@ -79,14 +79,14 @@ export function BenchmarkAllNodesPanel({ nodes }: { nodes: NodeRow[] }) {
           <h3 className="flex items-center gap-2 font-display text-sm text-foreground">
             <Gauge className="h-4 w-4 shrink-0 text-primary" /> Benchmark all nodes
           </h3>
-          <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground sm:truncate">
+          <p className="mt-0.5 text-caption leading-snug text-muted-foreground sm:truncate">
             Latency, throughput and a live CPU/RAM/disk sample, one node at a time.
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <div className="hidden gap-1 sm:flex">
             {(["light", "standard", "thorough"] as const).map((p) => (
-              <Button key={p} size="sm" variant={preset === p ? "secondary" : "ghost"} className="h-7 px-2 text-[11px]" disabled={running} onClick={() => setPreset(p)}>
+              <Button key={p} size="sm" variant={preset === p ? "secondary" : "ghost"} className="h-7 px-2 text-caption" disabled={running} onClick={() => setPreset(p)}>
                 {p}
               </Button>
             ))}
@@ -104,7 +104,7 @@ export function BenchmarkAllNodesPanel({ nodes }: { nodes: NodeRow[] }) {
             const r = rows[n.id];
             if (!r) return null;
             return (
-              <div key={n.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-1.5 text-[11px] sm:flex">
+              <div key={n.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-1.5 text-caption sm:flex">
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className="shrink-0"><CountryFlag code={n.country} /></span>
                   <span className="mono min-w-0 truncate text-foreground">{n.tag || n.id}</span>
@@ -123,7 +123,7 @@ export function BenchmarkAllNodesPanel({ nodes }: { nodes: NodeRow[] }) {
           })}
         </div>
       )}
-      <p className="mt-2 text-[10.5px] text-muted-foreground">
+      <p className="mt-2 text-micro text-muted-foreground">
         Serving budget updates automatically from these results — nothing here is estimated.
       </p>
     </Card>

@@ -202,7 +202,7 @@ function LivePage() {
       {/* Per-node online strip */}
       <section className="space-y-4">
         <SectionRule label="Sessions by node">
-            <span className="mono text-[10px] font-medium tabular-nums text-muted-foreground">
+            <span className="mono text-micro font-medium tabular-nums text-muted-foreground">
               {byNode.length} node{byNode.length === 1 ? "" : "s"}
             </span>
         </SectionRule>
@@ -264,11 +264,11 @@ function LivePage() {
                             <SmoothText>{String(a.users.size)}</SmoothText>
                           </StatValue>
                           <span className="stat-label">online</span>
-                          <span className="mono ml-auto rounded-full border border-border/60 bg-muted/20 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                          <span className="mono ml-auto rounded-full border border-border/60 bg-muted/20 px-1.5 py-0.5 text-micro tabular-nums text-muted-foreground">
                             {a.ips.size} IP{a.ips.size === 1 ? "" : "s"}
                           </span>
                         </div>
-                        <div className="mono mt-1 flex items-center gap-2.5 text-[11px] text-muted-foreground">
+                        <div className="mono mt-1 flex items-center gap-2.5 text-caption text-muted-foreground">
                           <span className="inline-flex items-center gap-1">
                             <ArrowDown className="h-3 w-3 text-success" />
                             <SmoothText>{fmtBps(a.down)}</SmoothText>
@@ -278,7 +278,7 @@ function LivePage() {
                             <SmoothText>{fmtBps(a.up)}</SmoothText>
                           </span>
                         </div>
-                        <span className="mt-1.5 inline-block text-[10px] font-medium text-primary/80 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                        <span className="mt-1.5 inline-block text-micro font-medium text-primary/80 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
                           Open node →
                         </span>
                       </div>
@@ -370,7 +370,7 @@ function LivePage() {
                           ↓ <SmoothText>{fmtBps(r.downBps ?? 0)}</SmoothText> · ↑{" "}
                           <SmoothText>{fmtBps(r.upBps ?? 0)}</SmoothText>
                           {shared && (
-                            <span className="ml-1 text-[10px] font-medium text-muted-foreground">
+                            <span className="ml-1 text-micro font-medium text-muted-foreground">
                               (shared)
                             </span>
                           )}

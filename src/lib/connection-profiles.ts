@@ -11,6 +11,7 @@
 // vmess:// / trojan:// / ssh:// strings.
 
 import type { Account, ConnectionProfile } from "@/lib/api";
+import { getCachedGlobalXraySettings } from "@/lib/global-xray-settings";
 import { ALPN_OPTIONS, FINGERPRINTS, buildConfigLink, buildConfigOutbound, configLabel, managedReverse, effectiveHost, effectiveSni, normalizeConfig, type ConfigProtocol, type ConfigXhttpMode } from "@/lib/node-configs";
 import { accountConfigIds, listNodeConfigs } from "@/lib/node-configs-store";
 import { REAL_PATHS, XHTTP_MODE_PATHS } from "@/lib/client-paths";
@@ -245,7 +246,10 @@ function xrayLink(
   params.set("host", hostHeader);
   if (net === "xhttp" && opts.xhttpMode) params.set("mode", opts.xhttpMode);
   if (net === "tcp" || net === "reality-tcp") params.set("headerType", "none");
-  if (reality) { params.set("pbk", reality.publicKey); params.set("sid", reality.shortId); params.set("fp", reality.fingerprint || "chrome"); params.set("sni", reality.serverName); if (net === "reality-tcp") params.set("flow", "xtls-rprx-vision"); }
+  // Global `vlessDisableFlow` suppresses flow in links just like the node
+  // generator suppresses it on the inbounds, so links stay dialable.
+  const flowDisabled = getCachedGlobalXraySettings()?.vlessDisableFlow === true;
+  if (reality) { params.set("pbk", reality.publicKey); params.set("sid", reality.shortId); params.set("fp", reality.fingerprint || "chrome"); params.set("sni", reality.serverName); if (net === "reality-tcp" && !flowDisabled) params.set("flow", "xtls-rprx-vision"); }
   if (net === "grpc") {
     // Without serviceName the client dials /Tun on the default service and the
     // node's gRPC inbound (serviceName cdn/api/static) never matches — that is
@@ -257,7 +261,7 @@ function xrayLink(
   }
   // XTLS Vision rides raw TCP + TLS only; never on ws / grpc / xhttp / vmess.
   const flow = String((a as { flow?: string }).flow ?? "").trim();
-  if (a.protocol === "vless" && net === "tcp" && sec === "tls" && flow) params.set("flow", flow);
+  if (a.protocol === "vless" && net === "tcp" && sec === "tls" && flow && !flowDisabled) params.set("flow", flow);
   if (sec === "tls" && !reality) {
     params.set("sni", serverName);
     params.set("fp", fingerprint || "chrome");

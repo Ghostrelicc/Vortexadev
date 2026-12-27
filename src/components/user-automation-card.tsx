@@ -55,12 +55,12 @@ export function UserAutomationCard({
       <header className="mb-3 flex items-center gap-2">
         <ShieldAlert className="h-4 w-4 text-muted-foreground" />
         <h3 className="text-sm font-semibold">{title}</h3>
-        <span className="ml-auto text-[11px] text-muted-foreground">
+        <span className="ml-auto text-caption text-muted-foreground">
           {status}
         </span>
       </header>
       {q.data?.lastError ? (
-        <p className="mb-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-[11px] text-destructive">
+        <p className="mb-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-caption text-destructive">
           Last pass failed: {q.data.lastError}
         </p>
       ) : null}
@@ -86,9 +86,9 @@ export function UserAutomationCard({
               <div className="flex flex-wrap items-center gap-2">
                 <b>{KIND_LABEL[e.kind] ?? e.kind}</b>
                 <span className="text-muted-foreground">{e.user}</span>
-                <span className="ml-auto text-[11px] text-muted-foreground">{when(e.at)}</span>
+                <span className="ml-auto text-caption text-muted-foreground">{when(e.at)}</span>
               </div>
-              <div className="mt-1 text-[11px] text-muted-foreground">
+              <div className="mt-1 text-caption text-muted-foreground">
                 {e.detail} · action {e.applied} · Telegram {e.notified}
               </div>
             </li>

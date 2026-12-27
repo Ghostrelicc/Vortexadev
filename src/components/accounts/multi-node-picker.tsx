@@ -41,7 +41,7 @@ export function MultiNodePicker({
       <div className="flex items-center justify-between gap-2">
         <Label>
           Nodes
-          <span className="ml-2 text-[10px] font-medium text-muted-foreground">
+          <span className="ml-2 text-micro font-medium text-muted-foreground">
             Required — pick the nodes this user is assigned to
           </span>
         </Label>
@@ -49,7 +49,7 @@ export function MultiNodePicker({
           <button
             type="button"
             onClick={() => onChange(allOn ? [] : nodes.map((n) => n.id))}
-            className="shrink-0 rounded border border-border/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground hover:border-primary/50 hover:text-primary"
+            className="shrink-0 rounded border border-border/60 px-2 py-0.5 text-micro font-medium text-muted-foreground hover:border-primary/50 hover:text-primary"
           >
             {allOn ? "Clear all" : "Select all nodes"}
           </button>

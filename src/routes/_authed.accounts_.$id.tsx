@@ -958,7 +958,7 @@ function AccountDetail() {
               type="button"
               onClick={() => setSec(s.id)}
               aria-pressed={active}
-              className={`relative inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-2.5 text-[13px] font-medium transition-colors ${
+              className={`relative inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-2.5 text-body-sm font-medium transition-colors ${
                 active ? "text-foreground" : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -1038,7 +1038,7 @@ function AccountDetail() {
               (the connection anchor is wider), quota + identity below. */}
           <section className="space-y-2.5">
             <SectionRule label="Live telemetry" hint="real time · from the serving nodes">
-              <StatusChip status={onlineCount > 0 ? "online" : "offline"} className="text-[11px] font-medium">
+              <StatusChip status={onlineCount > 0 ? "online" : "offline"} className="text-caption font-medium">
                 {onlineCount > 0 ? "live" : "idle"}
               </StatusChip>
             </SectionRule>
@@ -1208,7 +1208,7 @@ function AccountDetail() {
                 {data.telegramId && (
                   <div className="min-w-0">
                     <dt className="stat-label truncate">Telegram ID</dt>
-                    <dd className="mono mt-0.5 truncate text-[13px] leading-tight">
+                    <dd className="mono mt-0.5 truncate text-body-sm leading-tight">
                       <Link
                         to="/users"
                         search={{ tg: data.telegramId }}
@@ -1419,7 +1419,7 @@ function AccountDetail() {
                         className={`inline-flex items-center gap-1.5 ${liveNow ? "text-success" : ""}`}
                       >
                         <span
-                          className={`h-1.5 w-1.5 rounded-full ${liveNow ? "bg-success" : "bg-muted-foreground/50"}`}
+                          className={`h-1.5 w-1.5 rounded-full ${liveNow ? "bg-success online-dot-glow" : "bg-muted-foreground/50"}`}
                         />
                         {liveNow ? "live" : "idle"}
                       </span>
@@ -2157,7 +2157,7 @@ function NodeGaps({ account }: { account: any }) {
   if (!gaps.length) return null;
   return (
     <div className="mt-3 rounded-lg border border-warning/30 bg-warning/5 p-3">
-      <div className="text-[11px] font-medium text-warning">
+      <div className="text-caption font-medium text-warning">
         Nodes with no configs
       </div>
       <ul className="mt-1.5 space-y-1">
@@ -2219,7 +2219,7 @@ function Metric({
             {value2}
           </div>
         )}
-        <div className="mt-1.5 truncate text-[11px] font-medium leading-snug text-muted-foreground" title={sub}>
+        <div className="mt-1.5 truncate text-caption font-medium leading-snug text-muted-foreground" title={sub}>
           {sub}
         </div>
       </div>
@@ -2247,7 +2247,7 @@ function Field({
         className={cn(
           "mt-0.5 truncate leading-tight",
           mono && "mono tabular-nums",
-          secondary ? "text-[11px] text-muted-foreground" : "text-[13px] text-foreground",
+          secondary ? "text-caption text-muted-foreground" : "text-body-sm text-foreground",
         )}
       >
         {value}
@@ -2403,7 +2403,7 @@ function SpeedSparkline({
       <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0">
           <h3 className="text-sm font-semibold tracking-tight">Speed history · {rangeLabel}</h3>
-          <p className="mt-0.5 text-[10px] font-medium text-muted-foreground/70">
+          <p className="mt-0.5 text-micro font-medium text-muted-foreground/70">
             Peak ↓ {formatBps(peakDown)} · ↑ {formatBps(peakUp)}
             {range !== "live"
               ? ` · avg ↓ ${formatBps(summary.avgDown)} · ↑ ${formatBps(summary.avgUp)}`
@@ -2419,14 +2419,14 @@ function SpeedSparkline({
                 <TabsTrigger
                   key={r.value}
                   value={r.value}
-                  className="shrink-0 px-3 text-[10px] font-medium"
+                  className="shrink-0 px-3 text-micro font-medium"
                 >
                   {r.label}
                 </TabsTrigger>
               ))}
             </TabsList>
           </Tabs>
-          <Badge variant="outline" className="mono shrink-0 text-[10px] tabular-nums">
+          <Badge variant="outline" className="mono shrink-0 text-micro tabular-nums">
             ↓{formatBps(liveDownBps)} / ↑{formatBps(liveUpBps)}
           </Badge>
         </div>
@@ -2434,7 +2434,7 @@ function SpeedSparkline({
       <div className="h-56 rounded-xl border border-border/40 bg-muted/5 p-3">
         {!hasData ? (
           <div className="flex h-full flex-col items-center justify-center text-center">
-            <p className="text-[10px] font-medium text-muted-foreground/50">Awaiting data</p>
+            <p className="text-micro font-medium text-muted-foreground/50">Awaiting data</p>
             <p className="mt-1 max-w-[260px] text-xs text-muted-foreground/50">
               {range === "live"
                 ? "No traffic recorded yet — data appears as the user connects."
@@ -2940,7 +2940,7 @@ function SubscriptionCard({
             )}
           </Badge>
           {online && devices ? (
-            <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+            <span className="font-mono text-micro tabular-nums text-muted-foreground">
               {devices} device{devices === 1 ? "" : "s"}
               {nodes ? ` · ${nodes} node${nodes === 1 ? "" : "s"}` : ""}
             </span>
@@ -3054,7 +3054,7 @@ function SubscriptionCard({
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs">
             <span className="text-muted-foreground">Live status</span>
             <span className={"inline-flex items-center gap-1.5 font-medium " + (online ? "text-success" : "text-muted-foreground")}>
-              <span className={"h-1.5 w-1.5 rounded-full " + (online ? "bg-success" : "bg-muted-foreground/50")} />
+              <span className={"h-1.5 w-1.5 rounded-full " + (online ? "bg-success online-dot-glow" : "bg-muted-foreground/50")} />
               {online
                 ? `Connected${devices ? ` · ${devices} device${devices === 1 ? "" : "s"}` : ""}${nodes ? ` · ${nodes} node${nodes === 1 ? "" : "s"}` : ""}`
                 : "No device connected right now"}
@@ -3079,7 +3079,7 @@ function SubscriptionAccessSummary({ hits }: { hits: SubHit[] }) {
   if (!hits.length) {
     return (
       <div className="mt-4">
-        <div className="mb-2 text-[11px] font-medium text-muted-foreground">
+        <div className="mb-2 text-caption font-medium text-muted-foreground">
           Access
         </div>
         <div className="text-sm text-muted-foreground">No client has fetched this link yet.</div>
@@ -3117,7 +3117,7 @@ function SubscriptionAccessSummary({ hits }: { hits: SubHit[] }) {
         </div>
       </div>
       <div>
-        <div className="mb-2 text-[11px] font-medium text-muted-foreground">
+        <div className="mb-2 text-caption font-medium text-muted-foreground">
           Agents
         </div>
         <div className="flex flex-wrap gap-1.5">

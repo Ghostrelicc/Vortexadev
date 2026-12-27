@@ -86,7 +86,7 @@ export function NodeInstallFeed({ nodeId, nodeReady }: { nodeId: string; nodeRea
     <div className="section-frame">
       <div className="section-frame-head flex items-center justify-between gap-2 px-4 py-3">
         <div className="flex items-center gap-2">
-          <span className="font-display text-[13px] font-semibold">Installer</span>
+          <span className="font-display text-body-sm font-semibold">Installer</span>
           <InstallStatusBadge status={status} />
         </div>
         <span className="mono text-xs tabular-nums text-muted-foreground">
@@ -122,7 +122,7 @@ export function NodeInstallFeed({ nodeId, nodeReady }: { nodeId: string; nodeRea
                   {s.label}
                 </span>
                 {s.startedAt && s.endedAt && (
-                  <span className="mono ml-auto text-[11px] text-muted-foreground">
+                  <span className="mono ml-auto text-caption text-muted-foreground">
                     {Math.max(0, Math.round((s.endedAt - s.startedAt) / 1000))}s
                   </span>
                 )}
@@ -132,7 +132,7 @@ export function NodeInstallFeed({ nodeId, nodeReady }: { nodeId: string; nodeRea
         )}
         <div
           ref={logRef}
-          className="mono max-h-48 overflow-auto rounded-md border border-border bg-muted/30 p-2 text-[11px] leading-relaxed"
+          className="mono max-h-48 overflow-auto rounded-md border border-border bg-muted/30 p-2 text-caption leading-relaxed"
         >
           {data?.log.length ? (
             data.log.map((l, i) => (

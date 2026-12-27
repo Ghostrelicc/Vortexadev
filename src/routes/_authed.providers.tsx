@@ -113,7 +113,7 @@ function ProvidersPage() {
         <CardHeaderRow
           icon={Wallet}
           title="Providers"
-          subtitle={<span className="text-[11px] text-muted-foreground">Add the providers you rent from, define their plans, and attach nodes to attribute cost.</span>}
+          subtitle={<span className="text-caption text-muted-foreground">Add the providers you rent from, define their plans, and attach nodes to attribute cost.</span>}
         />
 
         <div className="space-y-3 p-4">
@@ -161,9 +161,9 @@ function ProvidersPage() {
                           <div className="flex items-center justify-between gap-2">
                             <div className="min-w-0">
                               <div className="font-display text-sm truncate">{pl.name || "Unnamed plan"}</div>
-                              {specs && <div className="mono text-[10.5px] text-muted-foreground">{specs}</div>}
+                              {specs && <div className="mono text-micro text-muted-foreground">{specs}</div>}
                             </div>
-                            <Badge variant="outline" className="mono text-[10.5px] shrink-0">
+                            <Badge variant="outline" className="mono text-micro shrink-0">
                               ${pl.priceUsd}/{pl.cycle === "yearly" ? "yr" : "mo"}
                             </Badge>
                           </div>
@@ -172,7 +172,7 @@ function ProvidersPage() {
                               {planNodes.map((n) => (
                                 <span key={n.id} className="inline-flex items-center gap-0.5">
                                   <Link to="/nodes/$id" params={{ id: n.id }}>
-                                    <Badge variant="outline" className="mono text-[10.5px]">
+                                    <Badge variant="outline" className="mono text-micro">
                                       <ServerIcon className="mr-1 h-3 w-3" />
                                       <CountryFlag code={n.country} /> {n.id}
                                     </Badge>
@@ -189,7 +189,7 @@ function ProvidersPage() {
                               ))}
                             </div>
                           ) : (
-                            <div className="mt-2 text-[10.5px] text-muted-foreground">No nodes on this plan</div>
+                            <div className="mt-2 text-micro text-muted-foreground">No nodes on this plan</div>
                           )}
                           <AttachNodePicker
                             rows={rows}
@@ -214,7 +214,7 @@ function ProvidersPage() {
       <Card className="p-0 overflow-hidden">
         <CardHeaderRow
           title="Last 12 months"
-          subtitle={<span className="text-[11px] text-muted-foreground">Rolling spend across every provider.</span>}
+          subtitle={<span className="text-caption text-muted-foreground">Rolling spend across every provider.</span>}
           meta={<Button size="sm" variant="ghost" onClick={() => exportCsv(history)}>Export CSV</Button>}
         />
         <div className="space-y-1.5 p-4">
@@ -375,7 +375,7 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
 
           <div className="rounded-lg border border-border/50 bg-background/40 p-3">
             <div className="flex items-center justify-between">
-              <div className="text-[11px] font-medium text-muted-foreground">Plans</div>
+              <div className="text-caption font-medium text-muted-foreground">Plans</div>
               <Button size="sm" variant="secondary" onClick={addPlan}>
                 <Plus className="mr-1 h-3 w-3" /> Add plan
               </Button>
@@ -397,19 +397,19 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
                   </div>
                   <div className="grid gap-2 sm:grid-cols-4">
                     <div>
-                      <Label className="text-[10.5px] font-medium text-muted-foreground">vCPU</Label>
+                      <Label className="text-micro font-medium text-muted-foreground">vCPU</Label>
                       <NumberField value={p.cores ?? 0} onChange={(e) => updatePlan(p.id, { cores: Number(e.target.value) || 0 })} min={0} step={1} />
                     </div>
                     <div>
-                      <Label className="text-[10.5px] font-medium text-muted-foreground">RAM (GiB)</Label>
+                      <Label className="text-micro font-medium text-muted-foreground">RAM (GiB)</Label>
                       <NumberField value={p.ramGb ?? 0} onChange={(e) => updatePlan(p.id, { ramGb: Number(e.target.value) || 0 })} min={0} step={0.5} />
                     </div>
                     <div>
-                      <Label className="text-[10.5px] font-medium text-muted-foreground">Disk (GB)</Label>
+                      <Label className="text-micro font-medium text-muted-foreground">Disk (GB)</Label>
                       <NumberField value={p.diskGb ?? 0} onChange={(e) => updatePlan(p.id, { diskGb: Number(e.target.value) || 0 })} min={0} step={5} />
                     </div>
                     <div>
-                      <Label className="text-[10.5px] font-medium text-muted-foreground">Bandwidth</Label>
+                      <Label className="text-micro font-medium text-muted-foreground">Bandwidth</Label>
                       <Input value={p.bandwidth ?? ""} onChange={(e) => updatePlan(p.id, { bandwidth: e.target.value })} placeholder="unlimited / 20 TB" />
                     </div>
                   </div>

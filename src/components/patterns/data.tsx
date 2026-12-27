@@ -29,10 +29,10 @@ export function KeyValueRow({
 }) {
   return (
     <div className={cn("flex items-baseline justify-between gap-4 py-2.5 first:pt-0 last:pb-0", className)}>
-      <dt className="shrink-0 text-[12px] text-muted-foreground">{label}</dt>
+      <dt className="shrink-0 text-meta text-muted-foreground">{label}</dt>
       <dd
         className={cn(
-          "min-w-0 truncate text-right text-[13px] text-foreground",
+          "min-w-0 truncate text-right text-body-sm text-foreground",
           mono && "mono tabular-nums",
         )}
       >
@@ -58,7 +58,7 @@ export function Field({
   return (
     <div className={cn("min-w-0 space-y-1", className)}>
       <div className="stat-label truncate">{label}</div>
-      <div className="mono truncate text-[13px] tabular-nums text-foreground">{value}</div>
+      <div className="mono truncate text-body-sm tabular-nums text-foreground">{value}</div>
     </div>
   );
 }

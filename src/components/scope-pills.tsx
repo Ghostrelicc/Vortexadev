@@ -31,7 +31,7 @@ export function ProfileScopePicker({ nodes, scope, onScope, includeGlobal = true
             : <Globe2 className={compact ? "size-3.5" : "size-4"} />}
         </span>
         {compact ? (
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
+          <span className="min-w-0 flex-1 truncate text-body-sm font-medium">
             {selected?.tag || selected?.id || (includeGlobal ? "Global profiles" : "Choose a node")}
           </span>
         ) : (
@@ -132,7 +132,7 @@ export function ScopeSelector({
 }) {
   return (
     <div className="min-w-0 space-y-3">
-      <div className="mb-1.5 px-1 text-[11px] font-medium text-muted-foreground">
+      <div className="mb-1.5 px-1 text-caption font-medium text-muted-foreground">
         {title}
       </div>
       <div className="flex flex-wrap gap-1.5">

@@ -159,7 +159,7 @@ export function StatCell({
     <div className={cn("stat-tile flex flex-col gap-1 p-3.5", className)}>
       <StatLabel className="truncate">{label}</StatLabel>
       <div className="mono text-lg font-semibold leading-none tracking-tight tabular-nums text-foreground">{value}</div>
-      {hint && <div className="text-[11px] leading-snug text-muted-foreground">{hint}</div>}
+      {hint && <div className="text-caption leading-snug text-muted-foreground">{hint}</div>}
     </div>
   );
 }

@@ -34,7 +34,7 @@ export function WalletLogsTab() {
                 <div className={cn("mono text-xs font-semibold", t.delta >= 0 ? "text-success" : "text-destructive")}>
                   {t.delta >= 0 ? "+" : "−"}{formatMoney(Math.abs(t.delta))}
                 </div>
-                <div className="mono text-[10px] text-muted-foreground">bal {formatMoney(t.balance_after)}</div>
+                <div className="mono text-micro text-muted-foreground">bal {formatMoney(t.balance_after)}</div>
               </div>
             ),
           };

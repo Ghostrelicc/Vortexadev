@@ -93,11 +93,11 @@ export function AssignedNodesCard({
         title="Assigned nodes"
         subtitle={
           <>
-            <Badge variant="secondary" size="sm" className="rounded-md font-mono text-[10px]">
+            <Badge variant="secondary" size="sm" className="rounded-md font-mono text-micro">
               {rows.length} assigned · {pushedCount} pushed
             </Badge>
             {pushedCount < rows.length ? (
-              <Badge variant="warning" size="sm" className="rounded-md text-[10px]">
+              <Badge variant="warning" size="sm" className="rounded-md text-micro">
                 {rows.length - pushedCount} unconfirmed
               </Badge>
             ) : null}
@@ -132,7 +132,7 @@ export function AssignedNodesCard({
                   <div className="truncate font-mono text-xs font-bold transition-colors group-hover:text-primary">
                     {node.id}
                   </div>
-                  <div className="truncate text-[10px] font-medium text-muted-foreground">
+                  <div className="truncate text-micro font-medium text-muted-foreground">
                     {cityLabel(node.city, node.seq)} · {status}
                   </div>
                 </div>
@@ -145,7 +145,7 @@ export function AssignedNodesCard({
                   {!pushed && (
                     <Badge
                       variant="warning"
-                      className="rounded-md px-2 py-0.5 text-[10px]"
+                      className="rounded-md px-2 py-0.5 text-micro"
                       title={delivery === "failed" ? "The latest account delivery attempt failed" : "Waiting for an actual account delivery confirmation from this node"}
                     >
                       {delivery === "failed" ? "delivery failed" : pendingLabel}
@@ -154,13 +154,13 @@ export function AssignedNodesCard({
                   {live && (
                     <Badge variant="outline" className="gap-1.5 rounded-md border-success/30 bg-success/5 px-2 py-0.5 text-success">
                       <span className="h-1.5 w-1.5 rounded-full bg-success" />
-                      <span className="font-mono text-[10px] tabular-nums">{bps(rate)}</span>
+                      <span className="font-mono text-micro tabular-nums">{bps(rate)}</span>
                     </Badge>
                   )}
                 </div>
                 <div className="min-w-[76px] text-right">
                   <div className="font-mono text-xs font-medium tabular-nums">{formatBytes(bytes)}</div>
-                  <div className="text-[10px] font-medium text-muted-foreground">Data</div>
+                  <div className="text-micro font-medium text-muted-foreground">Data</div>
                 </div>
                 <ChevronRight className="h-4 w-4 text-muted-foreground/50 transition-colors group-hover:text-primary" />
               </div>

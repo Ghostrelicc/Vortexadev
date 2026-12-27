@@ -109,7 +109,7 @@ export function DailyCandleChart({
       <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0">
           <h3 className="text-sm font-semibold tracking-tight">Usage over time</h3>
-          <div className="mt-0.5 text-[10px] font-medium text-muted-foreground/70">
+          <div className="mt-0.5 text-micro font-medium text-muted-foreground/70">
             Download vs Upload · per-bucket values (not cumulative)
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs tabular-nums">
@@ -133,10 +133,10 @@ export function DailyCandleChart({
         </div>
         <Tabs value={range} onValueChange={(v) => setRange(v as Range)} className="min-w-0">
           <TabsList className="h-9 w-full justify-start overflow-x-auto rounded-lg bg-muted/20 p-1 lg:w-auto">
-            <TabsTrigger value="daily" className="shrink-0 px-3 text-[10px] font-medium">24H</TabsTrigger>
-            <TabsTrigger value="7d" className="shrink-0 px-3 text-[10px] font-medium">7D</TabsTrigger>
-            <TabsTrigger value="monthly" className="shrink-0 px-3 text-[10px] font-medium">30D</TabsTrigger>
-            <TabsTrigger value="all" className="shrink-0 px-3 text-[10px] font-medium">All Time</TabsTrigger>
+            <TabsTrigger value="daily" className="shrink-0 px-3 text-micro font-medium">24H</TabsTrigger>
+            <TabsTrigger value="7d" className="shrink-0 px-3 text-micro font-medium">7D</TabsTrigger>
+            <TabsTrigger value="monthly" className="shrink-0 px-3 text-micro font-medium">30D</TabsTrigger>
+            <TabsTrigger value="all" className="shrink-0 px-3 text-micro font-medium">All Time</TabsTrigger>
           </TabsList>
         </Tabs>
       </div>
@@ -144,7 +144,7 @@ export function DailyCandleChart({
       <div className="h-64 w-full rounded-xl border border-border/40 bg-muted/5 p-3 sm:h-72">
         {!hasData ? (
           <div className="flex h-full flex-col items-center justify-center rounded-xl text-center">
-            <p className="text-[10px] font-medium text-muted-foreground/50">Awaiting data</p>
+            <p className="text-micro font-medium text-muted-foreground/50">Awaiting data</p>
             <p className="mt-1 max-w-[260px] text-xs text-muted-foreground/50">
               No traffic recorded for this range yet — the chart fills in as usage is reported.
             </p>

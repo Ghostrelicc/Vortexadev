@@ -78,8 +78,16 @@ export function mergeTransportOverrides(base: TransportObjects = {}, local: Tran
 const token = /^[A-Za-z0-9!#$%&'*+.^_\x60|~-]+$/;
 const reservedHeader = /^(?:authorization|cookie|set-cookie|connection|content-length|transfer-encoding|upgrade|proxy-.+|x-forwarded-.+|forwarded|sec-websocket-.+|__proto__|constructor|prototype)$/i;
 
+function hasControlChars(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
 function boundedText(value: unknown, max: number): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
+  return typeof value === "string" && value.length > 0 && value.length <= max && !hasControlChars(value);
 }
 
 function rangeBounds(value: unknown): number[] {
@@ -150,6 +158,9 @@ function checkValue(value: unknown, rule: unknown[], path: string): void {
       break;
     case "bool":
       valid(typeof value === "boolean");
+      break;
+    case "sockvalue":
+      valid((typeof value === "number" && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647) || boundedText(value, 256));
       break;
     case "enum":
       valid(rule.slice(1).includes(value));

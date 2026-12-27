@@ -2926,6 +2926,7 @@ FLEET_NODES_KEY = "fleet.subNodes"
 FLEET_SCOPES_KEY = "fleet.accountNodes"
 FLEET_CONFIGS_KEY = "fleet.nodeConfigs"
 FLEET_ACCOUNT_CONFIGS_KEY = "fleet.accountConfigs"
+FLEET_XRAY_SETTINGS_KEY = "fleet.xraySettings"
 _CFG_HOST_RE = re.compile(r"^[a-z0-9.-]{1,253}$")
 _CFG_SECRET_RE = re.compile(r"^[A-Za-z0-9._+/-]{1,2048}={0,2}$")
 _CFG_XHTTP_MODES = ("auto", "packet-up", "stream-up", "stream-one")
@@ -2951,11 +2952,25 @@ def _clean_cfg_secret(value: object) -> str:
 
 
 _CFG_SNIFF_PROTOCOLS = ("http", "tls", "quic", "fakedns")
-_CFG_SNIFF_DEFAULT = ["http", "tls", "quic"]
+_CFG_SNIFF_DEFAULT = ["http", "tls", "quic", "fakedns"]
 _CFG_CONGESTION_RE = re.compile(r"^[a-z0-9_]{1,24}$")
 _CFG_DOMAIN_RULE_RE = re.compile(r"^[a-z0-9*_.-]{1,253}$", re.IGNORECASE)
 _CFG_REGEXP_RULE_RE = re.compile(r"^regexp:.+$", re.IGNORECASE)
 _CFG_XMUX_RANGE_RE = re.compile(r"^(?:0|[1-9]\d{0,6})(?:-(?:0|[1-9]\d{0,6}))?$")
+_CFG_LOG_RE = re.compile(r"^[A-Za-z0-9._/-]{1,512}$")
+_CFG_SOCK_NAME_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,64}$")
+_CFG_TRUSTED_PROXY_RE = re.compile(r"^[A-Za-z0-9.:/_-]{1,64}$")
+_CFG_CURVES = ("X25519", "X25519MLKEM768", "CurveP256", "CurveP384", "CurveP521")
+_CFG_TPROXY = ("off", "redirect", "tproxy")
+_CFG_DOMAIN_STRATEGIES = (
+    "AsIs", "UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4",
+    "ForceIP", "ForceIPv4", "ForceIPv6", "ForceIPv4v6", "ForceIPv6v4",
+)
+_CFG_FINGERPRINTS = (
+    "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq",
+    "random", "randomized", "randomizednoalpn", "unsafe",
+    "hellofirefox_148", "hellochrome_131", "hellochrome_133", "hellochrome_155", "hellosafari_26_3",
+)
 _CFG_XMUX_DEFAULTS = {
     "maxConcurrency": "16-32",
     "maxConnections": "0",
@@ -3053,6 +3068,91 @@ def _clean_cfg_xmux_range(value: object, fallback: str) -> str:
     return s if _CFG_XMUX_RANGE_RE.fullmatch(s) else fallback
 
 
+def _clean_cfg_log(value: object) -> str:
+    s = str(value or "").strip()
+    return s if s and _CFG_LOG_RE.fullmatch(s) else ""
+
+
+def _clean_cfg_cipher(value: object) -> str:
+    s = value.strip() if isinstance(value, str) else ""
+    return s if len(s) <= 2048 and not re.search(r"[\x00-\x1f\x7f]", s) else ""
+
+
+def _clean_cfg_curves(value: object) -> list[str]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in raw:
+        if item in _CFG_CURVES and item not in out:
+            out.append(item)
+    return out[:5]
+
+
+def _clean_cfg_sock_name(value: object) -> str:
+    s = str(value or "").strip()
+    return s if s and _CFG_SOCK_NAME_RE.fullmatch(s) else ""
+
+
+def _clean_cfg_trusted_proxies(value: object) -> list[str]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip()
+        if s and _CFG_TRUSTED_PROXY_RE.fullmatch(s) and s not in out:
+            out.append(s)
+    return out[:16]
+
+
+def _clean_cfg_shape(value: object) -> dict[str, int] | None:
+    if not isinstance(value, dict):
+        return None
+    after = _clean_cfg_opt_int(value.get("afterBytes"), 0, 1_000_000_000_000)
+    rate = _clean_cfg_opt_int(value.get("bytesPerSec"), 1, 1_000_000_000_000)
+    burst = _clean_cfg_opt_int(value.get("burstBytesPerSec"), 1, 1_000_000_000_000)
+    if after is None or rate is None or burst is None:
+        return None
+    return {"afterBytes": after, "bytesPerSec": rate, "burstBytesPerSec": burst}
+
+
+def _clean_cfg_custom_sockopt(value: object) -> list[dict[str, Any]]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    out: list[dict[str, Any]] = []
+    for item in raw[:16]:
+        if not isinstance(item, dict):
+            continue
+        level = _clean_cfg_opt_int(item.get("level"), 0, 65535)
+        opt = _clean_cfg_opt_int(item.get("opt"), 0, 65535)
+        if level is None or opt is None:
+            continue
+        kind = "str" if item.get("type") == "str" else "int"
+        if kind == "int":
+            number = _clean_cfg_opt_int(item.get("value"), -2_147_483_648, 2_147_483_647)
+            if number is None:
+                continue
+            normalized: int | str = number
+        else:
+            text = item.get("value")
+            if not isinstance(text, str) or not text or len(text) > 256 or re.search(r"[\x00-\x1f\x7f]", text):
+                continue
+            normalized = text
+        entry: dict[str, Any] = {"level": level, "opt": opt, "type": kind, "value": normalized}
+        if item.get("system") is True:
+            entry["system"] = True
+        if item.get("network") in ("tcp", "udp"):
+            entry["network"] = item["network"]
+        out.append(entry)
+    return out
+
+
+def _clean_cfg_testseed(value: object) -> list[int]:
+    raw = value if isinstance(value, (list, tuple)) else []
+    if len(raw) != 4:
+        return []
+    seed = [_clean_cfg_opt_int(item, 0, 2_147_483_647) for item in raw]
+    if any(item is None for item in seed):
+        return []
+    return seed if seed[1] > 0 and seed[3] > 0 else []  # type: ignore[return-value]
+
+
 def _clean_cfg_core_fields(r: dict, transport: str, proto: str) -> dict[str, Any]:
     allocate = _clean_cfg_allocate_strategy(r.get("allocateStrategy"))
     mux_mode = "default" if transport == "xhttp" else _clean_cfg_toggle(r.get("muxMode"))
@@ -3067,12 +3167,34 @@ def _clean_cfg_core_fields(r: dict, transport: str, proto: str) -> dict[str, Any
         "sniffingIpsExcluded": _clean_cfg_ip_rules(r.get("sniffingIpsExcluded")),
         "sockoptMode": _clean_cfg_sockopt_mode(r.get("sockoptMode")),
         "sockoptTcpFastOpen": _clean_cfg_toggle(r.get("sockoptTcpFastOpen")),
+        "sockoptTcpNoDelay": _clean_cfg_toggle(r.get("sockoptTcpNoDelay")),
+        "sockoptTcpMptcp": _clean_cfg_toggle(r.get("sockoptTcpMptcp")),
         "sockoptTcpCongestion": _clean_cfg_congestion(r.get("sockoptTcpCongestion")),
         "sockoptTcpKeepAliveIdle": _clean_cfg_opt_int(r.get("sockoptTcpKeepAliveIdle"), -1, 86400),
         "sockoptTcpKeepAliveInterval": _clean_cfg_opt_int(r.get("sockoptTcpKeepAliveInterval"), -1, 86400),
         "sockoptAcceptProxyProtocol": _clean_cfg_toggle(r.get("sockoptAcceptProxyProtocol")),
         "sockoptTcpWindowClamp": _clean_cfg_opt_int(r.get("sockoptTcpWindowClamp"), 0, 1048576),
         "sockoptTcpUserTimeout": _clean_cfg_opt_int(r.get("sockoptTcpUserTimeout"), 0, 3600000),
+        "sockoptTcpMaxSeg": _clean_cfg_opt_int(r.get("sockoptTcpMaxSeg"), 536, 8960),
+        "sockoptMark": _clean_cfg_opt_int(r.get("sockoptMark"), 0, 2147483647),
+        "sockoptTproxy": r.get("sockoptTproxy") if r.get("sockoptTproxy") in _CFG_TPROXY else "off",
+        "sockoptPenetrate": _clean_cfg_toggle(r.get("sockoptPenetrate")),
+        "sockoptV6Only": _clean_cfg_toggle(r.get("sockoptV6Only")),
+        "sockoptInterface": _clean_cfg_sock_name(r.get("sockoptInterface")),
+        "sockoptDialerProxy": _clean_cfg_sock_name(r.get("sockoptDialerProxy")),
+        "sockoptDomainStrategy": r.get("sockoptDomainStrategy") if r.get("sockoptDomainStrategy") in _CFG_DOMAIN_STRATEGIES else "",
+        "sockoptTrustedXForwardedFor": _clean_cfg_trusted_proxies(r.get("sockoptTrustedXForwardedFor")),
+        "sockoptCustom": _clean_cfg_custom_sockopt(r.get("sockoptCustom")),
+        "vlessDisableFlow": r.get("vlessDisableFlow") is True,
+        "vlessTestseed": _clean_cfg_testseed(r.get("vlessTestseed")),
+        "tlsMaxVersion": r.get("tlsMaxVersion") if r.get("tlsMaxVersion") in ("1.2", "1.3") else "default",
+        "tlsCipherSuites": _clean_cfg_cipher(r.get("tlsCipherSuites")),
+        "tlsMasterKeyLog": _clean_cfg_log(r.get("tlsMasterKeyLog")),
+        "tlsCurvePreferences": _clean_cfg_curves(r.get("tlsCurvePreferences")),
+        "tlsDisableSystemRoot": _clean_cfg_toggle(r.get("tlsDisableSystemRoot")),
+        "realityMasterKeyLog": _clean_cfg_log(r.get("realityMasterKeyLog")),
+        "realityLimitFallbackUpload": _clean_cfg_shape(r.get("realityLimitFallbackUpload")),
+        "realityLimitFallbackDownload": _clean_cfg_shape(r.get("realityLimitFallbackDownload")),
         "allocateStrategy": allocate,
         "allocateRefresh": _clean_cfg_opt_int(r.get("allocateRefresh"), 1, 1440) if allocate != "default" else None,
         "allocateConcurrency": _clean_cfg_opt_int(r.get("allocateConcurrency"), 1, 1024) if allocate != "default" else None,
@@ -3173,7 +3295,7 @@ def _clean_fleet_configs(rows: list) -> list[dict[str, Any]]:
             "publishInSubscription": r.get("publishInSubscription") is not False,
             "allowInsecure": False,
             "alpn": str(r.get("alpn") or "") if re.fullmatch(r"[a-z0-9/.,-]{0,32}", str(r.get("alpn") or "")) else "",
-            "fingerprint": str(r.get("fingerprint") or "chrome") if re.fullmatch(r"[a-z0-9]{1,16}", str(r.get("fingerprint") or "chrome")) else "chrome",
+            "fingerprint": str(r.get("fingerprint") or "chrome") if str(r.get("fingerprint") or "chrome") in _CFG_FINGERPRINTS else "chrome",
             "xhttpMode": xmode,
             "headerHost": "" if transport == "tcp" else _clean_cfg_header_host(r.get("headerHost")),
             "grpcMultiMode": r.get("grpcMultiMode") is not False,
@@ -3186,6 +3308,25 @@ def _clean_fleet_configs(rows: list) -> list[dict[str, Any]]:
             **hosts,
         })
     return out
+
+
+def _clean_fleet_xray_settings(raw: dict) -> dict[str, Any]:
+    """Minimal mirror of the panel's global Xray settings needed for public
+    subscription parity. The full policy is delivered to nodes through the
+    heartbeat reply; the subscription only needs the flags that change links."""
+    return {
+        "vlessDisableFlow": raw.get("vlessDisableFlow") is True,
+    }
+
+
+def _fleet_xray_flag(name: str) -> bool:
+    try:
+        settings = json.loads(kv_get(FLEET_XRAY_SETTINGS_KEY, "") or "{}")
+    except Exception:
+        settings = {}
+    if not isinstance(settings, dict):
+        return False
+    return settings.get(name) is True
 
 
 def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -3253,7 +3394,8 @@ def _custom_config_profiles(a: dict, allowed_nodes: list[dict[str, Any]]) -> lis
             sni = c.get("sni") if c.get("sni") in names else (names[0] if names else "")
             if not pbk or not sid or not sni:
                 continue
-        link = _custom_config_link(cproto, {**c, "flow": _norm_flow(a.get("flow"), cproto)},
+        seen_flow = "" if c.get("vlessDisableFlow") else _norm_flow(a.get("flow"), cproto)
+        link = _custom_config_link(cproto, {**c, "flow": seen_flow},
                                    uid, a.get("password") or uid, dial, host, sni, tls, remark, pbk, sid)
         out.append({
             "label": f"{cproto.upper()} · {c['name']}",
@@ -3339,7 +3481,7 @@ def _custom_config_link(proto: str, c: dict, uid: str, password: str, dial: str,
             q.append(("pqv", c["realityMldsaVerify"]))
         if net == "tcp":
             q += [("headerType", "none"), ("spx", _tcp_spider_path(c.get("realitySpiderX")))]
-            if proto == "vless" and c.get("flow"):
+            if (proto == "vless" and c.get("flow") and not c.get("vlessDisableFlow")):
                 q.append(("flow", c["flow"]))
         elif net == "grpc":
             q += [("serviceName", path), ("mode", grpc_mode)]
@@ -3422,7 +3564,7 @@ def _custom_config_link(proto: str, c: dict, uid: str, password: str, dial: str,
         q.append(("headerType", "http"))
         if c.get("rawHttpPath"):
             q.append(("path", c["rawHttpPath"]))
-    if not raw_http and proto == "vless" and tls and net == "tcp" and c.get("flow"):
+    if not raw_http and proto == "vless" and tls and net == "tcp" and c.get("flow") and not c.get("vlessDisableFlow"):
         q.append(("flow", c["flow"]))
     query = "&".join(f"{k}={quote(v, safe='')}" for k, v in q)
     ident = uid if proto == "vless" else password
@@ -3446,7 +3588,7 @@ def _clean_builtin_slots(raw: Any) -> dict[str, dict]:
         if value.get("allowInsecure") is True:
             slot["allowInsecure"] = True
         for field, accepted in (
-            ("fingerprint", ("chrome", "firefox", "safari", "ios", "android", "edge", "random", "randomized")),
+            ("fingerprint", _CFG_FINGERPRINTS),
             ("alpn", ("h2", "http/1.1", "h2,http/1.1")),
             ("vmessCipher", ("auto", "aes-128-gcm", "chacha20-poly1305")),
         ):
@@ -3738,6 +3880,10 @@ def _fleet_xray_profiles(a: dict) -> list[dict[str, Any]]:
 
 
 def connection_profiles(a: dict) -> list[dict[str, Any]]:
+    # The node generator suppresses Vision on built-in inbounds when the panel
+    # disables flow globally; links must match or clients fail the handshake.
+    if a.get("flow") and _fleet_xray_flag("vlessDisableFlow"):
+        a = {**a, "flow": ""}
     base = _connection_profiles_base(a)
     if str(a.get("protocol") or "").lower() not in ("vless", "vmess", "trojan"):
         return base
@@ -19831,9 +19977,10 @@ PANEL_EDITION_DEFAULT = (os.environ.get("PANEL_EDITION", "advanced") or "advance
 
 # Bot features that belong to the reseller (advanced) side. In basic mode these
 # stay configured but are unavailable to normal users. Admins keep everything.
+# Support is intentionally NOT here: customer support works in both editions.
 ADVANCED_ONLY_BOT_FEATURES = [
     "buy", "wallet", "topup", "referrals", "giftCodes", "coupons", "currencySwitch",
-    "trial", "support",
+    "trial",
 ]
 
 
@@ -25894,6 +26041,9 @@ async def fleet_sub_nodes(request: Request, _: str = Depends(require_auth)):
         if isinstance(existing_configs, dict) and body.get("replaceAccountConfigs") is not True:
             acc_clean = {**existing_configs, **acc_clean}
         kv_set(FLEET_ACCOUNT_CONFIGS_KEY, json.dumps(acc_clean, separators=(",", ":")))
+    xray_in = body.get("xraySettings")
+    if isinstance(xray_in, dict):
+        kv_set(FLEET_XRAY_SETTINGS_KEY, json.dumps(_clean_fleet_xray_settings(xray_in), separators=(",", ":")))
     return {"ok": True, "nodes": len(_fleet_nodes_all())}
 
 

@@ -355,7 +355,7 @@ function SectionRail({ section, setSection }: {
       <div className="grid gap-3 lg:grid-cols-[auto_1fr_auto] lg:items-stretch">
         {RAIL_GROUPS.map((group, gi) => (
           <div key={group.title} className={`flex flex-col gap-2 ${gi > 0 ? "lg:border-l lg:border-border/50 lg:pl-3" : ""}`}>
-            <div className="px-1 text-[9.5px] font-medium text-muted-foreground">
+            <div className="px-1 text-micro font-medium text-muted-foreground">
               {group.title}
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -373,9 +373,9 @@ function SectionRail({ section, setSection }: {
                     }`}>
                     <Icon className={`h-3.5 w-3.5 ${active ? "" : s.tone}`} />
                     <div className="min-w-0">
-                      <div className="text-[11px] font-semibold leading-tight">{s.label}</div>
+                      <div className="text-caption font-semibold leading-tight">{s.label}</div>
                     </div>
-                    {!s.live && <Badge variant="outline" className="ml-1 text-[10px]">Soon</Badge>}
+                    {!s.live && <Badge variant="outline" className="ml-1 text-micro">Soon</Badge>}
                   </Button>
                 );
               })}

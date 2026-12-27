@@ -130,7 +130,7 @@ export function NodeXrayVersionCard({ row }: { row: NodeRow }) {
         {current && <Badge className="mono text-xs">running v{current}</Badge>}
         {row.isMaster && <Badge variant="outline" className="text-xs">panel master</Badge>}
       </div>
-      <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+      <p className="mt-2 text-caption leading-relaxed text-muted-foreground">
         Rollback briefly disconnects active sessions. Manage upgrades in <Link to="/protocols" search={{ tab: "updates" }} className="underline">Protocol updates</Link>.
       </p>
 

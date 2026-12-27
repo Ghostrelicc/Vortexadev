@@ -413,7 +413,7 @@ DEFAULT_WELCOME = _default_welcome()
 # switching back to Advanced restores the menu exactly as it was.
 _ADV_ONLY_DEFAULT = {
     "buy", "wallet", "topup", "referrals", "giftCodes", "coupons", "currencySwitch",
-    "trial", "support",
+    "trial",
 }
 _EDITION: Dict[str, Any] = {
     "value": (os.environ.get("PANEL_EDITION", "advanced") or "advanced").strip().lower(),
@@ -4615,7 +4615,7 @@ _ADV_ONLY_USER_CB = (
     "buy", "buy:", "plan:", "buyp:", "buyfor:", "btr:", "btd", "bpt:", "bpn:",
     "pts:", "pmix:", "pmxr:", "pmxg:", "pcash:", "pm:", "pmg:", "pmr:", "pp:",
     "wal", "wal:", "wtop", "wpre", "wpre:", "wprep:", "cur:", "ref", "gift", "coup",
-    "trial", "trial:", "sup", "sup:",
+    "trial", "trial:",
 )
 
 

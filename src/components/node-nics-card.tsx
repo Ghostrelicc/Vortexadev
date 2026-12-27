@@ -72,16 +72,16 @@ export function NodeNicsCard({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <Network className="h-3.5 w-3.5" />
-          <span className="text-[11px] font-medium">Network interfaces · {nodeLabel}</span>
+          <span className="text-caption font-medium">Network interfaces · {nodeLabel}</span>
         </div>
-        <Badge variant="outline" className="text-[10px]">
+        <Badge variant="outline" className="text-micro">
           kernel counters
         </Badge>
       </div>
 
       {(vpsTotal > 0 || limitBytes > 0) && (
         <div className="mt-3 rounded-lg border border-border/60 bg-muted/10 p-3">
-          <div className="flex items-center justify-between text-[10px] font-medium text-muted-foreground">
+          <div className="flex items-center justify-between text-micro font-medium text-muted-foreground">
             <span>VPS all-time traffic</span>
             <span>billed by provider · reset-safe</span>
           </div>
@@ -99,13 +99,13 @@ export function NodeNicsCard({
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/40">
                 <div className={`h-full rounded-full ${quotaTone}`} style={{ width: `${quotaPct}%` }} />
               </div>
-              <div className="mono mt-1 flex items-center justify-between text-[11px] tabular-nums text-muted-foreground">
+              <div className="mono mt-1 flex items-center justify-between text-caption tabular-nums text-muted-foreground">
                 <span>{quotaPct.toFixed(1)}% of {fmtBytes(limitBytes)} plan cap</span>
                 <span>{fmtBytes(Math.max(0, limitBytes - vpsTotal))} remaining</span>
               </div>
             </div>
           ) : (
-            <div className="mt-2 text-[11px] font-medium text-muted-foreground">
+            <div className="mt-2 text-caption font-medium text-muted-foreground">
               Unlimited plan — no NIC cap set
             </div>
           )}
@@ -135,7 +135,7 @@ export function NodeNicsCard({
               <div key={n.name} className="rounded-lg border border-border/60 bg-muted/10 p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className={`h-2 w-2 rounded-full ${n.up ? "bg-success" : "bg-destructive"}`} />
-                  <span className="mono text-[11px] font-medium">{n.name}</span>
+                  <span className="mono text-caption font-medium">{n.name}</span>
                   {n.ip && <span className="mono text-xs text-muted-foreground">{n.ip}</span>}
                   <Badge variant="outline" className="mono text-xs">
                     {link > 0 ? `${link >= 1000 ? `${link / 1000} Gbps` : `${link} Mbps`} link` : "link speed n/a"}

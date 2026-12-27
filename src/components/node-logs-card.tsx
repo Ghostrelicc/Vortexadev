@@ -152,7 +152,7 @@ export function NodeLogsCard({ row }: { row: NodeRow }) {
           <h2 className="flex items-center gap-2 font-display text-lg">
             <ScrollText className="h-4 w-4 text-primary" /> Service logs
           </h2>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
+          <p className="mt-0.5 text-caption text-muted-foreground">
             {row.id} · SSH · Xray · ZIVPN · nginx · TLS issuance
           </p>
         </div>

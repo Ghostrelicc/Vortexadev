@@ -63,8 +63,8 @@ function Tile({
     <div className="flex min-w-0 items-start gap-2 rounded-xl border border-border/50 bg-muted/15 px-3 py-2.5">
       <Icon className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
       <div className="min-w-0 flex-1">
-        <div className={`truncate font-display text-[11px] leading-tight ${tone ?? "text-foreground"}`}>{title}</div>
-        {caption && <div className="mono mt-0.5 truncate text-[10px] text-muted-foreground">{caption}</div>}
+        <div className={`truncate font-display text-caption leading-tight ${tone ?? "text-foreground"}`}>{title}</div>
+        {caption && <div className="mono mt-0.5 truncate text-micro text-muted-foreground">{caption}</div>}
       </div>
       {right}
     </div>
@@ -83,7 +83,7 @@ function Meter({
     <div className="min-w-0 px-3 py-2.5">
       <div className="flex items-center gap-1.5 text-muted-foreground">
         <Icon className="h-3.5 w-3.5 shrink-0 text-primary" />
-        <span className="mono truncate text-[10px] font-medium">{label}</span>
+        <span className="mono truncate text-micro font-medium">{label}</span>
       </div>
       <div className={`mt-1.5 font-display text-xl leading-none tabular-nums ${known ? text : "text-muted-foreground"}`}>
         {known ? <><SmoothNumber value={v} format={(n) => String(Math.round(n))} />%</> : "—"}
@@ -94,7 +94,7 @@ function Meter({
           style={{ width: `${known ? v : 0}%` }}
         />
       </div>
-      {sub && <div className="mono mt-1.5 truncate text-[10px] text-muted-foreground">{sub}</div>}
+      {sub && <div className="mono mt-1.5 truncate text-micro text-muted-foreground">{sub}</div>}
     </div>
   );
 }
@@ -183,19 +183,19 @@ export function NodeMonitorCard({ row, beat, bench, xrayVersion, assignedUsers, 
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-muted-foreground">
               <Users className="h-3.5 w-3.5 shrink-0 text-primary" />
-              <span className="mono truncate text-[10px] font-medium">Users</span>
+              <span className="mono truncate text-micro font-medium">Users</span>
             </div>
             <div className="mt-1 font-display text-xl leading-none tabular-nums text-foreground">
               {assignedUsers != null ? `${active} / ${assignedUsers}` : active}
             </div>
-            <div className="mono mt-1 truncate text-[10px] text-muted-foreground">Connected / assigned</div>
+            <div className="mono mt-1 truncate text-micro text-muted-foreground">Connected / assigned</div>
           </div>
           <div
             className="relative grid h-14 w-14 shrink-0 place-items-center rounded-full"
             style={{ background: `conic-gradient(var(--primary) ${usagePct * 3.6}deg, color-mix(in oklab, var(--muted) 70%, transparent) 0deg)` }}
           >
             <span className="grid h-11 w-11 place-items-center rounded-full bg-card text-center">
-              <span className="mono text-[11px] font-semibold tabular-nums text-foreground">{usagePct}%</span>
+              <span className="mono text-caption font-semibold tabular-nums text-foreground">{usagePct}%</span>
             </span>
           </div>
         </div>
@@ -203,12 +203,12 @@ export function NodeMonitorCard({ row, beat, bench, xrayVersion, assignedUsers, 
         <div className="flex items-center gap-3 rounded-xl border border-border/50 bg-muted/15 px-3 py-3">
           <Gauge className="h-4 w-4 shrink-0 text-primary" />
           <div className="min-w-0 flex-1">
-            <div className="text-[10px] font-medium text-muted-foreground">Benchmark</div>
+            <div className="text-micro font-medium text-muted-foreground">Benchmark</div>
             <div className={`truncate font-display text-base leading-tight ${capacity ? "text-foreground" : "text-muted-foreground"}`}>
               {capacity ? fmtMbps(capacity.usableMbps) : "Not benchmarked yet"}
             </div>
             {capacity && (
-              <div className="mono mt-0.5 truncate text-[10px] text-muted-foreground">
+              <div className="mono mt-0.5 truncate text-micro text-muted-foreground">
                 {capacity.monthlyTiB} TiB/mo
               </div>
             )}
@@ -217,7 +217,7 @@ export function NodeMonitorCard({ row, beat, bench, xrayVersion, assignedUsers, 
       </div>
 
       {/* ---- footer: heartbeat + node id ------------------------------------ */}
-      <div className="mono flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/50 bg-muted/10 px-4 py-2 text-[10px] text-muted-foreground">
+      <div className="mono flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/50 bg-muted/10 px-4 py-2 text-micro text-muted-foreground">
         <span className="flex items-center gap-1.5">
           <Activity className="h-3 w-3 text-success" />
           Last seen <span className={heartbeatAt ? "text-success" : ""}>{heartbeatAt ? fmtAgo(Date.now() - heartbeatAt) : "never"}</span>

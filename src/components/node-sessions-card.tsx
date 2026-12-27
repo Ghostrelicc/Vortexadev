@@ -60,7 +60,7 @@ export function NodeSessionsCard({
           </div>
           <div>
             <h3 className="font-display text-sm font-semibold tracking-tight text-foreground">Active sessions on {nodeLabel}</h3>
-            <div className="mt-0.5 text-[10px] text-muted-foreground/80">
+            <div className="mt-0.5 text-micro text-muted-foreground/80">
               {loading ? "Loading…" : `${sessions.length} session${sessions.length === 1 ? "" : "s"} · ${ips.size} IP${ips.size === 1 ? "" : "s"}`}
             </div>
           </div>
@@ -90,17 +90,17 @@ export function NodeSessionsCard({
             ) : sessions.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 px-5 text-center bg-muted/10">
                 <Monitor className="h-10 w-10 text-muted-foreground/30 mb-3" />
-                <p className="text-[11px] font-medium text-muted-foreground">No active sessions</p>
+                <p className="text-caption font-medium text-muted-foreground">No active sessions</p>
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-muted/20">
-                      <th className="px-5 py-2.5 text-[10px] font-medium text-muted-foreground border-b border-border/40">Account</th>
-                      <th className="px-5 py-2.5 text-[10px] font-medium text-muted-foreground border-b border-border/40">Client IP</th>
-                      <th className="px-5 py-2.5 text-[10px] font-medium text-muted-foreground border-b border-border/40">Protocol</th>
-                      <th className="px-5 py-2.5 text-[10px] font-medium text-muted-foreground border-b border-border/40 text-right">Seen</th>
+                      <th className="px-5 py-2.5 text-micro font-medium text-muted-foreground border-b border-border/40">Account</th>
+                      <th className="px-5 py-2.5 text-micro font-medium text-muted-foreground border-b border-border/40">Client IP</th>
+                      <th className="px-5 py-2.5 text-micro font-medium text-muted-foreground border-b border-border/40">Protocol</th>
+                      <th className="px-5 py-2.5 text-micro font-medium text-muted-foreground border-b border-border/40 text-right">Seen</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/30">
@@ -123,7 +123,7 @@ export function NodeSessionsCard({
                         </td>
                         <td className="px-5 py-3 whitespace-nowrap">
                           <div className="flex items-center gap-2">
-                            <Badge variant="outline" className={cn("mono rounded text-[10px] font-bold py-0 px-1.5", svcColor(s.service))}>
+                            <Badge variant="outline" className={cn("mono rounded text-micro font-bold py-0 px-1.5", svcColor(s.service))}>
                               {connLabel(s)}
                             </Badge>
                           </div>

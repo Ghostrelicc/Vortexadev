@@ -743,7 +743,7 @@ export interface VersionHistory { commits: any[]; total: number; }
 
 
 
-export interface LogEntry { id: string; ts: string; type: "audit" | "service" | "auth" | "strike"; level: string; action: string; message: string; actor?: string; target?: string; }
+export interface LogEntry { id: string; ts: string; type: "audit" | "service" | "auth" | "strike"; level: string; action: string; message: string; actor?: string; target?: string; before?: Record<string, unknown> | null; after?: Record<string, unknown> | null; changes?: { field?: string; key?: string; before?: unknown; after?: unknown }[] | null; }
 export interface SupportMessage { 
   id: string; ts: string; text: string; sender: "admin" | "user"; type?: "text" | "media"; 
   mediaUrl?: string; createdAt: string; deliveredAt?: string; deliveryError?: string; 

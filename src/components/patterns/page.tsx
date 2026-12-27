@@ -31,7 +31,7 @@ export function PageHeader({
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
         <div className="min-w-0 max-w-full space-y-2">
           {eyebrow && (
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 stat-label text-[10px] tracking-[0.14em]">{eyebrow}</div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 stat-label text-micro tracking-[0.14em]">{eyebrow}</div>
           )}
           <h1 className="break-words font-display text-[1.65rem] leading-tight tracking-[-0.035em] text-foreground sm:text-[1.9rem] font-semibold">
             {title}
@@ -92,7 +92,7 @@ export function SectionRule({
     <div className={cn("flex flex-wrap items-center gap-3", className)}>
       <div className="flex min-w-0 flex-wrap items-baseline gap-2">
         <span className="section-rule-label">{label}</span>
-        {hint && <span className="text-[11px] text-muted-foreground/70">{hint}</span>}
+        {hint && <span className="text-caption text-muted-foreground/70">{hint}</span>}
       </div>
       <span aria-hidden className="section-rule-line" />
       {children && <div className="flex max-w-full flex-wrap items-center gap-2">{children}</div>}
@@ -119,11 +119,11 @@ export function PageSection({
         <div className="page-section-head flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
           <div className="min-w-0">
             {title && (
-              <h2 className="section-heading font-display text-[16px] font-semibold leading-tight tracking-tight text-foreground">
+              <h2 className="section-heading font-display text-title font-semibold leading-tight tracking-tight text-foreground">
                 {title}
               </h2>
             )}
-            {hint && <p className="mt-0.5 text-[12px] text-muted-foreground">{hint}</p>}
+            {hint && <p className="mt-0.5 text-meta text-muted-foreground">{hint}</p>}
           </div>
           {actions && <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>}
         </div>

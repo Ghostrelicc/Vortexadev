@@ -164,7 +164,7 @@ export function MultiLoginEnforcementCard() {
               {row.lastIps.length ? (
                 <div className="mt-2 flex flex-wrap gap-1">
                   {row.lastIps.map((ip) => (
-                    <Badge key={ip} variant="outline" className="mono text-[11px]">{ip}</Badge>
+                    <Badge key={ip} variant="outline" className="mono text-caption">{ip}</Badge>
                   ))}
                 </div>
               ) : null}

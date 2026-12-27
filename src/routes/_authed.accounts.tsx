@@ -4,6 +4,7 @@ import { cdnDelivery } from "@/lib/cdn-delivery";
 import QRCode from "qrcode";
 import { Ellipsis, Columns3, Link2, QrCode, Rows3, Rows4 } from "lucide-react";
 import { SavedViewsMenu } from "@/components/saved-views";
+import { ExportMenu } from "@/components/export-menu";
 import { setDensity, useUiPrefs } from "@/lib/ui-prefs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
@@ -159,7 +160,19 @@ function fmtBps(bps: number): string {
   return `${Math.round(bps)}`;
 }
 
-type AccountsSearch = { create?: CreateKind; proto?: Protocol; view?: "trials" };
+const FUNDING_FILTERS = ["any", "manual", "paid", "topup-paid", "topup-gifted", "points", "prepaid", "prepaid-gifted", "giveaway"] as const;
+const ACCOUNTS_PAGE_SIZE = 50;
+
+type AccountsSearch = {
+  create?: CreateKind;
+  proto?: Protocol;
+  view?: "trials";
+  q?: string;
+  funding?: string;
+};
+
+type BulkAction = "extend" | "delete" | "lock" | "unlock";
+type BulkVars = { action: BulkAction; days?: number; ids: string[] };
 
 export const Route = createFileRoute("/_authed/accounts")({
   // ?proto=mtproto filters the list; ?create=mtproto opens the new-account
@@ -169,6 +182,10 @@ export const Route = createFileRoute("/_authed/accounts")({
     ...(s.create === "ssh" || s.create === "mtproto" ? { create: s.create } : {}),
     ...(typeof s.proto === "string" && (PROTOCOLS as string[]).includes(s.proto) && s.proto !== "all"
       ? { proto: s.proto as Protocol }
+      : {}),
+    ...(typeof s.q === "string" && s.q.trim() ? { q: s.q.trim().slice(0, 120) } : {}),
+    ...(typeof s.funding === "string" && (FUNDING_FILTERS as readonly string[]).includes(s.funding) && s.funding !== "any"
+      ? { funding: s.funding }
       : {}),
   }),
   loaderDeps: ({ search }) => ({ proto: search.proto ?? "all" }),
@@ -206,8 +223,8 @@ const ACCOUNT_CREATION_SNACKBAR = "account-creation";
 function AccountsPage() {
   const search = Route.useSearch();
   const [proto, setProto] = useState<Protocol | "all">(search.proto ?? "all");
-  const [q, setQ] = useState("");
-  const [funding, setFunding] = useState("any");
+  const [q, setQ] = useState(search.q ?? "");
+  const [funding, setFunding] = useState(search.funding ?? "any");
   const trialsOnly = search.view === "trials";
   const [pageIndex, setPageIndex] = useState(0);
   const mobile = useIsMobile();
@@ -221,6 +238,19 @@ function AccountsPage() {
   const prefs = useUiPrefs();
   const qc = useQueryClient();
   const navigate = useNavigate();
+
+  // Deep-link filters: keep q/funding reflected in the URL so views can be
+  // bookmarked, shared and restored on reload without losing the protocol.
+  useEffect(() => {
+    const nextQ = q.trim() || undefined;
+    const nextFunding = funding && funding !== "any" ? funding : undefined;
+    if ((search.q ?? undefined) === nextQ && (search.funding ?? undefined) === nextFunding) return;
+    void navigate({
+      to: "/accounts",
+      search: { ...search, q: nextQ, funding: nextFunding },
+      replace: true,
+    });
+  }, [q, funding, search, navigate]);
   const { data, isPending: accountListPending, isError: accountListError, refetch: refetchAccounts } = useQuery({
     queryKey: proto === "all" ? ["accounts"] : ["accounts", proto],
     queryFn: () => api.accounts.list(proto === "all" ? undefined : proto),
@@ -329,13 +359,7 @@ function AccountsPage() {
     },
   });
   const bulk = useMutation({
-    onMutate: async ({
-      action,
-    }: {
-      action: "extend" | "delete" | "lock" | "unlock";
-      days?: number;
-    }) => {
-      const ids = Object.keys(selected).filter((k) => selected[k]);
+    onMutate: async ({ action, ids }: BulkVars) => {
       if (!ids.length) return undefined;
       await pauseQueries(qc, ["accounts"]);
       if (action === "delete") return { rollback: optimisticRemove(qc, ["accounts"], ids) };
@@ -349,14 +373,7 @@ function AccountsPage() {
       ctx?.rollback?.();
       toast.error(e?.message || "Action failed");
     },
-    mutationFn: async ({
-      action,
-      days,
-    }: {
-      action: "extend" | "delete" | "lock" | "unlock";
-      days?: number;
-    }) => {
-      const ids = Object.keys(selected).filter((k) => selected[k]);
+    mutationFn: async ({ action, days, ids }: BulkVars) => {
       // Snapshot the rows BEFORE the delete so we still know their usernames.
       const idSet = new Set(ids);
       const rows = (data ?? []).filter((a) => idSet.has(a.id));
@@ -390,13 +407,25 @@ function AccountsPage() {
     },
     onSuccess: ({ report }, vars) => {
       qc.invalidateQueries({ queryKey: ["accounts"] });
-      setSelected({});
+      setSelected((current) => {
+        const next = { ...current };
+        for (const id of vars.ids) delete next[id];
+        return next;
+      });
+      const count = vars.ids.length;
       if (!report) {
-        toast.success(
-          vars.action === "delete"
-            ? "Deleted — cleaning up nodes in the background"
-            : "Bulk action applied",
-        );
+        if (vars.action === "delete") {
+          toast.success("Deleted — cleaning up nodes in the background");
+          return;
+        }
+        if (vars.action === "extend") {
+          toast.success(`Extended ${count} account${count === 1 ? "" : "s"} by ${vars.days ?? 30} days`);
+          return;
+        }
+        const inverse: BulkAction = vars.action === "lock" ? "unlock" : "lock";
+        toast.success(`${vars.action === "lock" ? "Disabled" : "Enabled"} ${count} account${count === 1 ? "" : "s"}`, {
+          action: { label: "Undo", onClick: () => bulk.mutate({ action: inverse, ids: vars.ids }) },
+        });
         return;
       }
       const failed = report.nodes.filter((n) => !n.ok);
@@ -444,13 +473,39 @@ function AccountsPage() {
       api.accounts.bulk(lock ? "lock" : "unlock", [id]),
     onSuccess: (_r, v) => {
       qc.invalidateQueries({ queryKey: ["accounts"] });
-      toast.success(v.lock ? "Account disabled" : "Account enabled");
+      toast.success(v.lock ? "Account disabled" : "Account enabled", {
+        action: { label: "Undo", onClick: () => toggleLock.mutate({ id: v.id, lock: !v.lock }) },
+      });
     },
     onError: (e: Error, _v, ctx) => {
       ctx?.rollback?.();
       toast.error(e.message);
     },
   });
+
+  const setThrottle = useMutation({
+    onMutate: async ({ id, downKbps, upKbps }: { id: string; downKbps: number; upKbps: number }) => {
+      await pauseQueries(qc, ["accounts"]);
+      return { rollback: optimisticPatch(qc, ["accounts"], id, { speedDnKbps: downKbps, speedUpKbps: upKbps }) };
+    },
+    mutationFn: ({ id, downKbps, upKbps }: { id: string; downKbps: number; upKbps: number }) =>
+      api.accounts.update(id, { speedDnKbps: downKbps, speedUpKbps: upKbps }),
+    onSuccess: (_r, v) => {
+      qc.invalidateQueries({ queryKey: ["accounts"] });
+      void import("@/lib/nodes-store").then(({ syncAccountToNodes }) => syncAccountToNodes(v.id, { instant: true }));
+      toast.success(
+        v.downKbps === 0
+          ? "Speed limit removed on all nodes"
+          : `Throttled to ${(v.downKbps / 1000).toLocaleString()} Mbps down / ${(v.upKbps / 1000).toLocaleString()} Mbps up`,
+      );
+    },
+    onError: (e: Error, _v, ctx) => {
+      ctx?.rollback?.();
+      toast.error(e.message || "Could not update speed limit");
+    },
+  });
+
+  const extendAccounts = (ids: string[], days: number) => bulk.mutate({ action: "extend", days, ids });
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -657,10 +712,10 @@ function AccountsPage() {
 
       <nav aria-label="Account views" className="flex flex-wrap gap-2">
         <Button asChild size="sm" variant={trialsOnly ? "outline" : "secondary"}>
-          <Link to="/accounts" search={{ proto: search.proto }} onClick={() => { setPageIndex(0); setSelected({}); setFunding("any"); }}>All accounts</Link>
+          <Link to="/accounts" search={{ proto: search.proto }} onClick={() => { setProto("all"); setQ(""); setPageIndex(0); setSelected({}); setFunding("any"); }}>All accounts</Link>
         </Button>
         <Button asChild size="sm" variant={trialsOnly ? "secondary" : "outline"}>
-          <Link to="/accounts" search={{ view: "trials" }} onClick={() => { setProto("all"); setPageIndex(0); setSelected({}); setFunding("any"); }}>Trial accounts</Link>
+          <Link to="/accounts" search={{ view: "trials" }} onClick={() => { setProto("all"); setQ(""); setPageIndex(0); setSelected({}); setFunding("any"); }}>Trial accounts</Link>
         </Button>
       </nav>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -706,22 +761,33 @@ function AccountsPage() {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => bulk.mutate({ action: "extend", days: 30 })}
+              disabled={bulk.isPending}
+              onClick={() => extendAccounts(Object.keys(selected).filter((k) => selected[k]), 30)}
             >
               Extend 30d
             </Button>
-            <Button size="sm" variant="outline" onClick={() => bulk.mutate({ action: "lock" })}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={bulk.isPending}
+              onClick={() => extendAccounts(Object.keys(selected).filter((k) => selected[k]), 7)}
+            >
+              Extend 7d
+            </Button>
+            <Button size="sm" variant="outline" disabled={bulk.isPending} onClick={() => bulk.mutate({ action: "lock", ids: Object.keys(selected).filter((k) => selected[k]) })}>
               <Lock className="mr-1.5 h-3.5 w-3.5" /> Lock
             </Button>
-            <Button size="sm" variant="outline" onClick={() => bulk.mutate({ action: "unlock" })}>
+            <Button size="sm" variant="outline" disabled={bulk.isPending} onClick={() => bulk.mutate({ action: "unlock", ids: Object.keys(selected).filter((k) => selected[k]) })}>
               <Unlock className="mr-1.5 h-3.5 w-3.5" /> Unlock
             </Button>
             <Button
               size="sm"
               variant="destructive"
+              disabled={bulk.isPending}
               onClick={() => {
-                if (confirm(`Delete ${selectedRowCount} selected user(s)?`))
-                  bulk.mutate({ action: "delete" });
+                const ids = Object.keys(selected).filter((k) => selected[k]);
+                if (confirm(`Delete ${ids.length} selected account${ids.length === 1 ? "" : "s"}?\n\nThis removes their login, subscription link and quota, and purges credentials from every assigned node. Purchased-account history is retained. This cannot be undone.`))
+                  bulk.mutate({ action: "delete", ids });
               }}
             >
               <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Delete
@@ -747,6 +813,40 @@ function AccountsPage() {
             <StatusLabel
               status={onlineCount > 0 ? "online" : "offline"}
               label={onlineCount > 0 ? `${onlineCount} online` : "None online"}
+            />
+            <ExportMenu
+              filename={`accounts-${proto === "all" ? "all" : proto}-${new Date().toISOString().slice(0, 10)}`}
+              sheetName="Accounts"
+              rows={filtered.map((a) => ({
+                username: a.username,
+                protocol: a.protocol,
+                status: a.status,
+                plan: a.planId ?? "",
+                telegramId: a.telegramId ?? "",
+                usedBytes: a.usedBytes,
+                quotaGb: a.quotaGb,
+                ipLimit: a.ipLimit,
+                speedDnKbps: a.speedDnKbps,
+                speedUpKbps: a.speedUpKbps,
+                expiresAt: a.expiresAt,
+                createdAt: a.createdAt,
+                nodes: ((a as { nodes?: { name?: string; id: string }[] }).nodes ?? []).map((n) => n.name || n.id).join("; "),
+              }))}
+              columns={[
+                { key: "username", label: "Username" },
+                { key: "protocol", label: "Protocol" },
+                { key: "status", label: "Status" },
+                { key: "plan", label: "Plan" },
+                { key: "telegramId", label: "Telegram ID" },
+                { key: "usedBytes", label: "Used bytes" },
+                { key: "quotaGb", label: "Quota GB" },
+                { key: "ipLimit", label: "IP limit" },
+                { key: "speedDnKbps", label: "Download Kbps" },
+                { key: "speedUpKbps", label: "Upload Kbps" },
+                { key: "expiresAt", label: "Expires at" },
+                { key: "createdAt", label: "Created at" },
+                { key: "nodes", label: "Nodes" },
+              ]}
             />
             <SavedViewsMenu
               scope="accounts"
@@ -892,7 +992,7 @@ function AccountsPage() {
                         {overQuota && (
                           <Badge
                             variant="outline"
-                            className="border-destructive/40 bg-destructive/10 text-destructive text-[10px] px-1 py-0"
+                            className="border-destructive/40 bg-destructive/10 text-destructive text-micro px-1 py-0"
                           >
                             Quota
                           </Badge>
@@ -902,7 +1002,7 @@ function AccountsPage() {
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground min-w-0">
                         <Badge
                           variant="outline"
-                          className="mono border-border/60 bg-muted/30 text-[10px] px-1 py-0"
+                          className="mono border-border/60 bg-muted/30 text-micro px-1 py-0"
                         >
                           {PROTOCOL_LABELS[a.protocol]}
                         </Badge>
@@ -941,7 +1041,7 @@ function AccountsPage() {
                         })()}
                       </div>
                     </div>
-                    <div className="mono max-w-[44%] shrink-0 text-right text-[11px] leading-snug">
+                    <div className="mono max-w-[44%] shrink-0 text-right text-caption leading-snug">
                       {isZivpn ? (
                         <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-1.5 py-0.5 text-muted-foreground">
                           <span className="inline-block h-1 w-1 rounded-full bg-muted-foreground" /> UDP
@@ -1015,7 +1115,7 @@ function AccountsPage() {
         </div> : <div className="directory-table">
           <Table containerClassName="operator-table-scroll" className={cn("operator-table table-fixed w-full", !allColumns && "compact-directory")}>
             <TableHeader>
-              <TableRow className="hover:bg-transparent border-border/50 [&>th]:h-12 [&>th]:px-4 [&>th]:align-middle [&>th]:text-[10.5px] [&>th]:font-semibold [&>th]:text-muted-foreground/70 [&>th:first-child]:pl-6 [&>th:last-child]:pr-6">
+              <TableRow className="hover:bg-transparent border-border/50 [&>th]:h-12 [&>th]:px-4 [&>th]:align-middle [&>th]:text-micro [&>th]:font-semibold [&>th]:text-muted-foreground/70 [&>th:first-child]:pl-6 [&>th:last-child]:pr-6">
                 <TableHead className="w-[52px]">
                   <Checkbox aria-label="Select this page"
                     disabled={!pageRows.length}
@@ -1175,7 +1275,7 @@ function AccountsPage() {
                           <div className="mt-1 flex flex-wrap gap-1">
                             <span
                               title={tag.title}
-                              className={`inline-flex items-center rounded border px-1.5 py-[1px] text-[10px] font-medium ${tag.cls}`}
+                              className={`inline-flex items-center rounded border px-1.5 py-[1px] text-micro font-medium ${tag.cls}`}
                             >
                               {tag.label}
                             </span>
@@ -1201,7 +1301,7 @@ function AccountsPage() {
                               <Badge
                                 key={p}
                                 variant="outline"
-                                className={`mono text-[10px] border-border/60 bg-muted/30 ${p === a.protocol ? "text-foreground" : "text-muted-foreground/70"}`}
+                                className={`mono text-micro border-border/60 bg-muted/30 ${p === a.protocol ? "text-foreground" : "text-muted-foreground/70"}`}
                               >
                                 {PROTOCOL_LABELS[p]}
                               </Badge>
@@ -1319,7 +1419,7 @@ function AccountsPage() {
                           <span className="mono tabular-nums text-xs text-foreground font-medium">
                             {formatBytes(usedBytes)}
                           </span>
-                          <span className="text-[10px] text-muted-foreground/60">
+                          <span className="text-micro text-muted-foreground/60">
                             · Unlimited
                           </span>
                         </div>
@@ -1345,7 +1445,7 @@ function AccountsPage() {
                             className="inline-flex items-center gap-1.5 whitespace-nowrap font-semibold text-foreground"
                             title={pres?.onlineNodeId ? `On ${pres.onlineNodeId}` : "Online"}
                           >
-                            <span className="inline-block h-1.5 w-1.5 rounded-full bg-success shrink-0" />
+                            <span className="inline-block h-1.5 w-1.5 rounded-full bg-success online-dot-glow shrink-0" />
                             Online · {ipsLive || 1}
                             {a.ipLimit ? `/${a.ipLimit}` : ""}
                           </span>
@@ -1379,7 +1479,7 @@ function AccountsPage() {
                             if (!ip) return null;
                             if (allIps.length === 1) {
                               return (
-                                <span className="mt-0.5 truncate max-w-[140px] text-[10px] text-muted-foreground/80 font-normal normal-case">
+                                <span className="mt-0.5 truncate max-w-[140px] text-micro text-muted-foreground/80 font-normal normal-case">
                                   {ip}
                                 </span>
                               );
@@ -1391,7 +1491,7 @@ function AccountsPage() {
                                     type="button"
                                     data-no-row-open
                                     onClick={(e) => e.stopPropagation()}
-                                    className="mt-0.5 truncate max-w-[140px] text-[10px] text-muted-foreground/80 font-normal normal-case underline decoration-dotted underline-offset-2 hover:text-foreground"
+                                    className="mt-0.5 truncate max-w-[140px] text-micro text-muted-foreground/80 font-normal normal-case underline decoration-dotted underline-offset-2 hover:text-foreground"
                                     aria-label={`Show all ${allIps.length} connected IPs`}
                                   >
                                     {ip} +{allIps.length - 1}
@@ -1481,7 +1581,7 @@ function AccountsPage() {
                               className="whitespace-nowrap"
                             />
                             {a.trial && a.status !== "trial" && (
-                              <span className="text-[10px] font-medium text-muted-foreground">Trial</span>
+                              <span className="text-micro font-medium text-muted-foreground">Trial</span>
                             )}
                             <IpStrikeBadge names={[String(a.id), a.username, loginUsername]} />
                           </div>
@@ -1531,9 +1631,29 @@ function AccountsPage() {
                           <DropdownMenuItem onSelect={() => void api.accounts.sendTelegram(a.id).then(() => toast.success("Sent via Telegram")).catch(() => toast.error("Telegram delivery failed"))}>
                             <Send /> Send via Telegram
                           </DropdownMenuItem>
+                          <DropdownMenuItem disabled={bulk.isPending} onSelect={() => extendAccounts([a.id], 7)}>
+                            <Clock /> Extend by 7 days
+                          </DropdownMenuItem>
+                          <DropdownMenuItem disabled={bulk.isPending} onSelect={() => extendAccounts([a.id], 30)}>
+                            <Clock /> Extend by 30 days
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem disabled={setThrottle.isPending || (a.speedDnKbps === 10000 && a.speedUpKbps === 10000)}
+                            onSelect={() => setThrottle.mutate({ id: a.id, downKbps: 10000, upKbps: 10000 })}>
+                            <Gauge /> Throttle to 10 Mbps
+                          </DropdownMenuItem>
+                          <DropdownMenuItem disabled={setThrottle.isPending || (a.speedDnKbps === 50000 && a.speedUpKbps === 50000)}
+                            onSelect={() => setThrottle.mutate({ id: a.id, downKbps: 50000, upKbps: 50000 })}>
+                            <Gauge /> Throttle to 50 Mbps
+                          </DropdownMenuItem>
+                          {(a.speedDnKbps > 0 || a.speedUpKbps > 0) && (
+                            <DropdownMenuItem disabled={setThrottle.isPending} onSelect={() => setThrottle.mutate({ id: a.id, downKbps: 0, upKbps: 0 })}>
+                              <Gauge /> Remove speed limit
+                            </DropdownMenuItem>
+                          )}
                           <DropdownMenuSeparator />
                           <DropdownMenuItem disabled={resetTraffic.isPending} onSelect={() => {
-                            if (confirm("Reset traffic for " + a.username + "? This also lifts a quota lock.")) resetTraffic.mutate(a.id);
+                            if (confirm(`Reset traffic for ${a.username}? Used data (${formatBytes(usedByAccount.get(a.id) ?? a.usedBytes)}) will be zeroed on every node and a quota lock is lifted.`)) resetTraffic.mutate(a.id);
                           }}><RotateCcw /> Reset traffic</DropdownMenuItem>
                           <DropdownMenuItem disabled={toggleLock.isPending} onSelect={() => toggleLock.mutate({ id: a.id, lock: !isDisabled })}>
                             {isDisabled ? <Unlock /> : <Lock />} {isDisabled ? "Enable account" : "Disable account"}
@@ -1541,7 +1661,7 @@ function AccountsPage() {
                           {a.protocol === "ssh" && a.status === "pending" && <DropdownMenuItem disabled={repair.isPending} onSelect={() => repair.mutate(a.id)}><Wrench /> Repair SSH login</DropdownMenuItem>}
                           <DropdownMenuSeparator />
                           <DropdownMenuItem className="text-destructive focus:text-destructive" disabled={remove.isPending} onSelect={() => {
-                            if (confirm("Delete " + a.username + "?")) remove.mutate(a.id);
+                            if (confirm(`Delete ${a.username}?\n\nTheir login, subscription link and quota are removed and credentials are purged from every node. Purchased-account history is retained.`)) remove.mutate(a.id);
                           }}><Trash2 /> Delete account</DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
@@ -1644,7 +1764,7 @@ function AccountQrDialog({
             </div>
           )}
           <div className="flex w-full items-center gap-2">
-            <code className="min-w-0 flex-1 truncate rounded-md border border-border bg-muted/40 px-2 py-1.5 text-[11px] text-muted-foreground">
+            <code className="min-w-0 flex-1 truncate rounded-md border border-border bg-muted/40 px-2 py-1.5 text-caption text-muted-foreground">
               {url || "Loading…"}
             </code>
             <CopyButton text={() => url} iconOnly label="Copy link" copiedLabel="Copied" toastMessage="Subscription link copied" className="h-8 w-8 shrink-0" />
@@ -1693,7 +1813,7 @@ function ExpirySelector({
         }}
       />
       {!compact && <div className="flex flex-wrap gap-1.5">
-        <span className="text-[10px] font-medium text-muted-foreground self-center pr-1">
+        <span className="text-micro font-medium text-muted-foreground self-center pr-1">
           Hours
         </span>
         {HOUR_PRESETS.map((h) => (
@@ -1710,7 +1830,7 @@ function ExpirySelector({
         ))}
       </div>}
       <div className="flex flex-wrap gap-1.5">
-        <span className="text-[10px] font-medium text-muted-foreground self-center pr-1">
+        <span className="text-micro font-medium text-muted-foreground self-center pr-1">
           Days
         </span>
         {(compact ? [1, 7, 30] : DAY_PRESETS).map((d) => (
@@ -1767,7 +1887,7 @@ function XrayProtocolPicker({
         <Label className="text-sm">
           Xray protocols{" "}
           {locked ? (
-            <span className="ml-2 text-[10px] font-medium text-warning">
+            <span className="ml-2 text-micro font-medium text-warning">
               Locked by plan
             </span>
           ) : null}
@@ -1862,7 +1982,7 @@ function TransportPicker({
   const soOn = TP.streamOneOn(state);
 
   const cellClass = (active: boolean, disabled: boolean, tone: "emerald" | "sky") =>
-    "flex h-auto min-w-0 items-center justify-center rounded-lg border px-3 py-3 text-center text-[11px] font-semibold transition-all " +
+    "flex h-auto min-w-0 items-center justify-center rounded-lg border px-3 py-3 text-center text-caption font-semibold transition-all " +
     (disabled && !active
       ? "cursor-not-allowed border-border/40 bg-background opacity-40"
       : active
@@ -1893,7 +2013,7 @@ function TransportPicker({
     <div className="space-y-3 border-t border-border pt-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Label className="text-sm">{title}</Label>
-        <span className="text-[10px] font-medium text-muted-foreground">REALITY on port 443</span>
+        <span className="text-micro font-medium text-muted-foreground">REALITY on port 443</span>
       </div>
       <div className="grid grid-cols-2 gap-3">
         <Button type="button" variant="outline" aria-pressed={tls} disabled={!!locked || !isAllowed(tlsKey)} onClick={onTls}
@@ -1910,9 +2030,9 @@ function TransportPicker({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Label className="text-sm">Transports</Label>
         {locked ? (
-          <span className="text-[10px] font-medium text-warning">Locked by plan</span>
+          <span className="text-micro font-medium text-warning">Locked by plan</span>
         ) : (
-          <span className="text-[10px] font-medium text-muted-foreground">
+          <span className="text-micro font-medium text-muted-foreground">
             {transports.length} selected
           </span>
         )}
@@ -1948,7 +2068,7 @@ function TransportPicker({
         <div className="space-y-3 border-t border-border pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Label className="text-sm">xHTTP modes</Label>
-            <span className="text-[10px] font-medium text-muted-foreground">
+            <span className="text-micro font-medium text-muted-foreground">
               {xhttpModes.length ? xhttpModes.join(" · ") : "pick one or more"}
             </span>
           </div>
@@ -1976,7 +2096,7 @@ function TransportPicker({
 
 
       {!locked && allowed && allowed.length ? (
-        <p className="text-[11px] text-warning">Plan allows: {allowed.join(", ")}.</p>
+        <p className="text-caption text-warning">Plan allows: {allowed.join(", ")}.</p>
       ) : null}
     </div>
   );
@@ -2017,7 +2137,7 @@ function FlowPicker({ value, onChange }: { value: string; onChange: (v: string) 
               />
               <span className="min-w-0 flex-1">
                 <span className="block text-xs font-semibold">{XRAY_FLOW_LABELS[fl]}</span>
-                <span className="mono block truncate text-[10px] text-muted-foreground">
+                <span className="mono block truncate text-micro text-muted-foreground">
                   {fl || "no flow"}
                 </span>
               </span>
@@ -2720,7 +2840,7 @@ function CreateDialog({
               >
                 <span
                   className={
-                    "grid size-4 shrink-0 place-items-center rounded text-[10px] mono " +
+                    "grid size-4 shrink-0 place-items-center rounded text-micro mono " +
                     (active
                       ? "bg-primary text-primary-foreground"
                       : done
@@ -2811,7 +2931,7 @@ function CreateDialog({
                   onChange={(e) => setF({ ...f, username: sanitizeUsername(e.target.value) })}
                 />
                 {kind === "ssh" && (f.username ?? "").trim() && (
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-caption text-muted-foreground">
                     Saved as <span className="mono">{sshUsername((f.username ?? "").trim())}</span>
                   </p>
                 )}
@@ -3000,7 +3120,7 @@ function CreateDialog({
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <Label>Protocols</Label>
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-caption text-muted-foreground">
                     {xrayProtos.length
                       ? `${xrayProtos.length} selected`
                       : "Select at least one protocol"}
@@ -3040,7 +3160,7 @@ function CreateDialog({
                         <TabsTrigger
                           key={proto}
                           value={proto}
-                          className="mono text-[11px]"
+                          className="mono text-caption"
                         >
                           {proto}
                         </TabsTrigger>
@@ -3417,7 +3537,7 @@ function TrialDialog({
           <div className="col-span-2">
             <MultiNodePicker kind={kind} value={nodeIds} onChange={setNodeIds} />
             {nodeIds.length === 0 && (
-              <p className="mt-1 text-[11px] text-destructive">
+              <p className="mt-1 text-caption text-destructive">
                 Select at least one node.
               </p>
             )}
@@ -3553,7 +3673,7 @@ function EditDialog({
                 {renameError ? (
                   <p className="text-xs text-destructive">{renameError}</p>
                 ) : (
-                  <p className="text-[10px] text-muted-foreground">
+                  <p className="text-micro text-muted-foreground">
                     Login name only — UUID, traffic and history stay with the account.
                   </p>
                 )}

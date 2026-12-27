@@ -43,7 +43,7 @@ export function IpStrikeBadge({
         (remaining > 0 ? ` · clears in ${fmtRemaining(remaining)}` : "") +
         (row.accountBanned ? " · account restricted" : " · account not restricted")
       }
-      className={`mono gap-1 border-warning/40 bg-warning/10 text-warning text-[10px] px-1 py-0 whitespace-nowrap ${className}`}
+      className={`mono gap-1 border-warning/40 bg-warning/10 text-warning text-micro px-1 py-0 whitespace-nowrap ${className}`}
     >
       <ShieldAlert className="h-2.5 w-2.5 shrink-0" />
       IP Strike

@@ -73,6 +73,8 @@ def _check(value, rule, path):
         valid = type(value) is int and args[0] <= value <= args[1]
     elif kind == "bool":
         valid = type(value) is bool
+    elif kind == "sockvalue":
+        valid = (type(value) is int and -2147483648 <= value <= 2147483647) or _text(value, 256)
     elif kind == "enum":
         valid = value in args
     else:

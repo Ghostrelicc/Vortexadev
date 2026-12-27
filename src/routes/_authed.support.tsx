@@ -179,7 +179,7 @@ function SupportPage() {
                 icon={UserIcon}
                 title={<span className="truncate">{activeThread.name}</span>}
                 subtitle={
-                  <span className="text-[11px] text-muted-foreground truncate">
+                  <span className="text-caption text-muted-foreground truncate">
                     Telegram ID: <span className="mono">{activeThread.telegramId}</span>
                     {activeThread.accountId ? <> · Account #{activeThread.accountId}</> : null}
                   </span>

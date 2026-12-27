@@ -79,3 +79,8 @@ playwright-report/
 backend/README.md
 node/README.md
 test-*.ts
+
+# Local agent/tooling artifacts (never published)
+3x-ui-main.zip
+opencode.jsonc
+opencode.jsonc.*.bak

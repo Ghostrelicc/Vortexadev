@@ -1,4 +1,5 @@
 import { mergeTransportOverrides, transportObjects, transportOverridePaths, transportSchema, type ManagedFallback, type TransportObjects } from "./xray-transport-options";
+import { cleanCustomSockopt, cleanTrafficShape, cleanTestseed, GLOBAL_CURVE_OPTIONS, type CustomSockoptEntry, type TrafficShape } from "./global-xray-settings";
 
 export type ConfigProtocol = "vless" | "vmess" | "trojan";
 export type ConfigTransport = "ws" | "grpc" | "tcp" | "httpupgrade" | "xhttp";
@@ -41,12 +42,24 @@ export interface NodeConfig {
   sniffingIpsExcluded?: string[];
   sockoptMode?: ConfigSockoptMode;
   sockoptTcpFastOpen?: FeatureToggle;
+  sockoptTcpNoDelay?: FeatureToggle;
+  sockoptTcpMptcp?: FeatureToggle;
   sockoptTcpCongestion?: string;
   sockoptTcpKeepAliveIdle?: number | null;
   sockoptTcpKeepAliveInterval?: number | null;
   sockoptAcceptProxyProtocol?: FeatureToggle;
   sockoptTcpWindowClamp?: number | null;
   sockoptTcpUserTimeout?: number | null;
+  sockoptTcpMaxSeg?: number | null;
+  sockoptMark?: number | null;
+  sockoptTproxy?: "off" | "redirect" | "tproxy";
+  sockoptPenetrate?: FeatureToggle;
+  sockoptV6Only?: FeatureToggle;
+  sockoptInterface?: string;
+  sockoptDialerProxy?: string;
+  sockoptDomainStrategy?: string;
+  sockoptTrustedXForwardedFor?: string[];
+  sockoptCustom?: CustomSockoptEntry[];
   allocateStrategy?: ConfigAllocateStrategy;
   allocateRefresh?: number | null;
   allocateConcurrency?: number | null;
@@ -79,11 +92,21 @@ export interface NodeConfig {
   realityMldsaSeed?: string;
   realityMldsaVerify?: string;
   tlsMinVersion?: "default" | "1.2" | "1.3";
+  tlsMaxVersion?: "default" | "1.2" | "1.3";
+  tlsCipherSuites?: string;
+  tlsMasterKeyLog?: string;
+  tlsCurvePreferences?: string[];
+  tlsDisableSystemRoot?: FeatureToggle;
   tlsRejectUnknownSni?: FeatureToggle;
   wsEarlyData?: number | null;
   wsHeartbeatPeriod?: number | null;
   tlsSessionResumption?: FeatureToggle;
   tlsCertificatePin?: string;
+  realityMasterKeyLog?: string;
+  realityLimitFallbackUpload?: TrafficShape | null;
+  realityLimitFallbackDownload?: TrafficShape | null;
+  vlessDisableFlow?: boolean;
+  vlessTestseed?: number[];
   realityMinClientVersion?: string;
   realityMaxClientVersion?: string;
   grpcClientMulti?: FeatureToggle;
@@ -163,7 +186,17 @@ export const CONFIG_PROTOCOLS: ConfigProtocol[] = ["vless", "vmess", "trojan"];
 export const CONFIG_TRANSPORTS: ConfigTransport[] = ["ws", "grpc", "tcp", "httpupgrade", "xhttp"];
 export const REALITY_TRANSPORTS: ConfigTransport[] = ["tcp", "xhttp", "grpc"];
 export const SHARED_TRANSPORTS: ConfigTransport[] = ["ws", "httpupgrade", "xhttp"];
-export const FINGERPRINTS = ["chrome", "firefox", "safari", "ios", "android", "edge", "random", "randomized"];
+export const FINGERPRINTS = [
+  "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq",
+  "random", "randomized", "randomizednoalpn", "hellofirefox_148", "hellochrome_131",
+  "hellochrome_133", "hellochrome_155", "hellosafari_26_3", "unsafe",
+];
+export const TLS_CURVE_OPTIONS = GLOBAL_CURVE_OPTIONS;
+export const DOMAIN_STRATEGIES = [
+  "AsIs", "UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4",
+  "ForceIP", "ForceIPv4", "ForceIPv6", "ForceIPv4v6", "ForceIPv6v4",
+] as const;
+export const TPROXY_MODES = ["off", "redirect", "tproxy"] as const;
 export const ALPN_OPTIONS = ["", "h2", "http/1.1", "h2,http/1.1"];
 export const XHTTP_MODES: ConfigXhttpMode[] = ["auto", "packet-up", "stream-up", "stream-one"];
 export const XHTTP_MODE_LABEL: Record<ConfigXhttpMode, string> = {
@@ -193,7 +226,7 @@ export const ALLOCATE_STRATEGY_LABEL: Record<ConfigAllocateStrategy, string> = {
   random: "Random",
 };
 export const SNIFF_PROTOCOLS = ["http", "tls", "quic", "fakedns"] as const;
-export const DEFAULT_SNIFF_DEST = ["http", "tls", "quic"];
+export const DEFAULT_SNIFF_DEST = ["http", "tls", "quic", "fakedns"];
 export const DEFAULT_CONGESTION = "bbr";
 export const DEFAULT_MUX_CONCURRENCY = 8;
 export const MUX_MAX_CONCURRENCY = 128;
@@ -349,6 +382,39 @@ export function cleanCertificatePin(value: unknown): string {
   return normalized.every(Boolean) ? [...new Set(normalized)].join(",") : "";
 }
 
+export function cleanLogPath(value: unknown): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  return /^[A-Za-z0-9._/-]{1,512}$/.test(text) ? text : "";
+}
+
+export function hasControlChars(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+export function cleanTlsCipher(value: unknown): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  return text.length <= 2048 && !hasControlChars(text) ? text : "";
+}
+
+export function cleanCurves(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map((item) => String(item)).filter((item) => (GLOBAL_CURVE_OPTIONS as readonly string[]).includes(item)))];
+}
+
+export function cleanSockoptText(value: unknown): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  return /^[A-Za-z0-9_.:@-]{1,64}$/.test(text) ? text : "";
+}
+
+export function cleanTrustedProxies(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map((item) => String(item).trim()).filter((item) => /^[A-Za-z0-9.:/_-]{1,64}$/.test(item)))].slice(0, 16);
+}
+
 export function cleanEchConfig(v: unknown): string {
   const value = typeof v === "string" ? v.trim() : "";
   return value.length >= 8 && value.length <= 2048 && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : "";
@@ -444,6 +510,21 @@ export type ConfigErrors = Partial<
   Record<
     | "advancedTransport"
     | "tlsMinVersion"
+    | "tlsMaxVersion"
+    | "tlsCipherSuites"
+    | "tlsMasterKeyLog"
+    | "tlsCurvePreferences"
+    | "realityMasterKeyLog"
+    | "realityLimitFallbackUpload"
+    | "realityLimitFallbackDownload"
+    | "vlessTestseed"
+    | "sockoptTcpMaxSeg"
+    | "sockoptMark"
+    | "sockoptInterface"
+    | "sockoptDialerProxy"
+    | "sockoptDomainStrategy"
+    | "sockoptTrustedXForwardedFor"
+    | "sockoptCustom"
     | "xhttpBufferedPosts"
     | "xhttpHeaderBytes"
     | "wsHeartbeatPeriod"
@@ -558,8 +639,24 @@ export function validateConfig(
       }
     }
   }
-  if (security === "tls" && shared && (c.tlsMinVersion === "1.3" || c.tlsRejectUnknownSni === "on" || c.tlsSessionResumption === "on"))
+  if (security === "tls" && shared && (c.tlsMinVersion === "1.3" || c.tlsMaxVersion === "1.2" || c.tlsRejectUnknownSni === "on" || c.tlsSessionResumption === "on" || !!c.tlsCipherSuites || !!c.tlsCurvePreferences?.length || !!c.tlsMasterKeyLog))
     e.tlsMinVersion = "This TLS policy belongs to the shared HTTPS frontend. Choose a dedicated port.";
+  if (c.tlsMinVersion === "1.3" && c.tlsMaxVersion === "1.2")
+    e.tlsMaxVersion = "Maximum TLS must be at or above the minimum";
+  if ((c.tlsCipherSuites ?? "").length > 2048 || hasControlChars(c.tlsCipherSuites ?? ""))
+    e.tlsCipherSuites = "Cipher suites must be a single line, up to 2048 characters";
+  if (c.tlsMasterKeyLog && !cleanLogPath(c.tlsMasterKeyLog))
+    e.tlsMasterKeyLog = "Enter a path using letters, numbers, . _ / -";
+  if ((c.tlsCurvePreferences ?? []).some((curve) => !(GLOBAL_CURVE_OPTIONS as readonly string[]).includes(curve)))
+    e.tlsCurvePreferences = "Unsupported TLS curve preference";
+  if (security === "reality" && c.realityMasterKeyLog && !cleanLogPath(c.realityMasterKeyLog))
+    e.realityMasterKeyLog = "Enter a path using letters, numbers, . _ / -";
+  if (security === "reality" && c.realityLimitFallbackUpload != null && !cleanTrafficShape(c.realityLimitFallbackUpload))
+    e.realityLimitFallbackUpload = "Enter whole numbers: after bytes ≥ 0, bytes/sec and burst ≥ 1";
+  if (security === "reality" && c.realityLimitFallbackDownload != null && !cleanTrafficShape(c.realityLimitFallbackDownload))
+    e.realityLimitFallbackDownload = "Enter whole numbers: after bytes ≥ 0, bytes/sec and burst ≥ 1";
+  if ((c.vlessTestseed?.length ?? 0) > 0 && !cleanTestseed(c.vlessTestseed).length)
+    e.vlessTestseed = "testseed needs four whole numbers with the 2nd and 4th above zero";
   if (security === "tls" && c.tlsCertificatePin && !cleanCertificatePin(c.tlsCertificatePin))
     e.tlsCertificatePin = "Enter up to eight comma-separated SHA-256 fingerprints";
   if (c.transport === "ws" && c.wsHeartbeatPeriod != null && cleanOptInt(c.wsHeartbeatPeriod, 0, 600) == null)
@@ -664,6 +761,22 @@ export function validateConfig(
     checkInt(c.sockoptTcpKeepAliveInterval, -1, 86400, "sockoptTcpKeepAliveInterval", "Seconds, -1 to disable, max 86400");
     checkInt(c.sockoptTcpWindowClamp, 0, 1048576, "sockoptTcpWindowClamp", "Window clamp 0–1048576");
     checkInt(c.sockoptTcpUserTimeout, 0, 3600000, "sockoptTcpUserTimeout", "Milliseconds 0–3600000");
+  }
+  if ((c.sockoptMode ?? "default") !== "off") {
+    if (c.sockoptTcpMaxSeg != null && cleanOptInt(c.sockoptTcpMaxSeg, 536, 8960) == null)
+      e.sockoptTcpMaxSeg = "TCP max segment 536–8960";
+    if (c.sockoptMark != null && cleanOptInt(c.sockoptMark, 0, 2147483647) == null)
+      e.sockoptMark = "SO_MARK 0–2147483647";
+    if (c.sockoptInterface && !cleanSockoptText(c.sockoptInterface))
+      e.sockoptInterface = "Interface name: letters, numbers, . _ : @ - only";
+    if (c.sockoptDialerProxy && !cleanSockoptText(c.sockoptDialerProxy))
+      e.sockoptDialerProxy = "Proxy tag: letters, numbers, . _ : @ - only";
+    if (c.sockoptDomainStrategy && !(DOMAIN_STRATEGIES as readonly string[]).includes(c.sockoptDomainStrategy))
+      e.sockoptDomainStrategy = "Unsupported domain strategy";
+    if ((c.sockoptTrustedXForwardedFor ?? []).some((entry) => !/^[A-Za-z0-9.:/_-]{1,64}$/.test(String(entry))))
+      e.sockoptTrustedXForwardedFor = "Enter proxy IPs, CIDRs or hostnames, one per line";
+    if ((c.sockoptCustom?.length ?? 0) > 0 && cleanCustomSockopt(c.sockoptCustom).length !== (c.sockoptCustom?.length ?? 0))
+      e.sockoptCustom = "Each entry needs level, opt (0–65535), type int or str, and value";
   }
   if (c.transport !== "xhttp" && (c.muxMode ?? "default") === "on" && c.muxConcurrency != null) {
     if (!Number.isInteger(c.muxConcurrency) || c.muxConcurrency < 1 || c.muxConcurrency > MUX_MAX_CONCURRENCY)
@@ -794,7 +907,7 @@ export function buildConfigLink(
   const rawHttp = rawHeader?.type === "http";
   const rawHttpPath = rawHeader?.request?.path?.[0];
   const rawHttpHost = rawHeader?.request?.headers?.Host?.[0];
-  const flow = !rawHttp && (a.flow === "xtls-rprx-vision" || a.flow === "xtls-rprx-vision-udp443") ? a.flow : "";
+  const flow = c.vlessDisableFlow ? "" : !rawHttp && (a.flow === "xtls-rprx-vision" || a.flow === "xtls-rprx-vision-udp443") ? a.flow : "";
   if (c.security === "reality") {
     const names = c.realityServerNames ?? [];
     const q = new URLSearchParams();
@@ -924,12 +1037,15 @@ export function buildConfigOutbound(
     const alpn = c.alpn || defaultAlpn;
     const ech = c.echMode === "node" || c.echMode === "edge" ? cleanEchConfig(c.echConfigList) : "";
     const pin = cleanCertificatePin(c.tlsCertificatePin);
+    const pins = pin ? pin.split(",") : [];
     stream.tlsSettings = {
       serverName: effectiveSni(c, root),
       fingerprint: c.fingerprint || "chrome",
       ...(alpn ? { alpn: alpn.split(",") } : {}),
       ...(ech ? { echConfigList: ech } : {}),
-      ...(pin ? { pinnedPeerCertSha256: pin } : {}),
+      ...(pins.length ? { pinnedPeerCertSha256: pins } : {}),
+      ...(c.tlsDisableSystemRoot === "on" ? { disableSystemRoot: true } : {}),
+      ...(c.tlsMasterKeyLog ? { masterKeyLog: c.tlsMasterKeyLog } : {}),
       ...(tlsSettings as Record<string, unknown> | undefined),
     };
   } else if (c.security === "reality") {
@@ -944,7 +1060,7 @@ export function buildConfigOutbound(
     };
   }
   const rawHttp = (overrides.shared?.header as { type?: string } | undefined)?.type === "http";
-  const flow = c.protocol === "vless" && c.transport === "tcp" && security !== "none" && !rawHttp &&
+  const flow = !c.vlessDisableFlow && c.protocol === "vless" && c.transport === "tcp" && security !== "none" && !rawHttp &&
     ["xtls-rprx-vision", "xtls-rprx-vision-udp443"].includes(account.flow ?? "") ? account.flow : "";
   const endpoint = { address, port: c.port };
   const reverse = managedReverse(c);
@@ -1007,6 +1123,16 @@ export function normalizeConfig(nodeId: string, r: Partial<NodeConfig>): NodeCon
     wsHeartbeatPeriod: transport === "ws" ? cleanOptInt(r.wsHeartbeatPeriod, 0, 600) : null,
     tlsSessionResumption: security === "tls" ? cleanFeatureToggle(r.tlsSessionResumption) : "default",
     tlsCertificatePin: security === "tls" ? cleanCertificatePin(r.tlsCertificatePin) : "",
+    tlsMaxVersion: security === "tls" && (r.tlsMaxVersion === "1.2" || r.tlsMaxVersion === "1.3") ? r.tlsMaxVersion : "default",
+    tlsCipherSuites: security === "tls" ? cleanTlsCipher(r.tlsCipherSuites) : "",
+    tlsMasterKeyLog: security === "tls" ? cleanLogPath(r.tlsMasterKeyLog) : "",
+    tlsCurvePreferences: security === "tls" ? cleanCurves(r.tlsCurvePreferences) : [],
+    tlsDisableSystemRoot: security === "tls" ? cleanFeatureToggle(r.tlsDisableSystemRoot) : "default",
+    realityMasterKeyLog: security === "reality" ? cleanLogPath(r.realityMasterKeyLog) : "",
+    realityLimitFallbackUpload: security === "reality" ? cleanTrafficShape(r.realityLimitFallbackUpload) : null,
+    realityLimitFallbackDownload: security === "reality" ? cleanTrafficShape(r.realityLimitFallbackDownload) : null,
+    vlessDisableFlow: r.vlessDisableFlow === true,
+    vlessTestseed: cleanTestseed(r.vlessTestseed),
     realityMinClientVersion: security === "reality" ? cleanRealityVersion(r.realityMinClientVersion) : "",
     realityMaxClientVersion: security === "reality" ? cleanRealityVersion(r.realityMaxClientVersion) : "",
     wsEarlyData: transport === "ws" ? cleanOptInt(r.wsEarlyData, 0, 8192) : null,
@@ -1034,12 +1160,24 @@ export function normalizeConfig(nodeId: string, r: Partial<NodeConfig>): NodeCon
     sniffingIpsExcluded: cleanIpRules(r.sniffingIpsExcluded),
     sockoptMode: cleanSockoptMode(r.sockoptMode),
     sockoptTcpFastOpen: cleanFeatureToggle(r.sockoptTcpFastOpen),
+    sockoptTcpNoDelay: cleanFeatureToggle(r.sockoptTcpNoDelay),
+    sockoptTcpMptcp: cleanFeatureToggle(r.sockoptTcpMptcp),
     sockoptTcpCongestion: cleanCongestion(r.sockoptTcpCongestion),
     sockoptTcpKeepAliveIdle: cleanOptInt(r.sockoptTcpKeepAliveIdle, -1, 86400),
     sockoptTcpKeepAliveInterval: cleanOptInt(r.sockoptTcpKeepAliveInterval, -1, 86400),
     sockoptAcceptProxyProtocol: cleanFeatureToggle(r.sockoptAcceptProxyProtocol),
     sockoptTcpWindowClamp: cleanOptInt(r.sockoptTcpWindowClamp, 0, 1048576),
     sockoptTcpUserTimeout: cleanOptInt(r.sockoptTcpUserTimeout, 0, 3600000),
+    sockoptTcpMaxSeg: cleanOptInt(r.sockoptTcpMaxSeg, 536, 8960),
+    sockoptMark: cleanOptInt(r.sockoptMark, 0, 2147483647),
+    sockoptTproxy: r.sockoptTproxy === "redirect" || r.sockoptTproxy === "tproxy" ? r.sockoptTproxy : "off",
+    sockoptPenetrate: cleanFeatureToggle(r.sockoptPenetrate),
+    sockoptV6Only: cleanFeatureToggle(r.sockoptV6Only),
+    sockoptInterface: cleanSockoptText(r.sockoptInterface),
+    sockoptDialerProxy: cleanSockoptText(r.sockoptDialerProxy),
+    sockoptDomainStrategy: (DOMAIN_STRATEGIES as readonly string[]).includes(String(r.sockoptDomainStrategy ?? "")) ? String(r.sockoptDomainStrategy) : "",
+    sockoptTrustedXForwardedFor: cleanTrustedProxies(r.sockoptTrustedXForwardedFor),
+    sockoptCustom: cleanCustomSockopt(r.sockoptCustom),
     allocateStrategy,
     allocateRefresh: allocateStrategy === "default" ? null : cleanOptInt(r.allocateRefresh, 1, 1440),
     allocateConcurrency: allocateStrategy === "default" ? null : cleanOptInt(r.allocateConcurrency, 1, 1024),

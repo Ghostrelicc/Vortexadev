@@ -36,7 +36,7 @@ export function DialogSteps({
             >
               <span
                 className={cn(
-                  "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold",
+                  "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-micro font-semibold",
                   active || done ? "border-primary bg-primary text-primary-foreground" : "border-border",
                   bad && "border-destructive bg-destructive text-destructive-foreground",
                 )}

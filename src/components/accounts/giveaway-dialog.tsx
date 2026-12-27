@@ -130,7 +130,7 @@ export function GiveawayDialog({ open, onOpenChange, users }: {
           </Label>
           {track === "prepaid" ? <Label className="space-y-1.5">Plan
             <Select value={planId} onValueChange={setPlanId}><SelectTrigger><SelectValue placeholder="Choose a plan" /></SelectTrigger>
-              <SelectContent>{plans.data?.filter(p => p.active !== false && p.nodeIds?.length).map(p => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
+              <SelectContent>{plans.data?.filter(p => p.nodeIds?.length).map(p => <SelectItem key={p.id} value={p.id}>{p.name}{p.active === false ? " (not on sale)" : ""}</SelectItem>)}</SelectContent>
             </Select>
           </Label> : <Label className="space-y-1.5">{track === "money" ? "Top-up in billing currency" : "Points per winner"}
             <Input type="number" min={track === "money" ? "0.01" : "1"} max={track === "money" ? "100000" : "10000000"} step={track === "money" ? "0.01" : "1"} value={amount} onChange={event => setAmount(event.target.value)} />

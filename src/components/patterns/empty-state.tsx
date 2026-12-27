@@ -50,9 +50,9 @@ export function EmptyState({
         </span>
       )}
       <div className="space-y-1.5">
-        <p className="font-display text-[15px] font-semibold tracking-tight text-foreground">{title}</p>
+        <p className="font-display text-subtitle font-semibold tracking-tight text-foreground">{title}</p>
         {description && (
-          <p className="mx-auto max-w-sm text-[12px] leading-relaxed text-muted-foreground">{description}</p>
+          <p className="mx-auto max-w-sm text-meta leading-relaxed text-muted-foreground">{description}</p>
         )}
       </div>
       {action}

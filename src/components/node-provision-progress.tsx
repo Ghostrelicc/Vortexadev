@@ -367,10 +367,10 @@ export function NodeProvisionProgress({ row }: { row: NodeRow }) {
               <Circle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground/50" />
             )}
             <div className="min-w-0">
-              <div className={`text-[11px] ${p.state === "wait" ? "text-muted-foreground" : ""}`}>
+              <div className={`text-caption ${p.state === "wait" ? "text-muted-foreground" : ""}`}>
                 {p.label}
               </div>
-              <div className="mono text-[10.5px] text-muted-foreground">{p.hint}</div>
+              <div className="mono text-micro text-muted-foreground">{p.hint}</div>
             </div>
           </li>
         ))}

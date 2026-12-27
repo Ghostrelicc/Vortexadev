@@ -1212,12 +1212,12 @@ function NodeDetailPage() {
     <PageBody>
       {slowRpc ? (
         LONG_RPC_LABELS[slowRpc] ? (
-          <div className="rail rail-primary flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 px-4 py-2.5 text-[10px] font-medium text-primary">
+          <div className="rail rail-primary flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 px-4 py-2.5 text-micro font-medium text-primary">
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
             working · {LONG_RPC_LABELS[slowRpc]} — this takes a while
           </div>
         ) : (
-          <div className="rail rail-warning flex items-center gap-2 rounded-xl border border-warning/30 bg-warning/5 px-4 py-2.5 text-[10px] font-medium text-warning">
+          <div className="rail rail-warning flex items-center gap-2 rounded-xl border border-warning/30 bg-warning/5 px-4 py-2.5 text-micro font-medium text-warning">
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
             node slow to respond · waiting on {slowRpc}
           </div>
@@ -1413,7 +1413,7 @@ function NodeDetailPage() {
                           <StatValue className="truncate text-xl text-primary sm:text-2xl">
                             {fmtBytes(totalLife)}
                           </StatValue>
-                          <div className="mono flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] font-semibold tabular-nums">
+                          <div className="mono flex flex-wrap items-center gap-x-3 gap-y-0.5 text-micro font-semibold tabular-nums">
                             <span
                               className="inline-flex items-center gap-1 text-primary"
                               title="Download"
@@ -1707,7 +1707,7 @@ function NodeDetailPage() {
                 </ResponsiveContainer>
               )}
             </div>
-            <p className="mono text-[10px] text-muted-foreground/70">
+            <p className="mono text-micro text-muted-foreground/70">
               {speedRange === "live"
                 ? "sampled every 3 s"
                 : "recorded by the panel server · keeps going when nobody is logged in"}
@@ -1896,7 +1896,7 @@ function NodeDetailPage() {
                     >
                       <div
                         className={cn(
-                          "text-[10px] font-medium",
+                          "text-micro font-medium",
                           ok ? "text-success" : "text-warning",
                         )}
                       >
@@ -1906,7 +1906,7 @@ function NodeDetailPage() {
                         {key.replace(/([A-Z])/g, " $1")}
                       </div>
                       {(step?.stderr || step?.stdout) && (
-                        <pre className="mono mt-2 max-h-24 overflow-auto whitespace-pre-wrap rounded-md bg-background/60 p-2 text-[10px] text-muted-foreground">
+                        <pre className="mono mt-2 max-h-24 overflow-auto whitespace-pre-wrap rounded-md bg-background/60 p-2 text-micro text-muted-foreground">
                           {step.stderr || step.stdout}
                         </pre>
                       )}
@@ -2097,7 +2097,7 @@ function StatCard({
           </div>
           {sub && (
             <div
-              className="mono truncate text-[10px] font-semibold text-muted-foreground"
+              className="mono truncate text-micro font-semibold text-muted-foreground"
               title={sub}
             >
               {sub}
@@ -2417,7 +2417,7 @@ function NodePushStatusRow({ nodeId }: { nodeId: string }) {
         </div>
       </div>
       {st ? (
-        <div className="mono mt-2.5 space-y-1 text-[10px] text-muted-foreground">
+        <div className="mono mt-2.5 space-y-1 text-micro text-muted-foreground">
           <div>
             xray {st.counts.xray} · ssh {st.counts.ssh} · zivpn {st.counts.zivpn} · {st.detail}
           </div>
@@ -2436,7 +2436,7 @@ function NodePushStatusRow({ nodeId }: { nodeId: string }) {
           <div>last push {new Date(st.at).toLocaleString()}</div>
         </div>
       ) : (
-        <p className="mono mt-2.5 text-[10px] text-muted-foreground">
+        <p className="mono mt-2.5 text-micro text-muted-foreground">
           No config signalled from this panel yet.
         </p>
       )}
@@ -2471,7 +2471,7 @@ function ServiceRow({
         running ? "rail-success" : stopped || !reachable ? "rail-critical" : "rail-offline",
       )}
     >
-      <span className="text-[10px] font-medium uppercase">{name}</span>
+      <span className="text-micro font-medium uppercase">{name}</span>
       <Badge variant={running ? "success" : stopped || !reachable ? "destructive" : "outline"} size="sm" dot pulse={running}>
         {label}
       </Badge>

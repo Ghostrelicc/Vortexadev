@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Ban, CalendarX, CreditCard, Database, Globe, LogIn, Pencil, Trash2, UserPlus } from "lucide-react";
 import { api, type LogEntry } from "@/lib/api";
+import { extractAuditChanges } from "@/lib/audit-diff";
 import { FilterBar, LogList } from "./log-list";
 
 const KINDS: { key: string; label: string; test: (a: string) => boolean; icon: typeof UserPlus; tone: string }[] = [
@@ -34,6 +35,7 @@ export function UserLogsTab() {
         rows={rows.map((l) => { const k = kindOf(l); return {
           id: l.id, ts: l.ts, icon: <k.icon className={`h-4 w-4 ${k.tone}`} />, title: l.message || l.action,
           meta: [l.target, l.actor && `by ${l.actor}`].filter(Boolean).join(" · "),
+          changes: extractAuditChanges(l),
         }; })} />
     </div>
   );

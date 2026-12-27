@@ -468,7 +468,7 @@ function CertDialog({
             key stays on the node and is never transmitted.
           </DialogDescription>
         </DialogHeader>
-        <Textarea readOnly value={chain} className="font-mono text-[11px] h-72" />
+        <Textarea readOnly value={chain} className="font-mono text-caption h-72" />
         <DialogFooter>
           <Button
             variant="outline"
@@ -526,7 +526,7 @@ function XrayHostMatrix({
                 />
                 {PROTO_LABEL[proto]}
               </button>
-              <Badge variant="outline" className="text-[10px]">
+              <Badge variant="outline" className="text-micro">
                 {slots.length} configs
               </Badge>
               <DomainCombobox
@@ -572,7 +572,7 @@ function XrayHostMatrix({
                             {TRANSPORT_LABEL[transport] ?? transport.toUpperCase()}
                           </span>
                           {transport === "xhttp" && (
-                            <Badge variant="outline" className="shrink-0 text-[10px]">
+                            <Badge variant="outline" className="shrink-0 text-micro">
                               {XHTTP_SLOT_MODES.length} modes
                             </Badge>
                           )}
@@ -581,12 +581,12 @@ function XrayHostMatrix({
                           {set > 0 && (
                             <Badge
                               variant="outline"
-                              className="text-[10px] text-primary border-primary/40"
+                              className="text-micro text-primary border-primary/40"
                             >
                               {set} custom
                             </Badge>
                           )}
-                          <Badge variant="outline" className="text-[10px]">
+                          <Badge variant="outline" className="text-micro">
                             {rows.length} configs
                           </Badge>
                         </span>
@@ -599,11 +599,11 @@ function XrayHostMatrix({
                                   <div className="flex items-center gap-2">
                                     <Badge
                                       variant="outline"
-                                      className="text-[10px]"
+                                      className="text-micro"
                                     >
                                       mode · {mode}
                                     </Badge>
-                                    <span className="text-[11px] text-muted-foreground">
+                                    <span className="text-caption text-muted-foreground">
                                       {XHTTP_MODE_LABEL[mode]}
                                     </span>
                                   </div>
@@ -688,7 +688,7 @@ function MatrixRow({
             {slot.mode ? ` · ${slot.mode}` : ""}
           </div>
           <div
-            className={`text-[10px] font-medium ${isTls ? "text-success" : "text-warning"}`}
+            className={`text-micro font-medium ${isTls ? "text-success" : "text-warning"}`}
           >
             {isTls ? "TLS · port 443" : "NTLS · port 80"}
           </div>
@@ -696,24 +696,24 @@ function MatrixRow({
         <div className="col-span-3 min-w-0 flex-1 sm:col-span-1">
           <div className="truncate font-mono text-xs">{effective || "not set"}</div>
           {isTls && opts.sni && (
-            <div className="truncate font-mono text-[11px] text-muted-foreground">
+            <div className="truncate font-mono text-caption text-muted-foreground">
               SNI {opts.sni}
             </div>
           )}
         </div>
         <div className="col-span-3 flex shrink-0 flex-wrap items-center gap-1.5 sm:col-span-1">
           {explicit && (
-            <Badge variant="outline" className="text-[10px]">
+            <Badge variant="outline" className="text-micro">
               custom host
             </Badge>
           )}
           {isTls && opts.sni && (
-            <Badge variant="outline" className="text-[10px]">
+            <Badge variant="outline" className="text-micro">
               custom SNI
             </Badge>
           )}
           {isTls && opts.allowInsecure && (
-            <Badge variant="outline" className="border-destructive/40 text-[10px] text-destructive">
+            <Badge variant="outline" className="border-destructive/40 text-micro text-destructive">
               allowInsecure
             </Badge>
           )}
@@ -757,11 +757,11 @@ function SlotHostDialog({
           <DialogTitle className="flex flex-wrap items-center gap-2">
             {PROTO_LABEL[slot.proto]} {TRANSPORT_LABEL[slot.transport]}
             {slot.mode ? (
-              <Badge variant="outline" className="font-mono text-[10px]">
+              <Badge variant="outline" className="font-mono text-micro">
                 {slot.mode}
               </Badge>
             ) : null}
-            <Badge variant="outline" className={`gap-1 text-[10px] ${SEC_CHIP[slot.sec]}`}>
+            <Badge variant="outline" className={`gap-1 text-micro ${SEC_CHIP[slot.sec]}`}>
               {isTls ? <Lock className="h-2.5 w-2.5" /> : <LockOpen className="h-2.5 w-2.5" />}
               {slot.sec.toUpperCase()}
             </Badge>
@@ -1212,7 +1212,7 @@ function HostCard({
           </div>
         </div>
         {(host.tags ?? []).map((t) => (
-          <Badge key={t} variant="outline" className="font-mono text-[10px]">
+          <Badge key={t} variant="outline" className="font-mono text-micro">
             #{t}
           </Badge>
         ))}

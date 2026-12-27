@@ -21,6 +21,7 @@ import { BRAND_NAME, CLI_NAME, OFFICIAL_REPO_URL } from "@/lib/brand";
 import { PageBody, PageHeader } from "@/components/patterns/page";
 import { SectionCard } from "@/components/patterns/section-card";
 import { IpStrikeAdminCard } from "@/components/ip-strike-admin-card";
+import { ScheduledReportsCard } from "@/components/scheduled-reports-card";
 
 
 
@@ -301,7 +302,7 @@ function SettingsPage() {
               <a className="mono truncate text-xs text-primary" href={OFFICIAL_REPO_URL} target="_blank" rel="noreferrer">
                 {OFFICIAL_REPO_URL}
               </a>
-              <Badge variant="secondary" className="shrink-0 text-[10px]">Locked</Badge>
+              <Badge variant="secondary" className="shrink-0 text-micro">Locked</Badge>
             </div>
             <p className="text-xs text-muted-foreground">
               Run <code className="mono">{CLI_NAME} update</code> on the VPS to install the latest commit from the configured branch.
@@ -682,6 +683,7 @@ function SettingsPage() {
         </div>
         <Button className="mt-4" onClick={() => changePwd.mutate()} disabled={!pwd.current || !pwd.next}>Update password</Button>
       </SectionCard>
+          <ScheduledReportsCard />
           <SectionCard title="Danger zone" className="border-destructive/40">
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => restart("autoscript-agent")}>Restart agent</Button>

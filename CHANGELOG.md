@@ -2,6 +2,25 @@
 
 Stable releases are available on [GitHub](https://github.com/Ghostrelicc/Vortexadev/releases).
 
+## v1.6.0 — Xray protocol settings and richer profile options
+
+### Panel
+- Protocols → Xray tab: a panel-wide Xray settings card (sniffing mode and destinations, VLESS Vision/testseed/flow suppression, TLS minimum/maximum version, cipher suites, curve preferences, session resumption, reject-unknown-SNI, master key logs, REALITY fallback upload/download limits, and socket options including custom sockopt). Saved settings push to every node and generated links and subscriptions follow the same rules.
+- Config profile maker: per-profile VLESS flow suppression and testseed, TLS maximum version/cipher suites/master key log/curve preferences/client system-root toggle, REALITY master key log and fallback limits, and the full socket-option suite (TCP no-delay, multipath TCP, max segment, SO_MARK, TPROXY, penetrate, IPv6-only, interface, dialer proxy, domain strategy, trusted X-Forwarded-For, custom sockopt JSON). Advanced sections stay visible instead of being hidden behind collapsed details.
+- Bulk account creator: VLESS flow selector (XTLS Vision, or Vision skipping UDP/443) applied to every created account.
+- Online account dots glow while connected.
+- Admin giveaways are hidden from the storefront.
+- Telegram support button no longer errors in the Basic edition.
+- Console improvements: multi-language interface, table export menu, scheduled reports, alert rule engine, audit-log diff view, offline snapshot, and timezone-aware dashboard layout.
+
+### Node update — 3.14.0
+- Nodes apply panel-wide Xray settings as defaults and per-profile settings as overrides on both built-in and custom inbounds.
+- Global flow suppression keeps links, subscriptions, and inbounds in agreement so Vision-tagged links always match a real listener.
+- The full 3x-ui-style settings surface: sniffing (fakedns included), VLESS testseed, TLS/REALITY security, and socket options with custom sockopt.
+
+### Updating
+Back up, update the panel with `reignovax update --stable`, then run `reignovax update-nodes`.
+
 ## v1.1.0 — Easier accounts and safer profile changes
 
 ### Panel

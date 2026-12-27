@@ -185,9 +185,9 @@ export function WireguardConfigs({ accountId }: { accountId: string }) {
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant={cfg.kind === "awg" ? "default" : "secondary"}>{cfg.flavor}</Badge>
                 <span className="min-w-0 truncate text-sm font-medium">{cfg.node}</span>
-                <span className="ml-auto mono text-[11px] text-muted-foreground">{cfg.endpoint}</span>
+                <span className="ml-auto mono text-caption text-muted-foreground">{cfg.endpoint}</span>
               </div>
-              <pre className="max-h-48 overflow-auto whitespace-pre rounded-lg border border-border bg-background/60 p-3 font-mono text-[11px] leading-relaxed">
+              <pre className="max-h-48 overflow-auto whitespace-pre rounded-lg border border-border bg-background/60 p-3 font-mono text-caption leading-relaxed">
                 {cfg.conf}
               </pre>
               <div className="flex flex-wrap gap-2">

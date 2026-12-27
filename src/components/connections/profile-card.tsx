@@ -32,9 +32,9 @@ export function AddressProfileCard({
             <span className="truncate text-sm font-medium">{profile.label}</span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-1">
-            <Badge variant="outline" className="mono text-[10px]">{protocol}</Badge>
-            <Badge variant="outline" className="mono text-[10px]">{transport}</Badge>
-            <Badge variant="outline" className={cn("mono text-[10px]", tls === "TLS" ? "text-success border-success/40" : "text-muted-foreground")}>{tls}</Badge>
+            <Badge variant="outline" className="mono text-micro">{protocol}</Badge>
+            <Badge variant="outline" className="mono text-micro">{transport}</Badge>
+            <Badge variant="outline" className={cn("mono text-micro", tls === "TLS" ? "text-success border-success/40" : "text-muted-foreground")}>{tls}</Badge>
           </div>
         </div>
         <div className="shrink-0">
@@ -53,7 +53,7 @@ export function AddressProfileCard({
         </button>
         {open && (
           <div className="mt-2 space-y-2">
-            <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] sm:grid-cols-3">
+            <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-caption sm:grid-cols-3">
               <Field label="Protocol" value={protocol.toUpperCase()} />
               <Field label="Transport" value={transport.toUpperCase()} />
               <Field label="TLS" value={tls} />
@@ -66,7 +66,7 @@ export function AddressProfileCard({
               <Field label="Security" value={profile.security} />
             </dl>
             <div className="max-h-24 overflow-y-auto overflow-x-hidden rounded-md border border-border/60 bg-muted/30 p-2">
-              <code className="mono block break-all text-[10.5px] leading-relaxed text-muted-foreground">
+              <code className="mono block break-all text-micro leading-relaxed text-muted-foreground">
                 {profile.text}
               </code>
             </div>
@@ -80,8 +80,8 @@ export function AddressProfileCard({
 function Field({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <div className="text-[10px] font-medium text-muted-foreground/70">{label}</div>
-      <div className="mono truncate text-[11px]">{value}</div>
+      <div className="text-micro font-medium text-muted-foreground/70">{label}</div>
+      <div className="mono truncate text-caption">{value}</div>
     </div>
   );
 }

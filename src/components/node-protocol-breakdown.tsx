@@ -85,7 +85,7 @@ export function NodeProtocolBreakdown({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h3 className="font-display text-sm font-semibold tracking-tight text-foreground">{title}</h3>
-          <p className="mt-0.5 text-[10px] font-medium text-muted-foreground">
+          <p className="mt-0.5 text-micro font-medium text-muted-foreground">
             Measured bytes per account protocol on this node
           </p>
         </div>
@@ -96,14 +96,14 @@ export function NodeProtocolBreakdown({
           const share = total > 0 ? (r.bytes / total) * 100 : 0;
           return (
             <div key={r.key} className="flex items-center gap-3">
-              <div className="mono w-24 shrink-0 text-[11px] text-muted-foreground">
+              <div className="mono w-24 shrink-0 text-caption text-muted-foreground">
                 {r.label}
               </div>
               <Progress value={share} className="h-1.5 flex-1" />
               <div className="mono w-24 shrink-0 text-right text-xs font-semibold tabular-nums">
                 {fmt(r.bytes)}
               </div>
-              <div className="mono w-14 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
+              <div className="mono w-14 shrink-0 text-right text-caption tabular-nums text-muted-foreground">
                 {share.toFixed(1)}%
               </div>
             </div>

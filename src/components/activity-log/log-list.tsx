@@ -5,8 +5,9 @@ import { Input } from "@/components/ui/input";
 import { SavedViewsMenu } from "@/components/saved-views";
 import { setDensity, useUiPrefs } from "@/lib/ui-prefs";
 import { cn } from "@/lib/utils";
+import { formatAuditValue, type AuditChange } from "@/lib/audit-diff";
 
-export type LogRow = { id: string; ts: string; icon: ReactNode; title: ReactNode; meta?: ReactNode; right?: ReactNode };
+export type LogRow = { id: string; ts: string; icon: ReactNode; title: ReactNode; meta?: ReactNode; right?: ReactNode; changes?: AuditChange[] };
 
 export function FilterBar({
   filters,
@@ -43,7 +44,7 @@ export function FilterBar({
                 : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground",
             )}
           >
-            {f.label} <span className="font-mono text-[10px] opacity-70">{f.count}</span>
+            {f.label} <span className="font-mono text-micro opacity-70">{f.count}</span>
           </button>
         ))}
       </div>
@@ -131,13 +132,13 @@ export function LogList({
           <tbody>
             {[...groups].map(([day, list]) => [
               <tr key={`day-${day}`} className="border-t border-border bg-muted/40 hover:bg-muted/40">
-                <td colSpan={3} className="px-4 py-1.5 text-[11px] font-medium text-muted-foreground">
+                <td colSpan={3} className="px-4 py-1.5 text-caption font-medium text-muted-foreground">
                   {day}
                 </td>
               </tr>,
               ...list.map((r) => (
                 <tr key={r.id} className="border-t border-border/70">
-                  <td className="pl-4 pr-2 align-top font-mono text-[10px] text-muted-foreground">
+                  <td className="pl-4 pr-2 align-top font-mono text-micro text-muted-foreground">
                     {new Date(r.ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
                   </td>
                   <td className="px-2 py-2 align-top">
@@ -146,7 +147,30 @@ export function LogList({
                       <div className="min-w-0">
                         <div className="text-xs text-foreground">{r.title}</div>
                         {r.meta && (
-                          <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{r.meta}</div>
+                          <div className="mt-0.5 truncate font-mono text-micro text-muted-foreground">{r.meta}</div>
+                        )}
+                        {r.changes && r.changes.length > 0 && (
+                          <details className="mt-1.5 text-caption">
+                            <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
+                              View changes ({r.changes.length})
+                            </summary>
+                            <div className="mt-1.5 space-y-1 rounded-md border border-border/70 bg-muted/25 p-2">
+                              {r.changes.map((c) => (
+                                <div key={c.field} className="grid gap-1 sm:grid-cols-[minmax(0,9rem)_minmax(0,1fr)] sm:items-start">
+                                  <span className="truncate font-mono text-micro font-medium text-foreground">{c.field}</span>
+                                  <span className="flex min-w-0 flex-wrap items-center gap-1 font-mono text-micro">
+                                    <span className="max-w-full truncate rounded bg-destructive/10 px-1.5 py-0.5 text-destructive" title={formatAuditValue(c.before)}>
+                                      {formatAuditValue(c.before)}
+                                    </span>
+                                    <span aria-hidden className="text-muted-foreground">→</span>
+                                    <span className="max-w-full truncate rounded bg-success/10 px-1.5 py-0.5 text-success" title={formatAuditValue(c.after)}>
+                                      {formatAuditValue(c.after)}
+                                    </span>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </details>
                         )}
                       </div>
                     </div>

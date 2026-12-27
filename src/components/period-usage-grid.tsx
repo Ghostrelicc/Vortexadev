@@ -152,12 +152,12 @@ export function PeriodUsageGrid({
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h3 className="text-sm font-medium">{title}</h3>
-          <div className="mt-0.5 text-[10px] text-muted-foreground">
+          <div className="mt-0.5 text-micro text-muted-foreground">
             {subtitle ?? "↓ Download · ↑ Upload"}
             {liveAvailable ? <span className="ml-2 text-primary">· live counters ready</span> : null}
           </div>
         </div>
-        <div className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px] tabular-nums text-muted-foreground" aria-live="polite">
+        <div className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-caption tabular-nums text-muted-foreground" aria-live="polite">
           <MousePointerClick className="h-3.5 w-3.5 text-primary" />
           <span className="font-medium text-foreground">{selected.label}</span>
           <span>↓ {formatBytes(selected.data.dl)} · ↑ {formatBytes(selected.data.ul)}</span>
@@ -219,7 +219,7 @@ export function PeriodCard({
           <span className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${a.dot}`} />
           <span className="truncate text-xs font-medium text-muted-foreground">{label}</span>
         </div>
-        <span className="shrink-0 text-[10px] text-muted-foreground/60">{sub}</span>
+        <span className="shrink-0 text-micro text-muted-foreground/60">{sub}</span>
       </div>
 
       {/* total */}
@@ -229,7 +229,7 @@ export function PeriodCard({
 
       {/* dl / ul */}
       {directionUnknown ? (
-        <div className="relative mt-3 rounded-lg border border-warning/25 bg-warning/[0.06] px-2.5 py-2 text-[10px] text-muted-foreground">
+        <div className="relative mt-3 rounded-lg border border-warning/25 bg-warning/[0.06] px-2.5 py-2 text-micro text-muted-foreground">
           Total only — direction not available for this node.
         </div>
       ) : (
@@ -237,16 +237,16 @@ export function PeriodCard({
           <div className="min-w-0 rounded-md border border-border bg-muted/30 px-2.5 py-1.5">
             <div className="flex items-center gap-1 text-muted-foreground">
               <ArrowDown className="h-3 w-3 shrink-0 text-success" />
-              <span className="truncate text-[10px] font-medium">Download</span>
+              <span className="truncate text-micro font-medium">Download</span>
             </div>
-            <div className="mono mt-0.5 truncate whitespace-nowrap text-[11px] font-semibold tabular-nums text-foreground"><SmoothBytes value={download} /></div>
+            <div className="mono mt-0.5 truncate whitespace-nowrap text-caption font-semibold tabular-nums text-foreground"><SmoothBytes value={download} /></div>
           </div>
           <div className="min-w-0 rounded-md border border-border bg-muted/30 px-2.5 py-1.5">
             <div className="flex items-center gap-1 text-muted-foreground">
               <ArrowUp className="h-3 w-3 shrink-0 text-destructive" />
-              <span className="truncate text-[10px] font-medium">Upload</span>
+              <span className="truncate text-micro font-medium">Upload</span>
             </div>
-            <div className="mono mt-0.5 truncate whitespace-nowrap text-[11px] font-semibold tabular-nums text-foreground"><SmoothBytes value={upload} /></div>
+            <div className="mono mt-0.5 truncate whitespace-nowrap text-caption font-semibold tabular-nums text-foreground"><SmoothBytes value={upload} /></div>
           </div>
         </div>
       )}

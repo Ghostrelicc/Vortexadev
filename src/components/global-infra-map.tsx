@@ -67,12 +67,12 @@ function project(lat: number, lon: number): [number, number] {
 type MapStatus = "online" | "warning" | "offline" | "maintenance" | "disabled" | "pending";
 
 const STATUS_META: Record<MapStatus, { label: string; dot: string; text: string; ring: string; canvasHex: string }> = {
-  online:      { label: "Online",      dot: "bg-success",  text: "text-success",  ring: "border-success/40", canvasHex: "#22c55e" },
-  warning:     { label: "Warning",     dot: "bg-warning", text: "text-warning", ring: "border-warning/40", canvasHex: "#f59e0b" },
-  offline:     { label: "Offline",     dot: "bg-destructive", text: "text-destructive", ring: "border-destructive/40", canvasHex: "#ef4444" },
-  maintenance: { label: "Maintenance", dot: "bg-primary", text: "text-primary", ring: "border-primary/40", canvasHex: "#06b6d4" },
-  disabled:    { label: "Disabled",    dot: "bg-muted-foreground", text: "text-muted-foreground", ring: "border-border/60", canvasHex: "#64748b" },
-  pending:     { label: "Pending",     dot: "bg-muted-foreground", text: "text-muted-foreground", ring: "border-border/60", canvasHex: "#64748b" },
+  online:      { label: "Online",      dot: "bg-success",  text: "text-success",  ring: "border-success/40", canvasHex: "#4cc38a" },
+  warning:     { label: "Warning",     dot: "bg-warning", text: "text-warning", ring: "border-warning/40", canvasHex: "#e6b450" },
+  offline:     { label: "Offline",     dot: "bg-destructive", text: "text-destructive", ring: "border-destructive/40", canvasHex: "#f07178" },
+  maintenance: { label: "Maintenance", dot: "bg-primary", text: "text-primary", ring: "border-primary/40", canvasHex: "#6b9eff" },
+  disabled:    { label: "Disabled",    dot: "bg-muted-foreground", text: "text-muted-foreground", ring: "border-border/60", canvasHex: "#8f97a6" },
+  pending:     { label: "Pending",     dot: "bg-muted-foreground", text: "text-muted-foreground", ring: "border-border/60", canvasHex: "#8f97a6" },
 };
 
 function mapStatus(live: LiveStatus, cpu: number, ram: number, disk: number): MapStatus {
@@ -310,7 +310,7 @@ export function GlobalInfraMap() {
             <Globe2 className="h-4 w-4 text-primary" /> Global infrastructure map
           </h2>
         </div>
-        <Badge variant="outline" className="mono gap-1.5 text-[11px]">
+        <Badge variant="outline" className="mono gap-1.5 text-caption">
           <span className="h-1.5 w-1.5 rounded-full bg-success" />
           Live
         </Badge>
@@ -446,8 +446,8 @@ export function GlobalInfraMap() {
             >
               <div className="flex items-center gap-2">
                 <span className="text-base leading-none"><CountryFlag code={hovered.row.country} /></span>
-                <span className="mono min-w-0 flex-1 truncate text-[11px] text-foreground">{hovered.row.id}</span>
-                <span className={`flex items-center gap-1 text-[10px] font-medium ${STATUS_META[hovered.status].text}`}>
+                <span className="mono min-w-0 flex-1 truncate text-caption text-foreground">{hovered.row.id}</span>
+                <span className={`flex items-center gap-1 text-micro font-medium ${STATUS_META[hovered.status].text}`}>
                   <span className={`h-1.5 w-1.5 rounded-full ${STATUS_META[hovered.status].dot}`} />
                   {STATUS_META[hovered.status].label}
                 </span>
@@ -465,7 +465,7 @@ export function GlobalInfraMap() {
                 <HoverRow label="CPU / RAM" value={`${hovered.cpu}% / ${hovered.ram}%`} />
                 <HoverRow label="Heartbeat" value={hovered.heartbeatAt ? fmtAgo(Date.now() - hovered.heartbeatAt) : "never"} />
               </dl>
-              <p className="mt-2 text-[10px] text-muted-foreground">Click to open the node info panel.</p>
+              <p className="mt-2 text-micro text-muted-foreground">Click to open the node info panel.</p>
             </div>
           )}
 
@@ -475,7 +475,7 @@ export function GlobalInfraMap() {
               <div className="flex items-start justify-between gap-2 border-b border-border/60 px-4 py-3">
                 <div className="min-w-0">
                   <div className="truncate font-display text-sm text-foreground">{selection.label}</div>
-                  <div className="text-[11px] text-muted-foreground">
+                  <div className="text-caption text-muted-foreground">
                     {selectedNodes.length} node{selectedNodes.length === 1 ? "" : "s"} ·{" "}
                     {selectedNodes.filter((nd) => nd.status === "online" || nd.status === "warning").length} online ·{" "}
                     {formatBytes(selectedNodes.reduce((a, nd) => a + nd.bytes, 0))}
@@ -498,14 +498,14 @@ export function GlobalInfraMap() {
                     <div key={nd.row.id} className="px-4 py-3">
                       <div className="flex items-center gap-2">
                         <span className="text-sm leading-none"><CountryFlag code={it?.countryCode || nd.row.country} /></span>
-                        <span className="mono min-w-0 flex-1 truncate text-[11px] text-foreground">{nd.row.tag || nd.row.id}</span>
-                        <span className={`flex items-center gap-1 text-[10px] font-medium ${meta.text}`}>
+                        <span className="mono min-w-0 flex-1 truncate text-caption text-foreground">{nd.row.tag || nd.row.id}</span>
+                        <span className={`flex items-center gap-1 text-micro font-medium ${meta.text}`}>
                           <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />{meta.label}
                         </span>
                       </div>
-                      <div className="mono mt-1 truncate text-[11px] text-muted-foreground">{nd.ip}</div>
+                      <div className="mono mt-1 truncate text-caption text-muted-foreground">{nd.ip}</div>
 
-                      <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10px] text-foreground/70">
+                      <div className="mt-2 grid grid-cols-2 gap-1.5 text-micro text-foreground/70">
                         <span>Users · <b className="mono text-foreground">{nd.active}/{nd.users}</b></span>
                         <span>CPU · <b className="mono text-foreground">{nd.cpu}%</b></span>
                         <span>RAM · <b className="mono text-foreground">{nd.ram}%</b></span>
@@ -526,7 +526,7 @@ export function GlobalInfraMap() {
 
                       <button
                         onClick={() => void navigate({ to: "/nodes/$id", params: { id: nd.row.id } })}
-                        className="mt-2.5 w-full rounded-lg border border-border/60 px-2 py-1.5 text-[10px] font-medium text-foreground/80 transition-colors hover:bg-muted/40 hover:text-foreground"
+                        className="mt-2.5 w-full rounded-lg border border-border/60 px-2 py-1.5 text-micro font-medium text-foreground/80 transition-colors hover:bg-muted/40 hover:text-foreground"
                       >
                         Open node dashboard
                       </button>
@@ -540,7 +540,7 @@ export function GlobalInfraMap() {
 
           <div className="pointer-events-none absolute bottom-3 right-3 flex flex-wrap justify-end gap-2 rounded-lg border border-border/50 bg-background/70 px-2.5 py-1.5 backdrop-blur">
             {(Object.keys(STATUS_META) as MapStatus[]).map((s) => (
-              <span key={s} className="flex items-center gap-1.5 text-[10px] font-medium text-foreground/70">
+              <span key={s} className="flex items-center gap-1.5 text-micro font-medium text-foreground/70">
                 <span className={`h-1.5 w-1.5 rounded-full ${STATUS_META[s].dot}`} /> {STATUS_META[s].label}
               </span>
             ))}
@@ -582,8 +582,8 @@ function HoverRow({ label, value }: { label: string; value: string }) {
 
   return (
     <div className="grid grid-cols-[minmax(0,74px)_minmax(0,1fr)] items-baseline gap-2">
-      <dt className="truncate text-[10px] font-medium text-muted-foreground">{label}</dt>
-      <dd className="mono min-w-0 truncate text-right text-[11px] text-foreground">{value}</dd>
+      <dt className="truncate text-micro font-medium text-muted-foreground">{label}</dt>
+      <dd className="mono min-w-0 truncate text-right text-caption text-foreground">{value}</dd>
     </div>
   );
 }
@@ -593,12 +593,12 @@ function MiniStat({ icon: Icon, label, value, accent, hint }: {
 }) {
   return (
     <div className="bg-card px-4 py-3">
-      <div className="flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground">
+      <div className="flex items-center gap-1.5 text-micro font-medium text-muted-foreground">
         <Icon className="h-3 w-3 shrink-0" />
         <span className="truncate">{label}</span>
       </div>
       <div className={`mt-1 font-display text-lg tabular-nums ${accent ?? "text-foreground"}`}>{value}</div>
-      {hint && <div className="text-[10px] text-muted-foreground">{hint}</div>}
+      {hint && <div className="text-micro text-muted-foreground">{hint}</div>}
     </div>
   );
 }
@@ -607,7 +607,7 @@ function FilterChip({ active, onClick, label, dot }: { active: boolean; onClick:
   return (
     <button
       onClick={onClick}
-      className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+      className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-caption transition-colors ${
         active ? "border-primary/50 bg-primary/10 text-foreground" : "border-border/60 bg-background/40 text-foreground/70 hover:text-foreground"
       }`}
     >

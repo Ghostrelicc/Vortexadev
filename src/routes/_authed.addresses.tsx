@@ -276,12 +276,12 @@ function ProtocolCard({
               <span className="flex w-full items-center gap-2">
                 <span className="text-sm font-medium">{transportLabel(t)}</span>
                 {mode ? (
-                  <Badge variant="outline" className="font-mono text-[10px]">
+                  <Badge variant="outline" className="font-mono text-micro">
                     {mode}
                   </Badge>
                 ) : null}
                 {node && overrideHost ? (
-                  <Badge variant="outline" className="ml-auto border-warning/50 text-[10px] text-warning">
+                  <Badge variant="outline" className="ml-auto border-warning/50 text-micro text-warning">
                     override
                   </Badge>
                 ) : null}
@@ -400,7 +400,7 @@ function SlotEditor({
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="space-y-1">
-      <span className="text-[11px] font-medium text-muted-foreground">{label}</span>
+      <span className="text-caption font-medium text-muted-foreground">{label}</span>
       {children}
     </label>
   );

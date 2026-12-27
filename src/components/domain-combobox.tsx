@@ -53,7 +53,7 @@ export function DomainCombobox({
           {current ? (
             <TlsBadge tls={current.tls} />
           ) : isCustom ? (
-            <Badge variant="outline" className="text-[10px]">custom</Badge>
+            <Badge variant="outline" className="text-micro">custom</Badge>
           ) : null}
           <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
         </div>
@@ -83,13 +83,13 @@ export function DomainCombobox({
             >
               <span className="truncate font-mono">{o.domain}</span>
               <span className="flex shrink-0 items-center gap-1">
-                {o.source === "root" && <Badge variant="outline" className="text-[10px]">root</Badge>}
+                {o.source === "root" && <Badge variant="outline" className="text-micro">root</Badge>}
                 <TlsBadge tls={o.tls} />
               </span>
             </button>
           ))}
           {isCustom && (
-            <div className="px-2 py-1.5 text-[11px] text-muted-foreground">
+            <div className="px-2 py-1.5 text-caption text-muted-foreground">
               Custom domain — TLS uses this node's default certificate, SNI stays this domain.
             </div>
           )}
@@ -101,11 +101,11 @@ export function DomainCombobox({
 
 export function TlsBadge({ tls }: { tls: boolean }) {
   return tls ? (
-    <Badge variant="secondary" className="gap-1 text-[10px]">
+    <Badge variant="secondary" className="gap-1 text-micro">
       <Lock className="h-2.5 w-2.5" /> TLS
     </Badge>
   ) : (
-    <Badge variant="outline" className="gap-1 text-[10px]">
+    <Badge variant="outline" className="gap-1 text-micro">
       <LockOpen className="h-2.5 w-2.5" /> non-TLS
     </Badge>
   );

@@ -67,21 +67,21 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
           </div>
           <div>
             <h2 className="font-display text-sm font-semibold tracking-tight text-foreground">Performance &amp; capacity</h2>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">Uplink benchmarks, network latency, and budget analysis.</p>
+            <p className="text-caption leading-relaxed text-muted-foreground">Uplink benchmarks, network latency, and budget analysis.</p>
           </div>
         </div>
         
         <div className="flex items-center gap-2 rounded-lg border border-border/50 bg-muted/20 px-3 py-1.5">
           <Building2 className="h-3.5 w-3.5 text-primary/60" />
           {provider ? (
-            <div className="flex items-center gap-2 text-[11px] font-bold">
+            <div className="flex items-center gap-2 text-caption font-bold">
               <span className="text-foreground">{provider.name}</span>
               <span className="text-muted-foreground/50">/</span>
               <span className="text-muted-foreground">{plan?.name}</span>
-              {monthly > 0 && <Badge variant="secondary" size="sm" className="rounded-md font-mono text-[10px] ml-1">${monthly.toFixed(2)}/mo</Badge>}
+              {monthly > 0 && <Badge variant="secondary" size="sm" className="rounded-md font-mono text-micro ml-1">${monthly.toFixed(2)}/mo</Badge>}
             </div>
           ) : (
-            <span className="text-[11px] font-medium text-muted-foreground/60">No infrastructure provider assigned</span>
+            <span className="text-caption font-medium text-muted-foreground/60">No infrastructure provider assigned</span>
           )}
         </div>
       </div>
@@ -117,44 +117,44 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
       {bench?.capacity && (
         <div className="mt-6 rounded-xl border border-border/50 bg-muted/10 p-5">
             <div className="flex items-center justify-between mb-4">
-                <div className="text-[10px] font-medium text-muted-foreground/70">Budget & Utilization</div>
+                <div className="text-micro font-medium text-muted-foreground/70">Budget & Utilization</div>
                 {costPerTiB > 0 && (
-                    <Badge variant="outline" className="mono text-[10px] font-bold border-primary/20 bg-primary/5 text-primary px-2 py-0.5 rounded-md">
+                    <Badge variant="outline" className="mono text-micro font-bold border-primary/20 bg-primary/5 text-primary px-2 py-0.5 rounded-md">
                         ${costPerTiB.toFixed(2)} per TiB Served
                     </Badge>
                 )}
             </div>
             <div className="grid gap-6 sm:grid-cols-3">
                 <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
+                    <div className="flex items-center gap-2 text-caption font-medium text-muted-foreground">
                         <Zap className="h-3 w-3" /> Usable Throughput
                     </div>
                     <div className="font-display text-xl font-bold tabular-nums text-foreground">
                         {fmtMbps(bench.capacity.usableMbps)}
                     </div>
-                    <div className="text-[10px] text-muted-foreground/60 font-medium">
+                    <div className="text-micro text-muted-foreground/60 font-medium">
                         NIC: {fmtMbps(bench.linkMbps || 0)} · {bench.iface || "eth0"}
                     </div>
                 </div>
                 <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
+                    <div className="flex items-center gap-2 text-caption font-medium text-muted-foreground">
                         <TrendingUp className="h-3 w-3" /> Monthly Ceiling
                     </div>
                     <div className="font-display text-xl font-bold tabular-nums text-foreground">
                         {bench.capacity.monthlyTiB} TiB <span className="text-sm text-muted-foreground/60">/ mo</span>
                     </div>
-                    <div className="text-[10px] text-muted-foreground/60 font-medium">
+                    <div className="text-micro text-muted-foreground/60 font-medium">
                         {Math.round(bench.capacity.dutyCycle * 100)}% sustained duty cycle
                     </div>
                 </div>
                 <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
+                    <div className="flex items-center gap-2 text-caption font-medium text-muted-foreground">
                         <Users className="h-3 w-3" /> Estimated Users
                     </div>
                     <div className="font-display text-xl font-bold tabular-nums text-foreground">
                         ≈ {bench.capacity.concurrentUsers}
                     </div>
-                    <div className="text-[10px] text-muted-foreground/60 font-medium">
+                    <div className="text-micro text-muted-foreground/60 font-medium">
                         at {bench.capacity.perUserMbps} Mbps per user
                     </div>
                 </div>
@@ -164,7 +164,7 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
 
       {state.history.length > 1 && (
         <div className="mt-6 rounded-xl border border-border/50 bg-muted/5 p-4">
-          <div className="mb-2 text-[10px] font-medium text-muted-foreground/70">Benchmark History</div>
+          <div className="mb-2 text-micro font-medium text-muted-foreground/70">Benchmark History</div>
           <HistorySparkline history={state.history} />
         </div>
       )}
@@ -174,9 +174,9 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
           <table className="w-full text-left">
             <thead>
               <tr className="bg-muted/30">
-                <th className="px-4 py-2.5 text-[10px] font-medium text-muted-foreground">Endpoint</th>
-                <th className="px-4 py-2.5 text-[10px] font-medium text-muted-foreground text-right">Avg Latency</th>
-                <th className="px-4 py-2.5 text-[10px] font-medium text-muted-foreground text-right">Packet Loss</th>
+                <th className="px-4 py-2.5 text-micro font-medium text-muted-foreground">Endpoint</th>
+                <th className="px-4 py-2.5 text-micro font-medium text-muted-foreground text-right">Avg Latency</th>
+                <th className="px-4 py-2.5 text-micro font-medium text-muted-foreground text-right">Packet Loss</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/30">
@@ -184,14 +184,14 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
                 <tr key={r.target} className="hover:bg-muted/10 transition-colors">
                   <td className="px-4 py-3 whitespace-nowrap">
                     <div className="mono text-xs font-bold text-foreground/80">{r.target}</div>
-                    <div className="text-[10px] text-muted-foreground font-medium capitalize">{r.mode}</div>
+                    <div className="text-micro text-muted-foreground font-medium capitalize">{r.mode}</div>
                   </td>
                   <td className="px-4 py-3 text-right whitespace-nowrap">
                     <div className="mono text-xs font-bold tabular-nums">{r.ok ? `${r.avgMs} ms` : "---"}</div>
-                    <div className="text-[10px] text-muted-foreground font-medium tabular-nums">{r.ok ? `${r.minMs} / ${r.maxMs} ms` : r.error}</div>
+                    <div className="text-micro text-muted-foreground font-medium tabular-nums">{r.ok ? `${r.minMs} / ${r.maxMs} ms` : r.error}</div>
                   </td>
                   <td className="px-4 py-3 text-right whitespace-nowrap">
-                    <Badge variant="outline" className={cn("mono text-[10px] font-bold rounded px-1.5 py-0", r.lossPct > 1 ? "border-destructive/30 text-destructive bg-destructive/5" : "border-success/30 text-success-foreground bg-success/5")}>
+                    <Badge variant="outline" className={cn("mono text-micro font-bold rounded px-1.5 py-0", r.lossPct > 1 ? "border-destructive/30 text-destructive bg-destructive/5" : "border-success/30 text-success-foreground bg-success/5")}>
                         {r.lossPct}%
                     </Badge>
                   </td>
@@ -204,7 +204,7 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
 
       <div className="mt-8 flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground mr-2">
+            <div className="flex items-center gap-2 text-caption font-medium text-muted-foreground mr-2">
                 <Zap className="h-3.5 w-3.5" /> Test Size:
             </div>
             {(["light", "standard", "thorough"] as const).map((p) => (
@@ -212,7 +212,7 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
                     key={p}
                     onClick={() => setPreset(p)}
                     className={cn(
-                        "px-3 py-1 text-[10px] font-medium rounded-md border transition-colors",
+                        "px-3 py-1 text-micro font-medium rounded-md border transition-colors",
                         preset === p 
                             ? "bg-primary border-primary text-primary-foreground shadow-sm" 
                             : "bg-muted/20 border-border/50 text-muted-foreground hover:border-border hover:bg-muted/30"
@@ -221,28 +221,28 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
                     {p} · {formatBytes(SPEEDTEST_PRESETS[p])}
                 </button>
             ))}
-            <span className="text-[10px] font-medium text-muted-foreground/50 italic ml-auto">
+            <span className="text-micro font-medium text-muted-foreground/50 italic ml-auto">
                 Each run consumes ≈{formatBytes(SPEEDTEST_PRESETS[preset] * 2)} of transit.
             </span>
         </div>
         
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" className="font-medium text-[10px] h-9" disabled={!!busy} onClick={() => void run("speed")}>
+          <Button size="sm" className="font-medium text-micro h-9" disabled={!!busy} onClick={() => void run("speed")}>
             {busy === "speed" ? <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" /> : <Gauge className="mr-2 h-3.5 w-3.5" />}
             {busy === "speed" ? "Node is testing (~2 min)…" : "Run Speedtest"}
           </Button>
-          <Button size="sm" variant="secondary" className="font-medium text-[10px] h-9" disabled={!!busy} onClick={() => void run("probe")}>
+          <Button size="sm" variant="secondary" className="font-medium text-micro h-9" disabled={!!busy} onClick={() => void run("probe")}>
             {busy === "probe" ? <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" /> : <Timer className="mr-2 h-3.5 w-3.5" />}
             Probe Network
           </Button>
-          <Button size="sm" variant="outline" className="font-medium text-[10px] h-9" disabled={!!busy} onClick={() => void run("rtt")}>
+          <Button size="sm" variant="outline" className="font-medium text-micro h-9" disabled={!!busy} onClick={() => void run("rtt")}>
             {busy === "rtt" ? <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" /> : <Radar className="mr-2 h-3.5 w-3.5" />}
             Ping Agent
           </Button>
         </div>
         
         {bench && (
-            <div className="flex items-center gap-2 text-[10px] font-medium text-muted-foreground/60 border-t border-border/30 pt-4">
+            <div className="flex items-center gap-2 text-micro font-medium text-muted-foreground/60 border-t border-border/30 pt-4">
                 <Clock className="h-3 w-3" />
                 Last measurement: {new Date(bench.measuredAt).toLocaleString()}
                 {(state.testRuns ?? 0) > 0 && (
@@ -263,13 +263,13 @@ function Metric({ icon: Icon, label, value, sub, accent }: {
 }) {
   return (
     <div className="rounded-xl border border-border/50 bg-muted/10 p-4 transition-colors hover:border-border">
-      <div className="flex items-center gap-2 text-[10px] font-medium text-muted-foreground/70">
+      <div className="flex items-center gap-2 text-micro font-medium text-muted-foreground/70">
         <Icon className="h-3 w-3" /> {label}
       </div>
       <div className={cn("mt-2 font-display text-2xl font-bold tabular-nums", accent ?? "text-foreground")}>
         {value}
       </div>
-      {sub && <div className="mt-1 text-[10px] font-medium text-muted-foreground/50 truncate">{sub}</div>}
+      {sub && <div className="mt-1 text-micro font-medium text-muted-foreground/50 truncate">{sub}</div>}
     </div>
   );
 }
@@ -287,7 +287,7 @@ function HistorySparkline({ history }: { history: { at: number; downMbps: number
         <path d={line((p) => p.downMbps)} fill="none" stroke="var(--primary)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
         <path d={line((p) => p.upMbps)} fill="none" stroke="var(--primary)" strokeOpacity={0.4} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
       </svg>
-      <div className="mt-3 flex flex-wrap gap-4 text-[10px] font-medium">
+      <div className="mt-3 flex flex-wrap gap-4 text-micro font-medium">
         <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-primary" /> Download (Mbps)</span>
         <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-primary/40" /> Upload (Mbps)</span>
         <span className="text-muted-foreground/50 ml-auto">{pts.length} samples</span>

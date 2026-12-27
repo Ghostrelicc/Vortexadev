@@ -116,7 +116,7 @@ export function SpeedHistoryCard({
           </div>
           <div>
             <h3 className="text-sm font-semibold tracking-tight">{title}</h3>
-            <div className="flex items-center gap-2 mt-0.5 text-[10px] font-medium text-muted-foreground/70">
+            <div className="flex items-center gap-2 mt-0.5 text-micro font-medium text-muted-foreground/70">
               {rangeLabel} · {points.length} samples
             </div>
           </div>
@@ -129,7 +129,7 @@ export function SpeedHistoryCard({
                         <TabsTrigger 
                             key={r.value} 
                             value={r.value} 
-                            className="px-3 text-[10px] font-medium data-[state=active]:bg-background data-[state=active]:shadow-sm"
+                            className="px-3 text-micro font-medium data-[state=active]:bg-background data-[state=active]:shadow-sm"
                         >
                             {r.label}
                         </TabsTrigger>
@@ -141,7 +141,7 @@ export function SpeedHistoryCard({
 
       <div className="grid grid-cols-2 gap-4 mb-6 md:grid-cols-4">
         <div className="space-y-1">
-            <div className="text-[10px] font-medium text-muted-foreground/60">Current status</div>
+            <div className="text-micro font-medium text-muted-foreground/60">Current status</div>
             <div className="flex items-center gap-2">
                 <Badge variant="success" className="mono tabular-nums">
                     ↓{fmtBps(downBps)}
@@ -152,14 +152,14 @@ export function SpeedHistoryCard({
             </div>
         </div>
         <div className="space-y-1">
-            <div className="text-[10px] font-medium text-muted-foreground/60">Peak {rangeLabel}</div>
+            <div className="text-micro font-medium text-muted-foreground/60">Peak {rangeLabel}</div>
             <div className="mono text-xs font-medium tabular-nums">
                 ↓{fmtBps(peakDown)} <span className="text-muted-foreground/30 mx-1">/</span> ↑{fmtBps(peakUp)}
             </div>
         </div>
         {range !== "live" && (
             <div className="space-y-1 col-span-2">
-                <div className="text-[10px] font-medium text-muted-foreground/60">Average throughput</div>
+                <div className="text-micro font-medium text-muted-foreground/60">Average throughput</div>
                 <div className="mono text-xs font-medium tabular-nums">
                     ↓{fmtBps(summary.avgDown)} <span className="text-muted-foreground/30 mx-1">/</span> ↑{fmtBps(summary.avgUp)}
                 </div>
@@ -171,7 +171,7 @@ export function SpeedHistoryCard({
         {!hasData ? (
           <div className="flex h-full flex-col items-center justify-center text-center">
             <TrendingUp className="h-8 w-8 text-muted-foreground/20 mb-2" />
-            <p className="text-[10px] font-medium text-muted-foreground/50">
+            <p className="text-micro font-medium text-muted-foreground/50">
                 Awaiting data
             </p>
             <p className="mt-1 text-xs text-muted-foreground/40 max-w-[240px]">
@@ -256,14 +256,14 @@ export function SpeedHistoryCard({
         <div className="flex items-center gap-4">
             <div className="flex items-center gap-2">
                 <div className="h-2 w-2 rounded-full bg-primary" />
-                <span className="text-[10px] font-medium text-muted-foreground">Download</span>
+                <span className="text-micro font-medium text-muted-foreground">Download</span>
             </div>
             <div className="flex items-center gap-2">
                 <div className="h-2 w-2 rounded-full bg-primary/40" />
-                <span className="text-[10px] font-medium text-muted-foreground">Upload</span>
+                <span className="text-micro font-medium text-muted-foreground">Upload</span>
             </div>
         </div>
-        <div className="flex items-center gap-1.5 text-[10px] font-medium text-primary/60">
+        <div className="flex items-center gap-1.5 text-micro font-medium text-primary/60">
             <ArrowUpRight className="h-3 w-3" /> Real-time analytics
         </div>
       </div>

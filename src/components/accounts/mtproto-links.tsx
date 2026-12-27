@@ -147,7 +147,7 @@ export function MtprotoLinks({ accountId }: { accountId: string }) {
                   <Badge variant={s.running ? "secondary" : "destructive"}>
                     {s.running ? "Running" : "Stopped"}
                   </Badge>
-                  <span className="ml-auto mono text-[11px] text-muted-foreground">
+                  <span className="ml-auto mono text-caption text-muted-foreground">
                     {s.host}:{s.port}
                   </span>
                 </div>
@@ -162,7 +162,7 @@ export function MtprotoLinks({ accountId }: { accountId: string }) {
                       <Badge variant="outline">{l.label}</Badge>
                       {l.mode === "tls" && <span>looks like a visit to {s.tlsDomain}</span>}
                     </div>
-                    <code className="block break-all rounded-lg border border-border bg-background/60 p-3 font-mono text-[11px] leading-relaxed">
+                    <code className="block break-all rounded-lg border border-border bg-background/60 p-3 font-mono text-caption leading-relaxed">
                       {l.https}
                     </code>
                     <div className="flex flex-wrap gap-2">

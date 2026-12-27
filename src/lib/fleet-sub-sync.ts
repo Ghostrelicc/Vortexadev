@@ -160,17 +160,22 @@ export async function syncFleetToAgent(
   if (typeof window === "undefined" || IS_PREVIEW) return;
   if (accounts?.length && !scopesHydrated()) await refreshScopesFromServer();
   const { allNodeConfigs, accountConfigMap } = await import("@/lib/node-configs-store");
+  const { getCachedGlobalXraySettings, hydrateGlobalXraySettings } = await import("@/lib/global-xray-settings");
+  await hydrateGlobalXraySettings();
   const nodes = nodesHydrated() ? fleetSubNodes() : undefined;
   const configRevision = Object.values(allNodeConfigs()).flat()
     .map(({ id, nodeId, updatedAt }) => [nodeId, id, updatedAt]);
+  const xraySettings = getCachedGlobalXraySettings();
   const payload: {
     nodes?: FleetSubNode[];
     scopes?: Record<string, string[]>;
     scopesMerge?: boolean;
     accountConfigs: Record<string, string[]>;
+    xraySettings?: unknown;
   } = {
     nodes,
     accountConfigs: accountConfigMap(),
+    xraySettings: xraySettings ?? undefined,
   };
   if (accounts?.length && scopesHydrated()) {
     payload.scopes = fleetScopes(accounts);

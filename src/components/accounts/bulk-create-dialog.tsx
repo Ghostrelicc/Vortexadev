@@ -35,6 +35,7 @@ export function BulkCreateDialog({
 
   const [kind, setKind] = useState<Kind>("ssh");
   const [xrayProtos, setXrayProtos] = useState<string[]>(["vless"]);
+  const [flow, setFlow] = useState("");
   const [count, setCount] = useState(100);
   const [prefix, setPrefix] = useState("user");
   const [planId, setPlanId] = useState("");
@@ -171,6 +172,7 @@ export function BulkCreateDialog({
           ipLimit, quotaGb, speedUpKbps, speedDnKbps,
           durationDays,
           transports: kind === "xray" ? ["ws"] : undefined,
+          flow: kind === "xray" && xrayProtos.includes("vless") && flow ? flow : undefined,
         },
       });
       setJob({
@@ -221,9 +223,9 @@ export function BulkCreateDialog({
 
         <Tabs value={kind} onValueChange={(v) => setKind(v as Kind)}>
           <TabsList className="grid w-full grid-cols-3">
-            <TabsTrigger value="ssh" className="mono text-[11px]">SSH</TabsTrigger>
-            <TabsTrigger value="xray" className="mono text-[11px]">Xray</TabsTrigger>
-            <TabsTrigger value="zivpn" className="mono text-[11px]">ZiVPN</TabsTrigger>
+            <TabsTrigger value="ssh" className="mono text-caption">SSH</TabsTrigger>
+            <TabsTrigger value="xray" className="mono text-caption">Xray</TabsTrigger>
+            <TabsTrigger value="zivpn" className="mono text-caption">ZiVPN</TabsTrigger>
           </TabsList>
         </Tabs>
 
@@ -243,7 +245,7 @@ export function BulkCreateDialog({
                   key={n}
                   type="button"
                   onClick={() => setCount(n)}
-                  className={`rounded border px-2 py-0.5 text-[11px] mono ${count === n ? "border-primary bg-primary/10 text-primary" : "border-border/60 text-muted-foreground hover:border-primary/40"}`}
+                  className={`rounded border px-2 py-0.5 text-caption mono ${count === n ? "border-primary bg-primary/10 text-primary" : "border-border/60 text-muted-foreground hover:border-primary/40"}`}
                 >
                   {n}
                 </button>
@@ -309,6 +311,23 @@ export function BulkCreateDialog({
             </div>
           )}
 
+          {kind === "xray" && (
+            <div className="space-y-1.5 md:col-span-2">
+              <Label>VLESS flow</Label>
+              <Select value={flow || "none"} onValueChange={(value) => setFlow(value === "none" ? "" : value)} disabled={!xrayProtos.includes("vless")}>
+                <SelectTrigger aria-label="VLESS flow"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">None</SelectItem>
+                  <SelectItem value="xtls-rprx-vision">XTLS Vision</SelectItem>
+                  <SelectItem value="xtls-rprx-vision-udp443">XTLS Vision (skip UDP/443)</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                Offered only on raw TCP TLS / REALITY profiles; transport profiles and accounts inherit this flow.
+              </p>
+            </div>
+          )}
+
           {kind !== "xray" && (
             <div className="space-y-1.5 md:col-span-2">
               <Label>Passwords</Label>
@@ -366,7 +385,7 @@ export function BulkCreateDialog({
         {job && (
           <div className="space-y-2 rounded-xl border border-border/60 bg-muted/20 p-4">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-[11px] font-medium text-muted-foreground">
+              <span className="text-caption font-medium text-muted-foreground">
                 {running ? "Creating…" : "Finished"}
               </span>
               <span className="mono">
@@ -376,7 +395,7 @@ export function BulkCreateDialog({
             </div>
             <Progress value={pct} className="h-2" />
             {job.created.length > 0 && (
-              <div className="max-h-40 overflow-y-auto rounded-md border border-border/50 bg-background/50 p-2 text-[11px] mono">
+              <div className="max-h-40 overflow-y-auto rounded-md border border-border/50 bg-background/50 p-2 text-caption mono">
                 {job.created.slice(-60).map((c) => (
                   <div key={c.id} className="flex justify-between gap-3 py-0.5">
                     <span className="truncate">{c.username}</span>

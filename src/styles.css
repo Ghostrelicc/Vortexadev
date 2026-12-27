@@ -36,6 +36,23 @@
   --font-sans: "Twemoji Country Flags", "Geist", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Twemoji Country Flags", "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
+  /* Pixel-anchored console type scale — replaces one-off text-[Npx] sizes.
+     Rem-based Tailwind steps drift with the 15px html baseline; these stay put. */
+  --text-micro: 10px;
+  --text-micro--line-height: 1.45;
+  --text-caption: 11px;
+  --text-caption--line-height: 1.4;
+  --text-meta: 12px;
+  --text-meta--line-height: 1.4;
+  --text-body-sm: 13px;
+  --text-body-sm--line-height: 1.45;
+  --text-body: 14px;
+  --text-body--line-height: 1.45;
+  --text-subtitle: 15px;
+  --text-subtitle--line-height: 1.4;
+  --text-title: 16px;
+  --text-title--line-height: 1.35;
+
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -374,6 +391,26 @@ html.light {
   100% { opacity: 1; }
 }
 @utility dot-pulse { animation: grvpn-dot-pulse 2.4s ease-in-out infinite; }
+
+/* Online account dot — green halo that gently breathes. */
+@keyframes grvpn-online-glow {
+  0%, 100% {
+    filter: drop-shadow(0 0 2px color-mix(in oklab, var(--color-success) 80%, transparent))
+            drop-shadow(0 0 4px color-mix(in oklab, var(--color-success) 45%, transparent));
+  }
+  50% {
+    filter: drop-shadow(0 0 3px color-mix(in oklab, var(--color-success) 100%, transparent))
+            drop-shadow(0 0 8px color-mix(in oklab, var(--color-success) 70%, transparent));
+  }
+}
+.online-dot-glow {
+  filter: drop-shadow(0 0 2px color-mix(in oklab, var(--color-success) 80%, transparent))
+          drop-shadow(0 0 4px color-mix(in oklab, var(--color-success) 45%, transparent));
+  animation: grvpn-online-glow 2.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .online-dot-glow { animation: none; }
+}
 
 @utility btn-glow {
   box-shadow: none;
@@ -721,4 +758,57 @@ html.density-compact main {
   .compact-stats .metric-hint, .compact-stats > * > div:first-of-type > span:has(svg) { display:none; }
   .compact-stats .stat-label { font-size:10px; letter-spacing:.025em; }
   .compact-stats > * > div:first-of-type { gap:.25rem; }
+}
+
+/* ---------------------------------------------------------------------------
+   RTL (Persian) mirroring for physical directional utilities.
+   Tailwind's left/right margins, paddings and borders are physical; mirror the
+   common ones globally so pages that were authored LTR still read correctly
+   when the shell sets <html dir="rtl">.
+   --------------------------------------------------------------------------- */
+html[dir="rtl"] .ml-auto { margin-left: 0; margin-right: auto; }
+html[dir="rtl"] .mr-auto { margin-right: 0; margin-left: auto; }
+html[dir="rtl"] .text-left { text-align: right; }
+html[dir="rtl"] .text-right { text-align: left; }
+html[dir="rtl"] .left-0 { left: auto; right: 0; }
+html[dir="rtl"] .right-0 { right: auto; left: 0; }
+html[dir="rtl"] .border-l { border-left-width: 0; border-right-width: 1px; }
+html[dir="rtl"] .border-r { border-right-width: 0; border-left-width: 1px; }
+html[dir="rtl"] .rounded-r-full { border-top-right-radius: 0; border-bottom-right-radius: 0; border-top-left-radius: 9999px; border-bottom-left-radius: 9999px; }
+html[dir="rtl"] .rounded-l-full { border-top-left-radius: 0; border-bottom-left-radius: 0; border-top-right-radius: 9999px; border-bottom-right-radius: 9999px; }
+
+html[dir="rtl"] .ml-0\.5 { margin-left: 0; margin-right: .125rem; }
+html[dir="rtl"] .mr-0\.5 { margin-right: 0; margin-left: .125rem; }
+html[dir="rtl"] .ml-1 { margin-left: 0; margin-right: .25rem; }
+html[dir="rtl"] .mr-1 { margin-right: 0; margin-left: .25rem; }
+html[dir="rtl"] .ml-1\.5 { margin-left: 0; margin-right: .375rem; }
+html[dir="rtl"] .mr-1\.5 { margin-right: 0; margin-left: .375rem; }
+html[dir="rtl"] .ml-2 { margin-left: 0; margin-right: .5rem; }
+html[dir="rtl"] .mr-2 { margin-right: 0; margin-left: .5rem; }
+html[dir="rtl"] .ml-2\.5 { margin-left: 0; margin-right: .625rem; }
+html[dir="rtl"] .mr-2\.5 { margin-right: 0; margin-left: .625rem; }
+html[dir="rtl"] .ml-3 { margin-left: 0; margin-right: .75rem; }
+html[dir="rtl"] .mr-3 { margin-right: 0; margin-left: .75rem; }
+html[dir="rtl"] .ml-4 { margin-left: 0; margin-right: 1rem; }
+html[dir="rtl"] .mr-4 { margin-right: 0; margin-left: 1rem; }
+html[dir="rtl"] .pl-2 { padding-left: 0; padding-right: .5rem; }
+html[dir="rtl"] .pr-2 { padding-right: 0; padding-left: .5rem; }
+html[dir="rtl"] .pl-3 { padding-left: 0; padding-right: .75rem; }
+html[dir="rtl"] .pr-3 { padding-right: 0; padding-left: .75rem; }
+html[dir="rtl"] .pl-4 { padding-left: 0; padding-right: 1rem; }
+html[dir="rtl"] .pr-4 { padding-right: 0; padding-left: 1rem; }
+
+/* Log/meta rows and monospaced identifiers keep their reading direction. */
+html[dir="rtl"] .mono, html[dir="rtl"] .font-mono { direction: ltr; unicode-bidi: embed; }
+html[dir="rtl"] table { direction: rtl; }
+
+/* Accessibility: visible focus for custom controls and touch target sizing. */
+:where([role="button"], [tabindex]):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .console-bar :is(button, a) { min-height: 36px; }
+  .console-bar :is(button[aria-label], a[aria-label]) { min-width: 36px; }
+  [data-mobile-nav] :is(a, button) { min-height: 48px; }
 }

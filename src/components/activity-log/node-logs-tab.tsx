@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Info, Server, XCircle } from "lucide-react";
 import { api, type LogEntry } from "@/lib/api";
+import { extractAuditChanges } from "@/lib/audit-diff";
 import { FilterBar, LogList } from "./log-list";
 
 const lvl = (l: LogEntry) => /err|crit|fail/.test(l.level) ? "error" : /warn/.test(l.level) ? "warn" : "info";
@@ -25,7 +26,7 @@ export function NodeLogsTab() {
           const k = lvl(l);
           const icon = k === "error" ? <XCircle className="h-4 w-4 text-destructive" /> : k === "warn" ? <AlertTriangle className="h-4 w-4 text-warning" />
             : l.target ? <Server className="h-4 w-4 text-primary" /> : <Info className="h-4 w-4 text-muted-foreground" />;
-          return { id: l.id, ts: l.ts, icon, title: l.message || l.action, meta: [l.target, l.action, l.actor].filter(Boolean).join(" · ") };
+          return { id: l.id, ts: l.ts, icon, title: l.message || l.action, meta: [l.target, l.action, l.actor].filter(Boolean).join(" · "), changes: extractAuditChanges(l) };
         })} />
     </div>
   );

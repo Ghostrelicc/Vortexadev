@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
  *
  *   padding  px-4 py-2.5
  *   divider  border-b border-border
- *   title    font-display text-[13px] font-semibold tracking-tight
+ *   title    font-display text-body-sm font-semibold tracking-tight
  */
 export function CardHeaderRow({
   icon: Icon,
@@ -35,7 +35,7 @@ export function CardHeaderRow({
       <div className="flex min-w-0 items-center gap-2.5">
         {Icon && <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />}
         <div className="min-w-0">
-          <h3 className="font-display text-[14px] font-semibold leading-snug break-words text-foreground">
+          <h3 className="font-display text-body font-semibold leading-snug break-words text-foreground">
             {title}
           </h3>
           {subtitle && <div className="mt-0.5 flex flex-wrap items-center gap-2">{subtitle}</div>}
@@ -49,7 +49,7 @@ export function CardHeaderRow({
 /** Eyebrow/hint text inside a card header subtitle. */
 export function CardHeaderHint({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <span className={cn("text-[11px] font-medium tracking-normal text-muted-foreground", className)}>
+    <span className={cn("text-caption font-medium tracking-normal text-muted-foreground", className)}>
       {children}
     </span>
   );

@@ -224,7 +224,7 @@ function InfraPage() {
           icon={Globe}
           title="Nodes by country"
           meta={
-            <span className="text-[10px] font-medium text-muted-foreground">
+            <span className="text-micro font-medium text-muted-foreground">
               {regions.length} countr{regions.length === 1 ? "y" : "ies"}
             </span>
           }
@@ -305,7 +305,7 @@ function InfraPage() {
                     <span className="font-display text-sm font-semibold tracking-tight">
                       {r.name}
                     </span>
-                    <span className="mono text-[11px] text-muted-foreground">{r.id}</span>
+                    <span className="mono text-caption text-muted-foreground">{r.id}</span>
                     {r.priceMultiplier !== 1 && (
                       <Badge variant="outline" className="mono" size="sm">
                         ×{r.priceMultiplier}
@@ -383,7 +383,7 @@ function InfraPage() {
           icon={Wallet}
           title="Infrastructure cost"
           subtitle={
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-caption text-muted-foreground">
               Live rollup of what your nodes cost you. Manage providers, plans &amp; per-node
               attribution from{" "}
               <Link to="/providers" className="underline underline-offset-2">
@@ -409,7 +409,7 @@ function InfraPage() {
                 const owned = rows.filter((n) => n.providerId === p.id);
                 const monthly = owned.reduce((a, n) => a + monthlyCostForNode(n, providers), 0);
                 return (
-                  <Badge key={p.id} variant="outline" className="mono text-[10.5px]">
+                  <Badge key={p.id} variant="outline" className="mono text-micro">
                     {p.name} · {owned.length} node{owned.length === 1 ? "" : "s"} · $
                     {monthly.toFixed(2)}/mo
                   </Badge>
@@ -554,7 +554,7 @@ function RegionDialog({
                 >
                   <Checkbox checked={members.includes(n.id)} onCheckedChange={() => toggle(n.id)} />
                   <span className="text-lg leading-none"><CountryFlag code={n.country} /></span>
-                  <span className="mono text-[11px]">{n.id}</span>
+                  <span className="mono text-caption">{n.id}</span>
                 </label>
               ))}
               {nodes.length === 0 && (

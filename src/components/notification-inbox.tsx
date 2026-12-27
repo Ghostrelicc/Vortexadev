@@ -24,7 +24,7 @@ export function NotificationInbox({ alerts, support, payments, failed, loading, 
   const close = () => setOpen(false);
   const total = alerts.length + support + payments;
   const urgent = alerts.some(a => a.level === "critical");
-  const row = "flex items-center gap-3 px-4 py-3 text-[13px] transition-colors hover:bg-accent/60";
+  const row = "flex items-center gap-3 px-4 py-3 text-body-sm transition-colors hover:bg-accent/60";
   const sorted = [...alerts].sort((a, b) => alertTone(a.level).rank - alertTone(b.level).rank || Date.parse(b.ts) - Date.parse(a.ts));
   return (
     <Popover open={open} onOpenChange={setOpen}>

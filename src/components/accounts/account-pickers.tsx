@@ -98,12 +98,12 @@ export function CdnAccessPicker({
                 <div className="flex items-center gap-2 min-w-0">
                   <Checkbox checked={on} onCheckedChange={(v) => toggle(c.id, v)} />
                   <span className="font-medium text-xs">{c.name}</span>
-                  <span className="font-mono text-[10px] text-muted-foreground truncate">{c.url}</span>
+                  <span className="font-mono text-micro text-muted-foreground truncate">{c.url}</span>
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {(c.transports?.filter((t: string) => t === "ws" || t === "xhttp").length ? c.transports.filter((t: string) => t === "ws" || t === "xhttp") : ["ws", "xhttp"]).map(
                     (t: any) => (
-                      <Badge key={t} variant="secondary" size="xs" className="font-mono text-[9px] font-bold">
+                      <Badge key={t} variant="secondary" size="xs" className="font-mono text-micro font-bold">
                         {t}
                       </Badge>
                     ),
@@ -142,7 +142,7 @@ export function CfPortPicker({
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label className="space-y-1.5">
-          <span className="text-[10px] font-medium text-muted-foreground">
+          <span className="text-micro font-medium text-muted-foreground">
             TLS port
           </span>
           <select
@@ -159,7 +159,7 @@ export function CfPortPicker({
           </select>
         </label>
         <label className="space-y-1.5">
-          <span className="text-[10px] font-medium text-muted-foreground">
+          <span className="text-micro font-medium text-muted-foreground">
             nTLS port
           </span>
           <select

@@ -104,7 +104,7 @@ export function CountrySelect({ value, onChange, className }: CountrySelectProps
                       <span>{country.label}</span>
                     </div>
                     <div className="flex items-center gap-3">
-                      <span className="mono text-[10px] text-muted-foreground opacity-50">
+                      <span className="mono text-micro text-muted-foreground opacity-50">
                         {country.value}
                       </span>
                       <Check

@@ -301,3 +301,29 @@
   .signal-loading { animation: none; }
   .signal-button, .signal-icon-button { transition: none; }
 }
+
+/* ---- Status, countdown, usage bar and troubleshooting hints ---- */
+.signal-countdown { display: block; margin-top: 2px; font-size: .6875rem; font-weight: 600; color: var(--signal-muted); font-variant-numeric: tabular-nums; }
+.signal-countdown[data-expired="true"] { color: #ff8f8f; }
+.signal-hero-alerts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.signal-hero-alerts > span { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; font-size: .72rem; font-weight: 650; border: 1px solid transparent; }
+.signal-hero-alerts > span svg { width: 13px; height: 13px; }
+.signal-hero-alerts > span[data-tone="danger"] { color: #ffb4b4; background: #ff5c5c1a; border-color: #ff5c5c55; }
+.signal-hero-alerts > span[data-tone="warn"] { color: #ffd79a; background: #ffb6481a; border-color: #ffb64855; }
+.signal-hero-cta { margin-top: 12px; }
+.signal-hero-usage { grid-column: 1 / -1; padding: 0 0 14px; }
+.signal-hero-usage-head { display: flex; justify-content: space-between; gap: 8px; font-size: .72rem; color: var(--signal-muted); margin-bottom: 6px; font-variant-numeric: tabular-nums; }
+.signal-usage-bar { height: 8px; border-radius: 999px; background: var(--signal-ring-track, #ffffff14); overflow: hidden; }
+.signal-usage-bar > i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--signal-down), var(--signal-accent)); transition: width .4s ease; }
+.signal-usage-bar > i[data-full="true"] { background: #ff6b6b; }
+.signal-hints { margin-top: 14px; }
+.signal-hint-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.signal-hint { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--signal-line); background: var(--signal-raised, #ffffff08); }
+.signal-hint > svg { width: 17px; height: 17px; margin-top: 2px; }
+.signal-hint strong { display: block; font-size: .86rem; font-weight: 700; }
+.signal-hint p { margin: 3px 0 0; font-size: .8rem; line-height: 1.5; color: var(--signal-muted); }
+.signal-hint[data-tone="danger"] > svg { color: #ff8f8f; }
+.signal-hint[data-tone="warn"] > svg { color: #ffc46b; }
+.signal-hint[data-tone="info"] > svg { color: var(--signal-accent); }
+.signal-hint .signal-text-link { margin-top: 6px; min-height: 32px; font-size: .8rem; }
+@media (max-width: 640px) { .signal-hero-usage { padding-bottom: 10px; } }

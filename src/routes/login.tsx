@@ -76,7 +76,7 @@ function LoginPage() {
               <div className="inline-flex items-center rounded-lg border border-border bg-black p-1.5">
                 <img src={brandWordmark} alt="ReignovaX VPN" className="h-8 w-auto" fetchPriority="high" />
               </div>
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-2.5 py-1 text-micro font-semibold uppercase tracking-[0.12em] text-muted-foreground">
                 <ShieldCheck className="h-3 w-3" /> Admin
               </span>
             </div>
@@ -91,7 +91,7 @@ function LoginPage() {
               onSubmit={(e) => { e.preventDefault(); if (!login.isPending) login.mutate(); }}
             >
               <div className="space-y-2">
-                <Label htmlFor="u" className="text-[13px] font-medium text-foreground">Username</Label>
+                <Label htmlFor="u" className="text-body-sm font-medium text-foreground">Username</Label>
                 <div className="relative">
                   <UserRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground/70" />
                   <Input
@@ -107,7 +107,7 @@ function LoginPage() {
                 </div>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="p" className="text-[13px] font-medium text-foreground">Password</Label>
+                <Label htmlFor="p" className="text-body-sm font-medium text-foreground">Password</Label>
                 <div className="relative">
                   <LockKeyhole className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground/70" />
                   <Input
@@ -158,7 +158,7 @@ function LoginPage() {
               )}
             </form>
 
-            <div className="relative mt-7 flex items-center gap-2 border-t border-border/60 pt-5 text-[11px] text-muted-foreground">
+            <div className="relative mt-7 flex items-center gap-2 border-t border-border/60 pt-5 text-caption text-muted-foreground">
               <LockKeyhole className="h-3.5 w-3.5 text-primary/80" />
               <span>Administrator access only</span>
               <span className="ml-auto inline-flex items-center gap-1.5">

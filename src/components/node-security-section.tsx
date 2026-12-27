@@ -207,7 +207,7 @@ export function NodeSecuritySection() {
             icon={ShieldCheck}
             title="How the panel talks to a node"
             subtitle={
-              <span className="text-[10px] font-medium text-muted-foreground/80">
+              <span className="text-micro font-medium text-muted-foreground/80">
                 4 active controls
               </span>
             }
@@ -233,7 +233,7 @@ export function NodeSecuritySection() {
                 <>
                   acme.sh issues a Let&apos;s Encrypt certificate for the node&apos;s VPN and panel
                   domains; Xray, ZIVPN and nginx all read it from{" "}
-                  <code className="mono rounded bg-muted/60 px-1 py-0.5 text-[11px]">
+                  <code className="mono rounded bg-muted/60 px-1 py-0.5 text-caption">
                     /etc/autoscript/tls
                   </code>
                   .
@@ -247,7 +247,7 @@ export function NodeSecuritySection() {
               body={
                 <>
                   The installer receives{" "}
-                  <code className="mono rounded bg-muted/60 px-1 py-0.5 text-[11px]">
+                  <code className="mono rounded bg-muted/60 px-1 py-0.5 text-caption">
                     NODE_SHARED_SECRET
                   </code>{" "}
                   server-side (never in the copied one-liner) and every RPC is signed with it.
@@ -352,7 +352,7 @@ export function NodeSecuritySection() {
               icon={Radio}
               title="Audit trail"
               meta={
-                <span className="text-[10px] font-medium text-muted-foreground">
+                <span className="text-micro font-medium text-muted-foreground">
                   {audit.length.toLocaleString()} shown
                 </span>
               }
@@ -371,20 +371,20 @@ export function NodeSecuritySection() {
                       tone.rail,
                     )}
                   >
-                    <div className="mono w-36 shrink-0 text-[11px] leading-relaxed text-muted-foreground">
+                    <div className="mono w-36 shrink-0 text-caption leading-relaxed text-muted-foreground">
                       {fmt(r.at)}
                       <div className="text-muted-foreground/60">{relDays(r.at)}</div>
                     </div>
                     <Badge variant={tone.variant} size="sm" className="mt-0.5 shrink-0">
                       {ACTION_LABEL[r.action] ?? r.action}
                     </Badge>
-                    <div className="mono w-32 shrink-0 truncate text-[11px] text-foreground/80">
+                    <div className="mono w-32 shrink-0 truncate text-caption text-foreground/80">
                       {r.nodeId}
                     </div>
                     <div className="min-w-0 flex-1 text-xs leading-relaxed text-foreground/90">
                       {r.detail}
                     </div>
-                    <div className="mono shrink-0 text-[11px] text-muted-foreground">
+                    <div className="mono shrink-0 text-caption text-muted-foreground">
                       {r.actor} · {r.ip}
                     </div>
                   </div>
@@ -430,7 +430,7 @@ function StatMetric({
       {hint && (
         <div
           className={cn(
-            "mono text-[10px] font-semibold leading-snug",
+            "mono text-micro font-semibold leading-snug",
             tone === "success" && "text-success",
             tone === "destructive" && "text-destructive",
             tone === "warning" && "text-warning",
@@ -441,7 +441,7 @@ function StatMetric({
         </div>
       )}
       {!hint && mono && (
-        <div className="mono text-[10px] font-semibold text-muted-foreground/70">audit log</div>
+        <div className="mono text-micro font-semibold text-muted-foreground/70">audit log</div>
       )}
     </div>
   );
@@ -516,7 +516,7 @@ function FirewallCard({ nodeId, onSaved }: { nodeId: string; onSaved: () => void
             <div className="font-display text-sm font-semibold tracking-tight">
               {node.id} <span className="font-normal text-muted-foreground">· {node.tag}</span>
             </div>
-            <div className="mono text-[11px] text-muted-foreground">
+            <div className="mono text-caption text-muted-foreground">
               {node.panelDomain} · {node.ip || "no ip"}
             </div>
           </div>
@@ -561,7 +561,7 @@ function FirewallCard({ nodeId, onSaved }: { nodeId: string; onSaved: () => void
             <Save className="size-3.5 mr-1.5" />
             Save allowlist
           </Button>
-          <div className="text-[11px] text-muted-foreground">
+          <div className="text-caption text-muted-foreground">
             Baked into installer as{" "}
             <code className="mono rounded bg-muted/60 px-1 py-0.5">
               iptables -A AUTOSCRIPT_CTRL -s &lt;ip&gt; -p tcp --dport {port} -j ACCEPT

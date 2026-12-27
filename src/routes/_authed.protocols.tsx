@@ -9,6 +9,7 @@ import { WireguardSettingsCard } from "@/components/settings/wireguard-settings-
 import { MtprotoSettingsCard } from "@/components/mtproto/mtproto-settings-card";
 import { RealityKeysCard } from "@/components/settings/reality-keys-card";
 import { ProtocolListenersCard, ProtocolUpdateAlerts } from "@/components/settings/protocol-controls";
+import { XrayProtocolSettingsCard } from "@/components/settings/xray-protocol-settings-card";
 import { FleetXrayManager } from "@/components/fleet-xray-manager";
 import { FleetProtocolManager } from "@/components/fleet-protocol-manager";
 import { useNodes } from "@/lib/nodes-store";
@@ -85,6 +86,7 @@ function ProtocolsPage() {
 
         <TabsContent value="xray" className="space-y-4">
           <ProtocolListenersCard />
+          <XrayProtocolSettingsCard />
           <RealityKeysCard />
         </TabsContent>
 
