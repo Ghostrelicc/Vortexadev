@@ -51,7 +51,7 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { api, type GiftCode, type GiftRewardType } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { StatCard } from "@/components/patterns/stat-card";
 import { GRID_4, PageBody, PageHeader, PageSection } from "@/components/patterns/page";
 
@@ -91,7 +91,7 @@ export function GiftsView({ mode }: { mode: "coupon" | "redeem" }) {
     mutationFn: (code: string) => api.gifts.remove(code),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["gifts"] });
-      toast.success("Deleted");
+      toast.success("Deleted", { important: true });
     },
   });
   const toggle = useMutation({
@@ -103,7 +103,7 @@ export function GiftsView({ mode }: { mode: "coupon" | "redeem" }) {
   const sendToChat = useMutation({
     mutationFn: (v: { code: string; chatId: string }) => api.gifts.sendToChat(v.code, v.chatId),
     onSuccess: (r) =>
-      toast.success(`Sent · ${r.sent}/${r.totalChats}${r.failed ? ` · ${r.failed} failed` : ""}`),
+      toast.success(`Sent · ${r.sent}/${r.totalChats}${r.failed ? ` · ${r.failed} failed` : ""}`, { important: true }),
     onError: (e: unknown) => toast.error(e instanceof Error ? e.message : "Send failed"),
   });
 
@@ -131,7 +131,7 @@ export function GiftsView({ mode }: { mode: "coupon" | "redeem" }) {
 
   const copy = (v: string) => {
     navigator.clipboard.writeText(v);
-    toast.success("Copied");
+    toast.success("Copied", { important: true });
   };
 
   const exportCsv = () => {
@@ -212,7 +212,7 @@ export function GiftsView({ mode }: { mode: "coupon" | "redeem" }) {
     a.download = `${mode === "redeem" ? "redeem-codes" : "coupons"}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    toast.success(`Exported ${codes.length} codes · ${reds.length} redemptions`);
+    toast.success(`Exported ${codes.length} codes · ${reds.length} redemptions`, { important: true });
   };
 
   return (
@@ -490,7 +490,7 @@ function BroadcastDialog({
       });
     },
     onSuccess: (r: any) => {
-      toast.success(`Sent to ${r.sent}/${r.totalChats}${r.failed ? ` · ${r.failed} failed` : ""}`);
+      toast.success(`Sent to ${r.sent}/${r.totalChats}${r.failed ? ` · ${r.failed} failed` : ""}`, { important: true });
       onClose();
     },
     onError: (e: unknown) => toast.error(e instanceof Error ? e.message : "Broadcast failed"),
@@ -662,9 +662,9 @@ function GiftDialog({
       qc.invalidateQueries({ queryKey: ["gifts"] });
       const b = g.broadcastResult;
       if (b && typeof b.sent === "number") {
-        toast.success(`Created ${g.code} · broadcast ${b.sent}/${b.totalChats ?? 0}`);
+        toast.success(`Created ${g.code} · broadcast ${b.sent}/${b.totalChats ?? 0}`, { important: true });
       } else {
-        toast.success(`Created ${g.code}`);
+        toast.success(`Created ${g.code}`, { important: true });
       }
       onOpenChange(false);
       reset();

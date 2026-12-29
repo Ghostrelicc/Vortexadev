@@ -12,7 +12,7 @@
 
 import type { Account, ConnectionProfile } from "@/lib/api";
 import { getCachedGlobalXraySettings } from "@/lib/global-xray-settings";
-import { ALPN_OPTIONS, FINGERPRINTS, buildConfigLink, buildConfigOutbound, configLabel, managedReverse, effectiveHost, effectiveSni, normalizeConfig, type ConfigProtocol, type ConfigXhttpMode } from "@/lib/node-configs";
+import { ALPN_OPTIONS, FINGERPRINTS, buildConfigLink, buildConfigLinks, buildConfigOutbound, configLabel, managedReverse, effectiveHost, effectiveSni, normalizeConfig, type ConfigProtocol, type ConfigXhttpMode } from "@/lib/node-configs";
 import { accountConfigIds, listNodeConfigs } from "@/lib/node-configs-store";
 import { REAL_PATHS, XHTTP_MODE_PATHS } from "@/lib/client-paths";
 import { sshLoginName } from "@/lib/ssh-login";
@@ -574,34 +574,47 @@ export function customConfigProfilesFor(a: Account): ConnectionProfile[] {
       }
       const account = { protocol: c.protocol, username: a.username, uuid: a.uuid, password: a.password, flow: a.flow };
       const reverse = managedReverse(c);
-      const link = reverse ? "" : buildConfigLink(c, account, root, remark, pbk);
-      if (!link && !reverse) continue;
       const outbound = buildConfigOutbound(c, account, root, pbk);
-      out.push({
-        id: c.fleetGlobal ? `cfg-${c.id}-${n.id}` : `cfg-${c.id}`,
-        name: configLabel(c),
-        type: c.protocol,
-        params: {},
-        uri: link,
-        xrayOutbound: outbound,
-        xrayClientConfig: reverse ? {
-          outbounds: [{ protocol: "freedom", tag: "reverse-direct" }, { ...outbound, tag: "reverse-tunnel" }],
-          routing: { rules: [{ type: "field", inboundTag: ["reverse-in-" + c.id], outboundTag: "reverse-direct" }] },
-        } : undefined,
-        reverseListenPort: reverse?.listenPort,
-        label: configLabel(c),
-        network: c.transport,
-        security: (c.security === "ntls" ? "none" : c.security) as ConnectionProfile["security"],
-        host,
-        port: c.port,
-        path: c.path,
-        nodeId: n.id,
-        country: n.country,
-        link,
-        text: link,
-        address: c.address || host,
-        sni: c.security === "tls" ? effectiveSni(c, root) : undefined,
-      } as ConnectionProfile);
+      // Each external proxy front produces its own share link, dialing the front
+      // instead of the node; profiles without fronts produce the single node link.
+      const links = reverse ? [{ link: "", remark: configLabel(c), index: -1 }]
+        : buildConfigLinks(c, account, root, remark, pbk).map((entry, index) => ({ ...entry, index }));
+      for (const entry of links) {
+        const link = entry.link;
+        if (!link && !reverse) continue;
+        const front = "endpoint" in entry ? entry.endpoint : undefined;
+        const security = (front?.forceTls === "tls" ? "tls"
+          : front?.forceTls === "none" ? "none"
+          : front?.forceTls === "same" ? (c.security === "ntls" ? "none" : c.security)
+          : (c.security === "ntls" ? "none" : c.security)) as ConnectionProfile["security"];
+        const name = configLabel(c);
+        const label = front?.remark ? `${name} - ${front.remark}` : name;
+        out.push({
+          id: (c.fleetGlobal ? `cfg-${c.id}-${n.id}` : `cfg-${c.id}`) + (entry.index >= 0 ? `-ep${entry.index}` : ""),
+          name,
+          type: c.protocol,
+          params: {},
+          uri: link,
+          xrayOutbound: outbound,
+          xrayClientConfig: reverse ? {
+            outbounds: [{ protocol: "freedom", tag: "reverse-direct" }, { ...outbound, tag: "reverse-tunnel" }],
+            routing: { rules: [{ type: "field", inboundTag: ["reverse-in-" + c.id], outboundTag: "reverse-direct" }] },
+          } : undefined,
+          reverseListenPort: reverse?.listenPort,
+          label,
+          network: c.transport,
+          security,
+          host: front?.dest || host,
+          port: front?.port || c.port,
+          path: c.path,
+          nodeId: n.id,
+          country: n.country,
+          link,
+          text: link,
+          address: front?.dest || c.address || host,
+          sni: security === "tls" ? (front?.sni || effectiveSni(c, root)) : undefined,
+        } as ConnectionProfile);
+      }
     }
   }
   return out;

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, RefreshCw, ShieldHalf } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { api, type WireguardSettings } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -62,7 +62,7 @@ export function WireguardSettingsCard() {
       qc.invalidateQueries({ queryKey: ["accounts"] });
       toast.success("WireGuard settings saved", {
         description: "Servers apply them within a few seconds. Customers re-download their config after a port change.",
-      });
+       important: true });
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Could not save"),
   });

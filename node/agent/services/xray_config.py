@@ -317,9 +317,12 @@ def _gs_custom_sockopt(value):
                 continue
             normalized = raw
         entry = {"level": level, "opt": opt, "type": kind, "value": normalized}
-        if item.get("system") is True:
-            entry["system"] = True
-        if item.get("network") in ("tcp", "udp"):
+        system = item.get("system")
+        if system is True or system in ("linux", "windows", "darwin"):
+            entry["system"] = system
+        elif system is False:
+            entry["system"] = False
+        if item.get("network") in ("tcp", "udp", "tcp4", "tcp6", "udp4", "udp6"):
             entry["network"] = item["network"]
         out.append(entry)
     return out
@@ -1984,6 +1987,7 @@ def _custom_stream(c: dict, tls: tuple[str, str] | None, reality_key: str = "", 
     inbound = {**options.get("shared", {}), **options.get("inbound", {})}
     inbound.pop("fallbacks", None)
     inbound.pop("reverseProxy", None)
+    inbound.pop("externalProxy", None)
     finalmask = inbound.pop("finalmask", None)
     if finalmask:
         stream["finalmask"] = finalmask

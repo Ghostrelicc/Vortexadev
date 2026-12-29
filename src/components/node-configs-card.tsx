@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, Clock, Copy, Info, KeyRound, Layers, Pencil, Plus, RotateCcw, Trash2, XCircle } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { SectionCard } from "@/components/patterns/section-card";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -312,7 +313,7 @@ export function NodeConfigsCard({ row, global = false, initialHost, onInitialHos
       return;
     }
     applyChange(row, global);
-    toast.success(`${c.name} ${enabled ? "enabled" : "disabled"}`);
+    toast.success(`${c.name} ${enabled ? "enabled" : "disabled"}`, { important: true });
   };
 
   const affected = deleting ? accountsUsingConfig(deleting.id) : [];
@@ -340,7 +341,7 @@ export function NodeConfigsCard({ row, global = false, initialHost, onInitialHos
         <div className="space-y-4">
         {CONFIG_PROTOCOLS.filter((p) => configs.some((c) => c.protocol === p)).map((proto) => (
         <div key={proto} className="space-y-1.5">
-        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{proto.toUpperCase()}</div>
+        <div><ProtocolBadge protocol={proto} size="xs" /></div>
         <div className="divide-y divide-border/60 rounded-lg border border-border/60">
           {configs.filter((c) => c.protocol === proto).map((c) => {
             const assigned = accountsUsingConfig(c.id);
@@ -440,7 +441,7 @@ export function NodeConfigsCard({ row, global = false, initialHost, onInitialHos
                   return;
                 }
                 applyChange(row, global);
-                toast.success(`${deleting.name} deleted`);
+                toast.success(`${deleting.name} deleted`, { important: true });
                 setDeleting(null);
               }}
             >
@@ -688,7 +689,7 @@ function NodeConfigDialog({
         toast.error("Xray returned an incomplete key pair");
         return;
       }
-      toast.success("Pair generated. Save the profile to apply it.");
+      toast.success("Pair generated. Save the profile to apply it.", { important: true });
     } finally {
       setGeneratingKey(false);
     }
@@ -719,7 +720,7 @@ function NodeConfigDialog({
       const dec = String(picked.decryption);
       setC((p) => ({ ...p, vlessEncryption: enc, vlessDecryption: dec }));
       setEncOn(true);
-      toast.success(`Generated ${picked.label || "VLESS"} encryption on ${source.id}`);
+      toast.success(`Generated ${picked.label || "VLESS"} encryption on ${source.id}`, { important: true });
     } finally {
       setGeneratingEnc(false);
     }
@@ -909,7 +910,7 @@ function NodeConfigDialog({
     }
     if (skipped.length) toast.warning(`Could not copy to ${skipped.join(", ")}. Check the node VPN domain, managed keys, and name or port conflicts.`);
     setSaving(false);
-    toast.success(global ? `${c.name.trim()} saved. Updating node assignments.` : `${c.name.trim()} saved on ${row.id}.`);
+    toast.success(global ? `${c.name.trim()} saved. Updating node assignments.` : `${c.name.trim()} saved on ${row.id}.`, { important: true });
     onSaved();
   };
 
@@ -951,7 +952,7 @@ function NodeConfigDialog({
       const port = result.data.port;
       setCustomPort(true);
       setC((profile) => ({ ...profile, port, directFrontend: false }));
-      toast.success(`Selected port ${port} on ${node.tag || node.id}`);
+      toast.success(`Selected port ${port} on ${node.tag || node.id}`, { important: true });
     } finally {
       setFindingPort(false);
     }
@@ -1022,7 +1023,7 @@ function NodeConfigDialog({
         <DialogHeader className="shrink-0 border-b border-border/70 bg-muted/20 px-4 py-5 pr-14 sm:px-6 sm:pr-14">
           <div className="flex flex-wrap items-center gap-2">
             <DialogTitle>{isNew ? (global ? "Add global profile" : `Add config on ${row.id}`) : `Edit ${initial.name}`}</DialogTitle>
-            <Badge variant="outline">{c.protocol.toUpperCase()}</Badge>
+            <ProtocolBadge protocol={c.protocol} size="sm" />
             <Badge variant="outline">{TRANSPORT_LABEL[c.transport]}</Badge>
             <Badge variant={reality ? "secondary" : "outline"}>{SECURITY_LABEL[c.security]}</Badge>
           </div>
@@ -1591,7 +1592,7 @@ function NodeConfigDialog({
                       disabled={!!transportJsonError} onClick={() => {
                         const options = c.advancedTransport ?? {};
                         editTransportJson(JSON.stringify({ ...options, outbound: { ...options.outbound, finalmask: {
-                          tcp: [{ type: "fragment", settings: { packets: "tlshello", length: "10-20" } }],
+                          tcp: [{ type: "fragment", settings: { packets: "tlshello", lengths: ["10-20"], delays: ["10-20"] } }],
                         } } }, null, 2));
                       }}>Add client fragmentation</Button>}
                   </div>
@@ -2210,7 +2211,7 @@ function NodeConfigDialog({
           {step === 4 && <section className="space-y-4 rounded-xl border border-border/70 bg-card/60 p-4">
             <h3 className="font-semibold">{c.name.trim() || "Unnamed profile"}</h3>
             <dl className="grid gap-3 text-sm sm:grid-cols-2">
-              <div><dt className="text-muted-foreground">Connection</dt><dd>{c.protocol.toUpperCase()} · {TRANSPORT_LABEL[c.transport]} · {SECURITY_LABEL[c.security]}</dd></div>
+              <div><dt className="text-muted-foreground">Connection</dt><dd className="flex flex-wrap items-center gap-1.5"><ProtocolBadge protocol={c.protocol} size="xs" /> · {TRANSPORT_LABEL[c.transport]} · {SECURITY_LABEL[c.security]}</dd></div>
               <div><dt className="text-muted-foreground">Port</dt><dd className="font-mono">{c.port || "—"}</dd></div>
               <div><dt className="text-muted-foreground">Nodes</dt><dd>{activeNodes.map((node) => node.tag || node.id).join(", ") || "No active nodes"}</dd></div>
               <div><dt className="text-muted-foreground">Client protection</dt><dd>{c.protocol === "vless" && encOn ? "VLESS post-quantum encryption" : c.protocol === "vmess" ? `VMess cipher · ${c.vmessCipher || "auto"}` : SECURITY_LABEL[c.security]}</dd></div>

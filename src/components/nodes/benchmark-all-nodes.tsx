@@ -8,7 +8,7 @@ import { CheckCircle2, Gauge, Loader2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { type NodeRow } from "@/lib/nodes-store";
 import { getBeats } from "@/lib/node-feed";
 import {
@@ -65,7 +65,7 @@ export function BenchmarkAllNodesPanel({ nodes }: { nodes: NodeRow[] }) {
       });
       const failCount = results.filter((r) => !r.ok).length;
       const label = `${results.length} node${results.length === 1 ? "" : "s"}`;
-      if (failCount === 0) toast.success(`Benchmarked ${label}`);
+      if (failCount === 0) toast.success(`Benchmarked ${label}`, { important: true });
       else toast.warning(`Benchmarked ${label} — ${failCount} had issues`);
     } finally {
       setRunning(false);

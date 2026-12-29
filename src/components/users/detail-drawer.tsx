@@ -6,7 +6,7 @@ import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, Suspense } from "react";
 import { CountryFlag } from "@/components/ui/country-flag";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { api, formatBytes, formatDate, formatDateTime, formatMoney } from "@/lib/api";
 import { Card } from "@/components/ui/card";
 import { UserAutomationCard } from "@/components/user-automation-card";
@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NumberField } from "@/components/ui/number-field";
 import { Badge } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import {
   Dialog,
   DialogContent,
@@ -142,7 +143,7 @@ export function ExpandedUser({
         reason: "Cancelled from activity log",
       }),
     onSuccess: (res: any) => {
-      toast.success(res.refunded ? "Cancelled — 1 prepaid credit refunded" : "Cancelled");
+      toast.success(res.refunded ? "Cancelled — 1 prepaid credit refunded" : "Cancelled", { important: true });
 
       qc.invalidateQueries({ queryKey: ["accounts"] });
       qc.invalidateQueries({ queryKey: ["wallet-txns-all"] });
@@ -404,7 +405,7 @@ export function ExpandedUser({
                           {countryName(lastNode.country)}
                           <span className="opacity-60">· {lastNode.id}</span>
                           {nodeIsLive && (
-                            <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                            <span className="h-1.5 w-1.5 rounded-full bg-success online-dot-glow" />
                           )}
                         </span>
                       </div>
@@ -497,7 +498,7 @@ export function ExpandedUser({
         </div>
 
         {/* ============ SECTION NAV ============ */}
-        <div className="sticky top-2 z-10 -mx-1 flex flex-wrap gap-1 rounded-full border border-border/60 bg-background/80 p-1 backdrop-blur">
+        <div className="sticky top-14 z-10 -mx-1 flex flex-wrap gap-1 rounded-full border border-border/60 bg-background/85 p-1 backdrop-blur supports-[backdrop-filter]:bg-background/60">
           {(
             [
               { id: "overview", label: "Overview" },
@@ -781,9 +782,7 @@ export function ExpandedUser({
                       >
                         {tag.label}
                       </span>
-                      <code className="rounded bg-muted/60 px-1 text-xs">
-                        {String(r.protocol || "").toUpperCase()}
-                      </code>
+                      <ProtocolBadge protocol={r.protocol} size="xs" />
                       <span className="truncate font-medium">{r.username}</span>
                     </span>
                     <span className="text-xs text-muted-foreground">
@@ -1929,9 +1928,7 @@ function UserActivityHistory({
                 className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/40 bg-background/40 px-2 py-1.5 text-xs"
               >
                 <span className="flex items-center gap-2">
-                  <code className="rounded bg-muted/60 px-1">
-                    {String(r.protocol || "").toUpperCase()}
-                  </code>
+                  <ProtocolBadge protocol={r.protocol} size="xs" />
                   <span className="font-medium">{r.username}</span>
                 </span>
                 <span className="text-muted-foreground">
@@ -2672,11 +2669,9 @@ function AdminDeductionsCard({
       });
     },
     onSuccess: (res: any) => {
-      toast.success(
-        res.refunded
+      toast.success(res.refunded
           ? "Subscription cancelled — 1 prepaid credit refunded"
-          : "Subscription cancelled",
-      );
+          : "Subscription cancelled", { important: true });
 
       qc.invalidateQueries({ queryKey: ["accounts"] });
       qc.invalidateQueries({ queryKey: ["wallet-txns-all"] });
@@ -2840,7 +2835,7 @@ function SupportMuteControl({ telegramId }: { telegramId: string }) {
   const setMute = useMutation({
     mutationFn: (mins: number) => (api.support as any).setMute(telegramId, mins, reason),
     onSuccess: (res: any) => {
-      toast.success(res.muted ? "Support muted" : "Support unmuted");
+      toast.success(res.muted ? "Support muted" : "Support unmuted", { important: true });
 
       qc.invalidateQueries({ queryKey: key });
       setOpen(false);

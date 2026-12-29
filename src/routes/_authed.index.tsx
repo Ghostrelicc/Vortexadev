@@ -36,6 +36,7 @@ import {
   Radio,
 } from "lucide-react";
 import { StatusLabel } from "@/components/ui/badge";
+import { ProtocolBadge, protocolColor } from "@/components/ui/protocol-badge";
 import { sumUsageRange, type UsageBucket } from "@/components/period-usage-grid";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -72,7 +73,7 @@ import {
 import { subscribeWSFeed, isWSConnected, onWSStatusChange } from "@/lib/ws-feed";
 import { getPushStatus } from "@/lib/node-push-status-store";
 
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { useNodeAlerts, clearNodeAlert } from "@/lib/node-alerts-store";
 import { SmoothBytes, SmoothNumber } from "@/components/smooth-value";
 import { EmptyState } from "@/components/patterns/empty-state";
@@ -704,11 +705,11 @@ function DashboardPage() {
   }, [accounts, clockMinute]);
 
   const protoAccountMix = [
-    ["vless", "VLESS", "var(--primary)"], ["vmess", "VMess", "#df9cff"],
-    ["trojan", "Trojan", "var(--warning)"], ["ssh", "SSH", "var(--chart-3)"],
-    ["zivpn", "ZiVPN", "#ff96bd"], ["wireguard", "WireGuard", "#73b5f3"],
-    ["amneziawg", "AmneziaWG", "var(--destructive)"], ["mtproto", "MTProto", "#edd68a"],
-  ].map(([key, label, color]) => ({ key, label, color, count: protocolCounts.get(key) ?? 0 }))
+    ["vless", "VLESS"], ["vmess", "VMess"],
+    ["trojan", "Trojan"], ["ssh", "SSH"],
+    ["zivpn", "ZiVPN"], ["wireguard", "WireGuard"],
+    ["amneziawg", "AmneziaWG"], ["mtproto", "Telegram Proxy"],
+  ].map(([key, label]) => ({ key, label, color: protocolColor(key), count: protocolCounts.get(key) ?? 0 }))
     .filter(p => p.count > 0).sort((a,b) => b.count - a.count);
   const protoTotal = fleetProtoUsage.xray + fleetProtoUsage.ssh + fleetProtoUsage.zivpn;
   const protoRows = useMemo(() => [
@@ -937,7 +938,7 @@ function DashboardPage() {
       )}
 
       {/* Command-center status ribbon – live fleet state at a glance. */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+      <div className="grid min-w-0 grid-cols-1 gap-5 [&>*]:min-w-0 xl:grid-cols-12">
       {showWidget("status") && (
       <section aria-label="Live status" style={widgetStyle("status")} className="panel grid grid-cols-2 gap-px overflow-hidden !bg-border sm:grid-cols-3 xl:col-span-12 xl:grid-cols-5">
         <RibbonStat
@@ -973,7 +974,7 @@ function DashboardPage() {
       </section>
       )}
 
-      {nodes.length > 0 && <nav aria-label="Server health" className="panel flex min-w-0 items-center gap-2 overflow-x-auto px-3 py-2.5 scrollbar-thin">
+      {nodes.length > 0 && <nav aria-label="Server health" style={{ order: orderOf("status") + 0.5 }} className="panel flex min-w-0 items-center gap-2 overflow-x-auto px-3 py-2.5 scrollbar-thin xl:col-span-12">
         <span className="stat-label mr-1 shrink-0">Fleet health</span>
         {nodes.slice(0, 8).map(node => {
           const up = isNodeUp(liveStatus(node));
@@ -1301,7 +1302,7 @@ function DashboardPage() {
                       <div className="h-full rounded-full bg-primary" style={{ width: `${a.pct}%` }} />
                     </div>
                   </div>
-                  <span className="font-mono text-micro text-muted-foreground">{a.protocol}</span>
+                  <ProtocolBadge protocol={a.protocol} size="xs" />
                   <span className="w-20 shrink-0 text-right font-mono text-xs font-semibold">{formatBytes(a.used)}</span>
                 </Link>
               </li>
@@ -1445,7 +1446,7 @@ function DashboardPage() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-medium">{a.username}</div>
-                  <div className="truncate text-caption uppercase text-muted-foreground">{a.protocol}</div>
+                  <div className="mt-1 flex"><ProtocolBadge protocol={a.protocol} size="xs" /></div>
                 </div>
                 <span className="text-caption text-muted-foreground">{timeAgo(a.createdAt!)}</span>
               </Link>
@@ -1687,8 +1688,9 @@ function SessionCard({
                 {c.username}
               </span>
             </div>
-            <div className="mt-0.5 font-mono text-caption text-muted-foreground">
-              {c.protocol} · {c.ips} IP{c.ips > 1 ? "s" : ""}
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-caption text-muted-foreground">
+              <ProtocolBadge protocol={c.protocol} size="xs" />
+              <span>{c.ips} IP{c.ips > 1 ? "s" : ""}</span>
             </div>
           </div>
         </div>

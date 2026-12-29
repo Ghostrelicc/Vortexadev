@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { AlertTriangle, RefreshCw, Copy, Trash2 } from "lucide-react";
 import { restartNodeService, type NodeRow } from "@/lib/nodes-store";
 
@@ -29,7 +29,7 @@ export function NodeMaintenanceCard({ row }: { row: NodeRow }) {
     setBusy(svc);
     const res = await restartNodeService(row, svc);
     setBusy(null);
-    if (res.ok) toast.success(`${svc} restarted on ${row.id} · ${res.detail}`);
+    if (res.ok) toast.success(`${svc} restarted on ${row.id} · ${res.detail}`, { important: true });
     else toast.error(`${svc}: ${res.detail}`);
   };
 
@@ -83,7 +83,7 @@ export function NodeMaintenanceCard({ row }: { row: NodeRow }) {
             size="icon"
             variant="ghost"
             className="h-6 w-6 shrink-0"
-            onClick={() => { navigator.clipboard.writeText(cmd); toast.success("Uninstall command copied"); }}
+            onClick={() => { navigator.clipboard.writeText(cmd); toast.success("Uninstall command copied", { important: true }); }}
           >
             <Copy className="h-3.5 w-3.5" />
           </Button>

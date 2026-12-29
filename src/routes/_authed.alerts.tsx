@@ -1,4 +1,4 @@
-import { alertTone } from "@/components/notification-inbox";
+import { alertTone } from "@/lib/notification-store";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { PageBody, PageHeader } from "@/components/patterns/page";
 import {
   ALERT_METRIC_META, clearRuleIncidents, defaultAlertRules, newAlertRule, readAlertRules,
@@ -50,12 +50,12 @@ function AlertsPage() {
   const done = () => qc.invalidateQueries({ queryKey: ["alerts"] });
   const ack = useMutation({
     mutationFn: (id: string) => api.alerts.ack(id),
-    onSuccess: () => { done(); toast.success("Acknowledged"); },
+    onSuccess: () => { done(); toast.success("Acknowledged", { important: true }); },
     onError: (e: Error) => toast.error(e.message || "Could not acknowledge"),
   });
   const ackAll = useMutation({
     mutationFn: () => api.alerts.ackAll(),
-    onSuccess: () => { done(); toast.success("All alerts acknowledged"); },
+    onSuccess: () => { done(); toast.success("All alerts acknowledged", { important: true }); },
     onError: (e: Error) => toast.error(e.message || "Could not acknowledge"),
   });
 
@@ -164,7 +164,7 @@ function AlertsPage() {
               <Settings2 className="h-3.5 w-3.5" /> Rules
             </Button>
             <Button size="sm" variant="ghost" className="h-8 gap-1.5 text-xs" disabled={incidents.length === 0}
-              onClick={() => { clearRuleIncidents(); toast.success("Incident timeline cleared"); }}>
+              onClick={() => { clearRuleIncidents(); toast.success("Incident timeline cleared", { important: true }); }}>
               <Trash2 className="h-3.5 w-3.5" /> Clear
             </Button>
           </div>
@@ -235,7 +235,7 @@ function AlertRulesDialog({ open, onOpenChange, settings, onSave }: {
 
   const commit = () => {
     onSave(draft);
-    toast.success("Alert rules saved");
+    toast.success("Alert rules saved", { important: true });
     onOpenChange(false);
   };
 
@@ -243,7 +243,7 @@ function AlertRulesDialog({ open, onOpenChange, settings, onSave }: {
     setTesting(true);
     try {
       const res = await relayAdminAlert({ severity: "warning", message: "ReignovaX test alert", detail: "Test notification from the alert rules panel." });
-      if (res === "sent") toast.success("Test alert relayed to admins");
+      if (res === "sent") toast.success("Test alert relayed to admins", { important: true });
       else toast.error("Relay unavailable — check admin Telegram linking and the admin-notify settings");
     } finally {
       setTesting(false);
@@ -358,9 +358,9 @@ function AlertRulesDialog({ open, onOpenChange, settings, onSave }: {
               <Switch checked={draft.telegram} onCheckedChange={(v) => setDraft((d) => ({ ...d, telegram: v }))} aria-label="Telegram delivery" />
             </label>
             <label className="flex items-center gap-2 text-xs">
-              <span className="min-w-0 flex-1"><strong className="block">In-panel toasts</strong>
-                <span className="text-caption text-muted-foreground">Show a toast when a rule triggers in this tab</span></span>
-              <Switch checked={draft.toasts} onCheckedChange={(v) => setDraft((d) => ({ ...d, toasts: v }))} aria-label="Toast alerts" />
+              <span className="min-w-0 flex-1"><strong className="block">Inbox notices</strong>
+                <span className="text-caption text-muted-foreground">Add a notification to the inbox when a rule triggers in this tab</span></span>
+              <Switch checked={draft.toasts} onCheckedChange={(v) => setDraft((d) => ({ ...d, toasts: v }))} aria-label="Inbox alerts" />
             </label>
             <label className="flex items-center gap-2 text-xs">
               <span className="min-w-0 flex-1"><strong className="block">Browser notifications</strong>

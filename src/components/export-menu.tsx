@@ -10,7 +10,7 @@ import {
   type ExportRow,
 } from "@/lib/export";
 import { ClipboardCopy, Download, FileSpreadsheet, FileText, Table2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -68,7 +68,7 @@ export function ExportMenu({
           onSelect={() => {
             try {
               exportCsvFile(filename, rows, columns);
-              toast.success(`Exported ${count} row${count === 1 ? "" : "s"} as CSV`);
+              toast.success(`Exported ${count} row${count === 1 ? "" : "s"} as CSV`, { important: true });
             } catch (e) {
               toast.error(e instanceof Error ? e.message : "CSV export failed");
             }
@@ -80,7 +80,7 @@ export function ExportMenu({
           disabled={empty}
           onSelect={() => {
             void downloadXlsx(filename, sheetName ?? "Export", rows, columns)
-              .then(() => toast.success(`Exported ${count} row${count === 1 ? "" : "s"} as XLSX`))
+              .then(() => toast.success(`Exported ${count} row${count === 1 ? "" : "s"} as XLSX`, { important: true }))
               .catch((e) => toast.error(e instanceof Error ? e.message : "Excel export failed"));
           }}
         >
@@ -90,7 +90,7 @@ export function ExportMenu({
           disabled={empty}
           onSelect={() => {
             void copyText(toMarkdownTable(rows, columns))
-              .then(() => toast.success("Markdown table copied"))
+              .then(() => toast.success("Markdown table copied", { important: true }))
               .catch(() => toast.error("Couldn't copy to clipboard"));
           }}
         >
@@ -100,7 +100,7 @@ export function ExportMenu({
           disabled={empty}
           onSelect={() => {
             void copyText(toTsv(rows, columns))
-              .then(() => toast.success("Table copied"))
+              .then(() => toast.success("Table copied", { important: true }))
               .catch(() => toast.error("Couldn't copy to clipboard"));
           }}
         >

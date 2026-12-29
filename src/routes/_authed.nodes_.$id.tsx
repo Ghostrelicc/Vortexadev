@@ -58,7 +58,7 @@ import {
   AlertTriangle,
   Layers,
 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { scopePersistPending, whenScopesPersisted } from "@/lib/account-node-scope-store";
 import {
   listNodes,
@@ -1053,14 +1053,14 @@ function NodeDetailPage() {
       if (next.isMaster || next.id.trim().toLowerCase() !== "local-01") {
         // Config is only ever pushed to the local node; remote nodes keep the
         // status change in the panel only.
-        toast.success(`Node set to ${v}`);
+        toast.success(`Node set to ${v}`, { important: true });
         return;
       }
       // Push the real status flip to the node so services actually stop /
       // restart. Rolling back local state on failure keeps the badge honest.
       const r = await nodeRpc(next, "node.config", { status: v });
       if (r.ok) {
-        toast.success(`Node set to ${v}`);
+        toast.success(`Node set to ${v}`, { important: true });
       } else {
         patchNode(row.id, { status: prev.status });
         setRow(prev);
@@ -1092,7 +1092,7 @@ function NodeDetailPage() {
           back = (await pingNode(row)).ok;
         }
         clearTransient(row.id);
-        if (back) toast.success(hard ? "Hard restart completed" : "Node restarted");
+        if (back) toast.success(hard ? "Hard restart completed" : "Node restarted", { important: true });
         else
           void failQuietly(
             row.id,
@@ -1114,7 +1114,7 @@ function NodeDetailPage() {
     setSvcBusy((s) => ({ ...s, [service]: true }));
     try {
       const r = await restartNodeService(row, service);
-      if (r.ok) toast.success(`${label} restarted on ${row.tag || row.id}`);
+      if (r.ok) toast.success(`${label} restarted on ${row.tag || row.id}`, { important: true });
       else void failQuietly(row.id, `${label} restart failed`, r.detail);
     } finally {
       setSvcBusy((s) => ({ ...s, [service]: false }));
@@ -1125,14 +1125,14 @@ function NodeDetailPage() {
     upsertNode(next, { adminEdit: true });
     setRow(next);
     if (next.isMaster) {
-      toast.success(okMsg);
+      toast.success(okMsg, { important: true });
       return;
     }
     const r = await pushNodeConfig(next);
     const alerts = await import("@/lib/node-alerts-store");
     if (r.ok) {
       alerts.clearNodeAlert(`push:${next.id}`);
-      toast.success(okMsg);
+      toast.success(okMsg, { important: true });
     } else {
       alerts.raiseNodeAlert({
         id: `push:${next.id}`,
@@ -1159,7 +1159,7 @@ function NodeDetailPage() {
     try {
       const r = await resyncNodeConfig(row);
       if (r.steps) setResyncSteps(r.steps);
-      if (r.ok) toast.success("Node config rebuilt", { description: r.detail });
+      if (r.ok) toast.success("Node config rebuilt", { description: r.detail , important: true });
       else void failQuietly(row.id, "Node config rebuild failed", r.detail);
     } catch (e) {
       void failQuietly(
@@ -1196,7 +1196,7 @@ function NodeDetailPage() {
         }
         toast.success(r.version ? `Node updated to v${r.version}` : "Node updated", {
           description: r.detail,
-        });
+         important: true });
       } else {
         void failQuietly(row.id, "Node update failed", r.detail);
       }
@@ -1289,7 +1289,7 @@ function NodeDetailPage() {
       )}
 
       {/* Section nav */}
-      <div className="sticky top-2 z-20 -mx-1">
+      <div className="sticky top-14 z-10 -mx-1">
         <div className="surface flex flex-wrap items-center gap-1 rounded-xl p-1 elev-1">
           {(
             [
@@ -2530,13 +2530,11 @@ function NodeCertPinCard({ nodeId }: { nodeId: string }) {
       });
       const j = await r.json().catch(() => ({}));
       if (r.ok && j?.ok) {
-        toast.success(
-          j.unchanged ? "The agent still reports the current certificate. Cleared cached copies." : j.fingerprint
+        toast.success(j.unchanged ? "The agent still reports the current certificate. Cleared cached copies." : j.fingerprint
             ? `Re-pinned to ${String(j.fingerprint).slice(0, 12)}…`
             : j.hadPin
               ? "Pin cleared — waiting for next signed heartbeat"
-              : "No pin was stored",
-        );
+              : "No pin was stored", { important: true });
         setConfirm(false);
         refresh();
       } else {

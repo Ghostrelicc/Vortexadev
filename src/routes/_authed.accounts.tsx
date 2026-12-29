@@ -14,7 +14,7 @@ import { resetAccountUsageEverywhere } from "@/lib/account-usage-reset";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getV2Users } from "@/lib/v2-users.functions";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CountryFlag } from "@/components/ui/country-flag";
 import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
 import { optimisticRemove, optimisticPatch, pauseQueries } from "@/lib/optimistic-cache";
@@ -49,7 +49,7 @@ import {
 } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
 import { EmptyState } from "@/components/patterns/empty-state";
-import { PageBody, PageHeader } from "@/components/patterns/page";
+import { PageBody, PageHeader, SectionRule } from "@/components/patterns/page";
 import { MetricCard } from "@/components/patterns/stat-card";
 import { CardHeaderRow, CardHeaderHint } from "@/components/patterns/card-header";
 import { cn } from "@/lib/utils";
@@ -86,6 +86,7 @@ import { Input } from "@/components/ui/input";
 import { NumberField } from "@/components/ui/number-field";
 import { Label } from "@/components/ui/label";
 import { Badge, StatusLabel } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import { IpStrikeBadge } from "@/components/ip-strike-badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
@@ -131,12 +132,13 @@ import {
   XHTTP_MODES,
   XHTTP_MODE_LABELS,
   type Account,
+  type Plan,
   type Protocol,
   type WgClientOptions,
   type XrayTransport,
   type XhttpMode,
 } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { FieldError, errorRing } from "@/components/form-errors";
 import { AccountsSkeleton } from "@/components/skeletons";
 import { listNodes, flagFor, cityLabel, NODES_CHANGED } from "@/lib/nodes-store";
@@ -230,6 +232,7 @@ function AccountsPage() {
   const mobile = useIsMobile();
   const [allColumns, setAllColumns] = useState(false);
   const [open, setOpen] = useState(!!search.create);
+  const [createPlanId, setCreatePlanId] = useState("");
   const [trialOpen, setTrialOpen] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
@@ -334,7 +337,7 @@ function AccountsPage() {
       return { id, acct, ...result };
     },
     onSuccess: ({ id, acct, retainedPurchase }) => {
-      toast.success("Account deleted · node cleanup running");
+      toast.success("Account deleted · node cleanup running", { important: true });
       qc.invalidateQueries({ queryKey: ["purchased-accounts"] });
       if (retainedPurchase) {
         void import("@/lib/nodes-store").then(({ syncAccountToNodes }) => syncAccountToNodes(id, { instant: true }));
@@ -400,7 +403,7 @@ function AccountsPage() {
             toast.warning(
               `${failed.length} node(s) not purged: ${failed.map((f) => f.id).join(", ")}`,
             );
-          else toast.success(`Purged from ${report.nodes.length} node(s)`);
+          else toast.success(`Purged from ${report.nodes.length} node(s)`, { important: true });
         })
         .catch((e: unknown) => toast.error(e instanceof Error ? e.message : "Node purge failed"));
       return { res, report: null as null | Awaited<ReturnType<typeof purgeAccountsEverywhere>> };
@@ -415,11 +418,11 @@ function AccountsPage() {
       const count = vars.ids.length;
       if (!report) {
         if (vars.action === "delete") {
-          toast.success("Deleted — cleaning up nodes in the background");
+          toast.success("Deleted — cleaning up nodes in the background", { important: true });
           return;
         }
         if (vars.action === "extend") {
-          toast.success(`Extended ${count} account${count === 1 ? "" : "s"} by ${vars.days ?? 30} days`);
+          toast.success(`Extended ${count} account${count === 1 ? "" : "s"} by ${vars.days ?? 30} days`, { important: true });
           return;
         }
         const inverse: BulkAction = vars.action === "lock" ? "unlock" : "lock";
@@ -433,7 +436,7 @@ function AccountsPage() {
         toast.warning(
           `Deleted — ${failed.length} node(s) not purged: ${failed.map((f) => f.id).join(", ")}`,
         );
-      else toast.success(`Accounts deleted · ${report.nodes.length} node(s) purged`);
+      else toast.success(`Accounts deleted · ${report.nodes.length} node(s) purged`, { important: true });
     },
   });
 
@@ -441,7 +444,7 @@ function AccountsPage() {
     mutationFn: (id: string) => api.accounts.repair(id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["accounts"] });
-      toast.success("SSH account repaired");
+      toast.success("SSH account repaired", { important: true });
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -456,7 +459,7 @@ function AccountsPage() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["accounts"] });
-      toast.success("Traffic reset everywhere — user re-enabled on all nodes");
+      toast.success("Traffic reset everywhere — user re-enabled on all nodes", { important: true });
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -493,11 +496,9 @@ function AccountsPage() {
     onSuccess: (_r, v) => {
       qc.invalidateQueries({ queryKey: ["accounts"] });
       void import("@/lib/nodes-store").then(({ syncAccountToNodes }) => syncAccountToNodes(v.id, { instant: true }));
-      toast.success(
-        v.downKbps === 0
+      toast.success(v.downKbps === 0
           ? "Speed limit removed on all nodes"
-          : `Throttled to ${(v.downKbps / 1000).toLocaleString()} Mbps down / ${(v.upKbps / 1000).toLocaleString()} Mbps up`,
-      );
+          : `Throttled to ${(v.downKbps / 1000).toLocaleString()} Mbps down / ${(v.upKbps / 1000).toLocaleString()} Mbps up`, { important: true });
     },
     onError: (e: Error, _v, ctx) => {
       ctx?.rollback?.();
@@ -603,7 +604,7 @@ function AccountsPage() {
   async function copySub(id: string) {
     const { url } = await api.accounts.subscriptionUrl(id);
     await navigator.clipboard.writeText(url);
-    toast.success("Subscription URL copied");
+    toast.success("Subscription URL copied", { important: true });
   }
 
   // Relational (paginated) source for the account domain. Used for the
@@ -677,7 +678,10 @@ function AccountsPage() {
             <Button variant="outline" size="sm" onClick={() => setBulkOpen(true)}>
               <Users2 className="mr-1.5 h-3.5 w-3.5" /> Bulk create
             </Button>
-            <Button size="sm" onClick={() => setOpen(true)}>
+            <Button size="sm" onClick={() => { setCreatePlanId("__pick"); setOpen(true); }}>
+              <Zap className="mr-1.5 h-4 w-4" /> Create with plan
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => { setCreatePlanId(""); setOpen(true); }}>
               <Plus className="mr-1.5 h-4 w-4" /> New account
             </Button>
           </>
@@ -973,7 +977,7 @@ function AccountsPage() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span
-                          className={`h-2 w-2 rounded-full shrink-0 ${dot}`}
+                          className={`h-2 w-2 rounded-full shrink-0 ${dot} ${online && !isZivpn ? "online-dot-glow" : ""}`}
                         />
                         <span
                           className={`truncate text-sm font-medium ${isDisabled ? "line-through text-muted-foreground" : "text-foreground"}`}
@@ -1000,12 +1004,7 @@ function AccountsPage() {
                         <IpStrikeBadge names={[String(a.id), a.username, loginUsername]} />
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground min-w-0">
-                        <Badge
-                          variant="outline"
-                          className="mono border-border/60 bg-muted/30 text-micro px-1 py-0"
-                        >
-                          {PROTOCOL_LABELS[a.protocol]}
-                        </Badge>
+                        <ProtocolBadge protocol={a.protocol} size="xs" />
                         <span className="text-muted-foreground/50">·</span>
                         <span className="mono tabular-nums truncate">
                           {formatRemaining(a.expiresAt)}
@@ -1112,8 +1111,8 @@ function AccountsPage() {
               })}
             </ul>
           )}
-        </div> : <div className="directory-table">
-          <Table containerClassName="operator-table-scroll" className={cn("operator-table table-fixed w-full", !allColumns && "compact-directory")}>
+        </div> : <div className="directory-table min-w-0">
+          <Table containerClassName="operator-table-scroll" className={cn("operator-table table-fixed w-full", allColumns ? "min-w-[1700px]" : "compact-directory")}>
             <TableHeader>
               <TableRow className="hover:bg-transparent border-border/50 [&>th]:h-12 [&>th]:px-4 [&>th]:align-middle [&>th]:text-micro [&>th]:font-semibold [&>th]:text-muted-foreground/70 [&>th:first-child]:pl-6 [&>th:last-child]:pr-6">
                 <TableHead className="w-[52px]">
@@ -1124,9 +1123,9 @@ function AccountsPage() {
                 </TableHead>
 
                 <TableHead className="w-[220px] text-left">User</TableHead>
-                <TableHead className="w-[110px] text-left">Protocol</TableHead>
+                <TableHead className="w-[140px] text-left">Protocol</TableHead>
                 <TableHead className="w-[170px] text-left">Telegram</TableHead>
-                <TableHead className="w-[140px] pl-6 text-left">Expires</TableHead>
+                <TableHead className="w-[140px] text-left">Expires</TableHead>
                 <TableHead className="w-[120px] text-left">IP limit</TableHead>
                 <TableHead className="w-[110px] text-left">Speed</TableHead>
                 <TableHead className="w-[300px] text-left">Bandwidth</TableHead>
@@ -1254,7 +1253,7 @@ function AccountsPage() {
                           return (
                             <span title={label} className="relative inline-flex h-2 w-2 shrink-0">
                               <span
-                                className={`relative inline-flex h-2 w-2 rounded-full ${color}`}
+                                className={`relative inline-flex h-2 w-2 rounded-full ${color} ${online ? "online-dot-glow" : ""}`}
                               />
                             </span>
                           );
@@ -1283,7 +1282,7 @@ function AccountsPage() {
                         );
                       })()}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="min-w-0">
                       {(() => {
                         const sibs =
                           ["vless", "vmess", "trojan"].includes(a.protocol)
@@ -1296,15 +1295,14 @@ function AccountsPage() {
                         const order: Protocol[] = ["vless", "vmess", "trojan", "ssh", "zivpn", "wireguard", "amneziawg", "mtproto"];
                         sibs.sort((x, y) => order.indexOf(x) - order.indexOf(y));
                         return (
-                          <div className="flex flex-wrap gap-1">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1">
                             {sibs.map((p) => (
-                              <Badge
+                              <ProtocolBadge
                                 key={p}
-                                variant="outline"
-                                className={`mono text-micro border-border/60 bg-muted/30 ${p === a.protocol ? "text-foreground" : "text-muted-foreground/70"}`}
-                              >
-                                {PROTOCOL_LABELS[p]}
-                              </Badge>
+                                protocol={p}
+                                size="xs"
+                                className={p === a.protocol ? undefined : "opacity-55"}
+                              />
                             ))}
                           </div>
                         );
@@ -1328,7 +1326,7 @@ function AccountsPage() {
                         <span className="text-muted-foreground/40 text-xs">—</span>
                       )}
                     </TableCell>
-                    <TableCell className="mono pl-6 text-xs whitespace-nowrap">
+                    <TableCell className="mono text-xs whitespace-nowrap">
                       <div className="flex flex-col leading-tight">
                         <span className="text-foreground">{formatDate(a.expiresAt)}</span>
                         <span className="text-xs text-muted-foreground">
@@ -1628,7 +1626,7 @@ function AccountsPage() {
                           }).catch(() => toast.error("Couldn't open the subscription"))}>
                             <ExternalLink /> Open subscription
                           </DropdownMenuItem>
-                          <DropdownMenuItem onSelect={() => void api.accounts.sendTelegram(a.id).then(() => toast.success("Sent via Telegram")).catch(() => toast.error("Telegram delivery failed"))}>
+                          <DropdownMenuItem onSelect={() => void api.accounts.sendTelegram(a.id).then(() => toast.success("Sent via Telegram", { important: true })).catch(() => toast.error("Telegram delivery failed"))}>
                             <Send /> Send via Telegram
                           </DropdownMenuItem>
                           <DropdownMenuItem disabled={bulk.isPending} onSelect={() => extendAccounts([a.id], 7)}>
@@ -1695,7 +1693,17 @@ function AccountsPage() {
       </Card>
 
       <Toaster id={ACCOUNT_CREATION_SNACKBAR} position="bottom-center" visibleToasts={1} />
-      {open && <CreateDialog open={open} onOpenChange={setOpen} initialKind={search.create} />}
+      {open && (
+        <CreateDialog
+          open={open}
+          onOpenChange={(next) => {
+            setOpen(next);
+            if (!next) setCreatePlanId("");
+          }}
+          initialKind={search.create}
+          initialPlanId={createPlanId}
+        />
+      )}
       <TrialDialog open={trialOpen} onOpenChange={setTrialOpen} />
       <BulkCreateDialog open={bulkOpen} onOpenChange={setBulkOpen} />
       <EditDialog id={editId} onOpenChange={(b) => !b && setEditId(null)} />
@@ -2240,12 +2248,19 @@ function CreateDialog({
   open,
   onOpenChange,
   initialKind,
+  initialPlanId,
 }: {
   open: boolean;
   onOpenChange: (b: boolean) => void;
   initialKind?: CreateKind;
+  initialPlanId?: string;
 }) {
   const { data: plans } = useQuery({ queryKey: ["plans"], queryFn: () => api.plans.list(), enabled: open });
+  // Plan-driven mode: the admin picks a plan up front and the plan owns limits,
+  // expiry, protocols and CDN delivery. "New account" keeps every override open.
+  const [planMode] = useState(!!initialPlanId);
+  const initialPlanChoice = initialPlanId && initialPlanId !== "__pick" ? initialPlanId : "";
+  const [overridePlan, setOverridePlan] = useState(false);
   const [kind, setKind] = useState<CreateKind>("ssh");
   const [xrayProtos, setXrayProtos] = useState<("vless" | "vmess" | "trojan")[]>(["vless"]);
   const [activeXrayTab, setActiveXrayTab] = useState<string>("vless");
@@ -2253,6 +2268,7 @@ function CreateDialog({
     protocol: "ssh",
     username: "",
     password: "",
+    planId: initialPlanChoice || undefined,
     ipLimit: 2,
     speedUpKbps: 0,
     speedDnKbps: 0,
@@ -2260,6 +2276,12 @@ function CreateDialog({
     expiresAt: isoIn(30 * 86400_000),
     trial: false,
   });
+  const selectedPlan = plans?.find((x) => x.id === f.planId);
+  const planDriven = planMode && !!selectedPlan;
+  // In plan mode the plan owns limits + expiry unless the admin explicitly
+  // overrides them for this account. Manual creation always shows both.
+  const askExpiry = !planDriven || overridePlan;
+  const planLocked = planDriven && !overridePlan;
   // Only what the admin actually picks is provisioned. The old defaults quietly
   // enabled httpupgrade/xhttp, which is why a "WebSocket only" account still
   // showed HTTP Upgrade connection cards.
@@ -2388,7 +2410,7 @@ function CreateDialog({
       if (!f.cdnIds?.length) next.cdnIds = "Choose at least one CDN for a CDN-only account.";
       else if (pickedNodeIds.length && !cdnScope.protocol) next.cdnIds = "Choose endpoints with a shared Xray protocol and a selected node for every endpoint.";
     }
-    if (!f.expiresAt) next.expiresAt = "Expiry date is required.";
+    if (askExpiry && !f.expiresAt) next.expiresAt = "Expiry date is required.";
     setErrors(next);
     const missing = Object.values(next).filter(Boolean);
     if (missing.length) {
@@ -2413,6 +2435,11 @@ function CreateDialog({
       const pickedNodes = pickedNodeIds;
       if (pickedNodes.length === 0)
         throw new Error("Select at least one node for this user");
+      // Plan-driven accounts keep the plan's duration unless expiry is visible
+      // for an override; never send an epoch-0 date for a blank field.
+      const expiresIso = f.expiresAt
+        ? new Date(f.expiresAt).toISOString()
+        : new Date(Date.now() + ((selectedPlan?.durationDays || 30) * 86400_000)).toISOString();
       // A reused username must never inherit the previous holder's usage,
       // presence or device history.
       // Local username-keyed state is cleared synchronously by this helper;
@@ -2441,7 +2468,7 @@ function CreateDialog({
           ...f,
           username,
           protocol: "mtproto",
-          expiresAt: new Date(f.expiresAt!).toISOString(),
+          expiresAt: expiresIso,
           password: undefined,
           speedUpKbps: 0,
           speedDnKbps: 0,
@@ -2461,7 +2488,7 @@ function CreateDialog({
           username,
           protocol: kind,
           wgSettings: compactWgOptions(wgOpts),
-          expiresAt: new Date(f.expiresAt!).toISOString(),
+          expiresAt: expiresIso,
           password: undefined,
           cdnIds: [],
           cdnOnly: false,
@@ -2474,7 +2501,7 @@ function CreateDialog({
           ...f,
           username: storedUsername(kind, username),
           protocol: kind,
-          expiresAt: new Date(f.expiresAt!).toISOString(),
+          expiresAt: expiresIso,
           cdnOnly: false,
           // ZIVPN authenticates by password only: no IP limit, no data /
           // daily quota, no shaping, and no Xray/CDN profiles. Only assigned
@@ -2513,7 +2540,7 @@ function CreateDialog({
           ...f,
           username,
           protocol: proto as Protocol,
-          expiresAt: new Date(f.expiresAt!).toISOString(),
+          expiresAt: expiresIso,
           transports: cdnOnly ? cdnScope.transports : protoTransports[proto] ?? ["ws"],
           xhttpMode: cdnOnly ? "auto" : (protoTransports[proto] ?? []).includes("xhttp")
             ? TP.serializeModes([...new Set([...(protoXhttpModes[proto] ?? []), ...(f.cdnIds?.length ? ["auto" as const] : [])])]) || "auto"
@@ -2661,8 +2688,18 @@ function CreateDialog({
     onError: (e: Error) => toast.error(e.message, { toasterId: ACCOUNT_CREATION_SNACKBAR }),
   });
 
-  const selectedPlan = plans?.find((x) => x.id === f.planId);
   const selectedPlanCdnOnly = !!selectedPlan?.cdnOnly;
+  // Plan protocol/transport constraints apply unless the admin explicitly
+  // overrides the plan inside plan-driven creation.
+  const planRestricted = !!selectedPlan && (!planMode || !overridePlan);
+  const declaredPlanKinds = (selectedPlan?.protocol ?? "")
+    .split(",").map((s) => s.trim().toLowerCase())
+    .filter((t): t is CreateKind => ["ssh", "xray", "zivpn", "wireguard", "amneziawg", "mtproto"].includes(t));
+  const kindAllowedByPlan = (k: CreateKind) => {
+    if (!planRestricted) return true;
+    if (selectedPlanCdnOnly) return k === "xray";
+    return declaredPlanKinds.length === 0 || declaredPlanKinds.includes(k);
+  };
   // Parse plan constraints for xray creation
   const planCombos: Record<string, string[]> = {};
   const planAllowedProtos = new Set<string>();
@@ -2679,16 +2716,26 @@ function CreateDialog({
 
   const applyPlan = (planId: string) => {
     const p = plans?.find((x) => x.id === planId);
-    if (!p) return setF({ ...f, planId });
+    if (!p) return setF((prev) => ({ ...prev, planId }));
+    // Plans are seeded as defaults. In plan mode the plan owns limits, expiry,
+    // protocols and CDN delivery unless the admin explicitly overrides them.
+    const planTypes = (p.protocol ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const declaredKinds = planTypes.filter((t): t is CreateKind =>
+      ["ssh", "xray", "zivpn", "wireguard", "amneziawg", "mtproto"].includes(t));
+    // A plan may pin a single account type (or an xray/CDN-only plan). With
+    // several declared types keep the current choice when it is allowed.
+    let targetKind: CreateKind | undefined;
+    if (p.cdnOnly) targetKind = "xray";
+    else if (declaredKinds.length === 1) targetKind = declaredKinds[0];
+    else if (declaredKinds.length > 1 && !declaredKinds.includes(kind)) targetKind = declaredKinds[0];
+    else if (declaredKinds.length === 0 && f.planId && kind === "ssh") targetKind = "xray";
+    const effectiveKind = targetKind ?? kind;
     // A ZIVPN account takes ONLY the expiry date from the plan: the daemon
     // enforces no IP / quota / speed limit, so copying those would be a lie.
-    // A ZIVPN-only plan counts too — it switches the form to ZIVPN below.
-    const planTypes = (p.protocol ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-    const zivpnOnly =
-      kind === "zivpn" || (planTypes.length === 1 && planTypes[0] === "zivpn");
+    const zivpnOnly = effectiveKind === "zivpn";
 
-    setF({
-      ...f,
+    setF((prev) => ({
+      ...prev,
       planId,
       cdnOnly: !zivpnOnly && !!p.cdnOnly,
       cdnIds: zivpnOnly ? [] : (p.cdnIds ?? []),
@@ -2698,17 +2745,21 @@ function CreateDialog({
       quotaGb: zivpnOnly ? 0 : p.quotaGb,
       expiresAt: isoIn((p.durationDays || 30) * 86400_000),
       showRaw: zivpnOnly ? false : !!p.showRaw,
-    });
-    // If plan is xray-only, jump to xray tab & seed combos
-    const types = (p.protocol ?? "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    // A ZIVPN-only plan selects the ZIVPN kind; otherwise an xray-only plan
-    // jumps to the xray tab (never away from an explicit ZIVPN choice).
-    if (p.cdnOnly) { setKind("xray"); setXrayNodeIds(p.nodeIds ?? []); }
-    else if (types.length === 1 && types[0] === "zivpn") switchKind("zivpn");
-    else if (kind !== "zivpn" && types.includes("xray") && !types.includes("ssh")) setKind("xray");
+    }));
+    if (targetKind && targetKind !== kind) switchKind(targetKind);
+    if (planMode) setOverridePlan(false);
+
+    // Preselect the plan's delivery nodes (resolved to node ids).
+    const planNodes = (p.nodeIds ?? [])
+      .map((ref) => fleetNodes.find((n) => n.id === ref || n.uuid === ref)?.id)
+      .filter((id): id is string => Boolean(id));
+    if (planNodes.length) {
+      if (effectiveKind === "xray") setXrayNodeIds(planNodes);
+      else if (effectiveKind === "ssh") setSshNodeIds(planNodes);
+      else if (usesTunnelNodes(effectiveKind)) setWgNodeIds(planNodes);
+      else if (effectiveKind === "zivpn") setZivpnNodeIds(planNodes);
+    }
+
     // Seed from pinned combos, else from allowedTransports
     const combos: Record<string, string[]> = {};
     const protos: ("vless" | "vmess" | "trojan")[] = [];
@@ -2750,6 +2801,20 @@ function CreateDialog({
     }
   };
 
+  // Apply a preselected plan once the plan list arrives (Create with plan).
+  const initialPlanApplied = useRef(false);
+  useEffect(() => {
+    if (!open || initialPlanApplied.current || !plans) return;
+    if (!initialPlanChoice) {
+      initialPlanApplied.current = true;
+      return;
+    }
+    if (!plans.some((p) => p.id === initialPlanChoice)) return;
+    initialPlanApplied.current = true;
+    applyPlan(initialPlanChoice);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, plans, initialPlanChoice]);
+
   const kindMeta: Record<CreateKind, { label: string; desc: string }> = {
     ssh: { label: "SSH", desc: "Secure tunnel" },
     xray: { label: "Xray", desc: "VLESS · VMess · Trojan" },
@@ -2786,7 +2851,7 @@ function CreateDialog({
       const u = (f.username ?? "").trim();
       if (!u) return { username: "Username is required." };
       if (usernameError) return { username: usernameError };
-      if (!f.expiresAt) return { expiresAt: "Expiry date is required." };
+      if (askExpiry && !f.expiresAt) return { expiresAt: "Expiry date is required." };
     }
     if (k === "connection" && cdnOnly && !f.cdnIds?.length) return { cdnIds: "Choose at least one CDN endpoint." };
     if (k === "connection" && kind === "xray" && !cdnOnly && (!xrayProtos.length || xrayProtos.some((proto) => !protoTransports[proto]?.length)))
@@ -2812,10 +2877,65 @@ function CreateDialog({
       <DialogContent className="flex max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-xl flex-col gap-0 overflow-hidden rounded-xl bg-background p-0 backdrop-blur-none">
         <DialogHeader className="shrink-0 border-b border-border px-4 py-4 text-left sm:px-5">
           <div className="flex items-center gap-3 pr-5">
-            <DialogTitle className="font-display text-base">New account</DialogTitle>
+            <DialogTitle className="font-display text-base">
+              {planMode ? "Create with plan" : "New account"}
+            </DialogTitle>
           </div>
-          <DialogDescription className="sr-only">New account setup</DialogDescription>
+          <DialogDescription className="sr-only">
+            {planMode ? "Create an account from a plan" : "New account setup"}
+          </DialogDescription>
         </DialogHeader>
+
+        {planMode && (
+          <div className="shrink-0 space-y-2 border-b border-border bg-muted/15 px-4 py-3 sm:px-5">
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="min-w-0 flex-1 space-y-1">
+                <Label htmlFor="create-plan-select" className="text-xs">Plan</Label>
+                <Select value={f.planId ?? ""} onValueChange={applyPlan}>
+                  <SelectTrigger id="create-plan-select">
+                    <SelectValue placeholder="Choose a plan" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {plans?.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {selectedPlan && (
+                <label className="flex shrink-0 cursor-pointer items-center gap-2 pb-1.5 text-xs text-muted-foreground">
+                  <Switch
+                    aria-label="Override plan limits"
+                    checked={overridePlan}
+                    onCheckedChange={(checked) => {
+                      setOverridePlan(checked);
+                      // Turning the override off snaps every value back to the
+                      // plan so stale manual edits can never leak into the account.
+                      if (!checked && f.planId) applyPlan(f.planId);
+                    }}
+                  />
+                  Override plan
+                </label>
+              )}
+            </div>
+            {selectedPlan ? (
+              <p className="text-xs text-muted-foreground">
+                {selectedPlan.name} · {selectedPlan.durationDays || 30}d ·{" "}
+                {selectedPlan.quotaGb ? `${selectedPlan.quotaGb} GB` : "unlimited"} ·{" "}
+                {selectedPlan.ipLimit ? `${selectedPlan.ipLimit} IP` : "unlimited IPs"}
+                {overridePlan
+                  ? " — limits and expiry can be edited below."
+                  : " — limits, expiry, protocols and delivery follow the plan."}
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Pick the plan this account should follow.
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Stepper */}
         <nav aria-label="Account setup steps" className="grid shrink-0 grid-flow-col auto-cols-fr border-b border-border bg-muted/15 px-2 sm:px-5">
@@ -2867,7 +2987,7 @@ function CreateDialog({
                     type="button"
                     variant="outline"
                     aria-pressed={active}
-                    disabled={selectedPlanCdnOnly && k !== "xray"}
+                    disabled={!kindAllowedByPlan(k)}
                     onClick={() => switchKind(k)}
                     className={
                       "relative h-auto flex-row items-center justify-start gap-2 whitespace-normal rounded-md px-2 py-2 text-left " +
@@ -2944,33 +3064,34 @@ function CreateDialog({
 
               </div>
 
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label>Expires</Label>
-                <ExpirySelector compact
-                  value={f.expiresAt ?? isoIn(30 * 86400_000)}
-                  onChange={(iso) => setF({ ...f, expiresAt: iso })}
-                />
-                <FieldError message={errors.expiresAt} />
-              </div>
+              {askExpiry && (
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label>Expires</Label>
+                  <ExpirySelector compact
+                    value={f.expiresAt ?? isoIn(30 * 86400_000)}
+                    onChange={(iso) => setF({ ...f, expiresAt: iso })}
+                  />
+                  <FieldError message={errors.expiresAt} />
+                </div>
+              )}
 
-              <details className="rounded-lg border bg-card px-3 py-2">
-                <summary className="cursor-pointer text-xs font-medium">Plan, limits and credentials</summary>
-                <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label>Plan (optional)</Label>
-                <Select value={f.planId ?? ""} onValueChange={applyPlan}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Custom" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {plans?.map((p) => (
-                      <SelectItem key={p.id} value={p.id}>
-                        {p.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              {!planDriven && (
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label>Plan (optional)</Label>
+                  <Select value={f.planId ?? ""} onValueChange={applyPlan}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Custom" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {plans?.map((p) => (
+                        <SelectItem key={p.id} value={p.id}>
+                          {p.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
 
               {kind === "xray" && (
                 <div className="space-y-1.5 sm:col-span-2">
@@ -3026,74 +3147,75 @@ function CreateDialog({
                   onChange={(e) => setF({ ...f, telegramId: e.target.value })}
                 />
               </div>
-              {kind !== "zivpn" && (
-                <div className="space-y-1.5">
-                  <Label>IP limit (0 = ∞)</Label>
-                  <NumberField
-                    min={0}
-                    value={f.ipLimit}
-                    onChange={(e) => setF({ ...f, ipLimit: Math.max(0, +e.target.value || 0) })}
-                  />
-                </div>
-              )}
-              {kind !== "zivpn" && (
-                <>
-                {kind !== "mtproto" && (<>
-                <div className="space-y-1.5">
-                  <Label>Down (Mbps, 0 = ∞)</Label>
-                  <NumberField
-                    step="0.1"
-                    min="0"
-                    value={(f.speedDnKbps ?? 0) / 1000}
-                    onChange={(e) => setF({ ...f, speedDnKbps: Math.round(+e.target.value * 1000) })}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Up (Mbps, 0 = ∞)</Label>
-                  <NumberField
-                    step="0.1"
-                    min="0"
-                    value={(f.speedUpKbps ?? 0) / 1000}
-                    onChange={(e) => setF({ ...f, speedUpKbps: Math.round(+e.target.value * 1000) })}
-                  />
-                </div>
-                </>
-                )}
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label>Quota GB (0 = ∞)</Label>
-                  <NumberField
-                    value={f.quotaGb}
-                    onChange={(e) => setF({ ...f, quotaGb: +e.target.value })}
-                  />
-                </div>
 
+              {askExpiry && kind !== "zivpn" && (
                 <div className="space-y-3 border-t border-border pt-4 sm:col-span-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <Label>Daily data limit</Label>
-                    <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs">
-                      <Switch
-                        aria-label="Daily data limit"
-                        checked={!!f.dailyQuotaEnabled}
-                        onCheckedChange={(checked) => setF({ ...f, dailyQuotaEnabled: checked })}
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label>IP limit (0 = ∞)</Label>
+                      <NumberField
+                        min={0}
+                        value={f.ipLimit}
+                        onChange={(e) => setF({ ...f, ipLimit: Math.max(0, +e.target.value || 0) })}
                       />
-                      {f.dailyQuotaEnabled ? "Enabled" : "Disabled"}
-                    </label>
+                    </div>
+                    {kind !== "mtproto" && (
+                      <>
+                        <div className="space-y-1.5">
+                          <Label>Down (Mbps, 0 = ∞)</Label>
+                          <NumberField
+                            step="0.1"
+                            min="0"
+                            value={(f.speedDnKbps ?? 0) / 1000}
+                            onChange={(e) => setF({ ...f, speedDnKbps: Math.round(+e.target.value * 1000) })}
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label>Up (Mbps, 0 = ∞)</Label>
+                          <NumberField
+                            step="0.1"
+                            min="0"
+                            value={(f.speedUpKbps ?? 0) / 1000}
+                            onChange={(e) => setF({ ...f, speedUpKbps: Math.round(+e.target.value * 1000) })}
+                          />
+                        </div>
+                      </>
+                    )}
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label>Quota GB (0 = ∞)</Label>
+                      <NumberField
+                        value={f.quotaGb}
+                        onChange={(e) => setF({ ...f, quotaGb: +e.target.value })}
+                      />
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <NumberField
-                      min={0}
-                      placeholder="e.g. 5"
-                      className="min-w-0 flex-1"
-                      value={f.dailyQuotaGb ?? 0}
-                      disabled={!f.dailyQuotaEnabled}
-                      onChange={(e) => setF({ ...f, dailyQuotaGb: +e.target.value })}
-                    />
-                    <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-                      GB&nbsp;/&nbsp;day
-                    </span>
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label>Daily data limit</Label>
+                      <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs">
+                        <Switch
+                          aria-label="Daily data limit"
+                          checked={!!f.dailyQuotaEnabled}
+                          onCheckedChange={(checked) => setF({ ...f, dailyQuotaEnabled: checked })}
+                        />
+                        {f.dailyQuotaEnabled ? "Enabled" : "Disabled"}
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <NumberField
+                        min={0}
+                        placeholder="e.g. 5"
+                        className="min-w-0 flex-1"
+                        value={f.dailyQuotaGb ?? 0}
+                        disabled={!f.dailyQuotaEnabled}
+                        onChange={(e) => setF({ ...f, dailyQuotaGb: +e.target.value })}
+                      />
+                      <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
+                        GB&nbsp;/&nbsp;day
+                      </span>
+                    </div>
                   </div>
                 </div>
-                </>
               )}
 
               {kind === "xray" && (
@@ -3109,9 +3231,6 @@ function CreateDialog({
                   </label>
                 </div>
               )}
-
-                </div>
-              </details>
             </div>
           )}
 
@@ -3130,12 +3249,12 @@ function CreateDialog({
                   value={xrayProtos}
                   onChange={setXrayProtos}
                   allowed={
-                    hasPinnedCombos
+                    planRestricted && hasPinnedCombos
                       ? (Array.from(planAllowedProtos) as ("vless" | "vmess" | "trojan")[])
                       : undefined
                   }
-                  maxPick={planMaxPick || undefined}
-                  locked={hasPinnedCombos && planMaxPick === 0}
+                  maxPick={planRestricted ? planMaxPick || undefined : undefined}
+                  locked={planRestricted && hasPinnedCombos && planMaxPick === 0}
                 />
                 <FieldError message={errors.protocols} />
               </div>
@@ -3174,13 +3293,18 @@ function CreateDialog({
                           onTransports={(t) => setProtoTransports((p) => ({ ...p, [proto]: t }))}
                           onModes={(m) => setProtoXhttpModes((p) => ({ ...p, [proto]: m }))}
                           allowed={
-                            hasPinnedCombos
-                              ? planCombos[proto]
-                              : planAllowedTransportsGlobal.length
-                                ? planAllowedTransportsGlobal
-                                : undefined
+                            !planRestricted
+                              ? undefined
+                              : hasPinnedCombos
+                                ? planCombos[proto]
+                                : planAllowedTransportsGlobal.length
+                                  ? planAllowedTransportsGlobal
+                                  : undefined
                           }
-                          locked={hasPinnedCombos && planMaxPick === 0}
+                          allowedModes={
+                            planRestricted && planAllowedModes.length ? planAllowedModes : undefined
+                          }
+                          locked={planRestricted && hasPinnedCombos && planMaxPick === 0}
                           protocol={proto}
                         />
                       </TabsContent>
@@ -3192,9 +3316,8 @@ function CreateDialog({
           )}
 
           {step === "connection" && kind === "xray" && !f.cdnOnly && (
-            <details className="mt-3 rounded-lg border bg-card px-3 py-2">
-              <summary className="cursor-pointer text-xs font-medium">Custom profiles and flow</summary>
-              <div className="mt-3 space-y-3">
+            <div className="mt-3 space-y-3">
+              <SectionRule label="Custom profiles and flow" />
               <NodeConfigPicker
                 nodeIds={listNodes().filter((node) => node.status !== "disabled" && node.protocols.includes("xray")).map((node) => node.id)}
                 protocols={xrayProtos}
@@ -3205,14 +3328,12 @@ function CreateDialog({
               {xrayProtos.includes("vless") && TP.showFlow({ transports: protoTransports.vless ?? [], modes: [] }, "vless") && (
                 <FlowPicker value={vlessFlow} onChange={setVlessFlow} />
               )}
-              </div>
-            </details>
+            </div>
           )}
           {/* Step — WireGuard / AmneziaWG connection settings */}
           {step === "connection" && isWgKind(kind) && (
-            <details className="mt-3 rounded-lg border bg-card px-3 py-2">
-              <summary className="cursor-pointer text-xs font-medium">Client options</summary>
-              <div className="mt-3 space-y-3">
+            <div className="mt-3 space-y-3">
+              <SectionRule label="Client options" />
               <WgClientOptionsFields
                 kind={kind === "amneziawg" ? "awg" : "wg"}
                 idPrefix="create-wg"
@@ -3225,8 +3346,7 @@ function CreateDialog({
                 Server port: UDP {kind === "amneziawg" ? (wgDefaults?.awgPort ?? 51821) : (wgDefaults?.wgPort ?? 51820)} —
                 change it in Settings → WireGuard.
               </p>
-              </div>
-            </details>
+            </div>
           )}
 
           {/* Step — delivery */}
@@ -3256,9 +3376,8 @@ function CreateDialog({
                   </div>
                 )}
                 {(kind === "xray" || kind === "ssh") && pickedNodeIds.length > 0 && (
-                  <details className="rounded-lg border bg-card px-3 py-2">
-                    <summary className="cursor-pointer text-xs font-medium">Routing overrides</summary>
-                    <div className="mt-3 space-y-3">
+                  <div className="space-y-3">
+                    <SectionRule label="Routing overrides" hint="Optional" />
                     {pickedNodeIds.map((nodeId) => {
                       const chosen = routeChoices[nodeId] ?? {};
                       const available = routingOutbounds.filter((outbound) => {
@@ -3286,25 +3405,22 @@ function CreateDialog({
                       </div>;
                     })}
                     {kind === "xray" && <p className="text-xs text-muted-foreground">GeoIP and GeoSite rule files still apply to every account.</p>}
-                    </div>
-                  </details>
+                  </div>
                 )}
 
                 {!cdnOnly && kind !== "zivpn" && !usesTunnelNodes(kind) && (
-                  <details className="rounded-lg border bg-card px-3 py-2">
-                    <summary className="cursor-pointer text-xs font-medium">Optional CDN endpoints{f.cdnIds?.length ? ` · ${f.cdnIds.length} selected` : ""}</summary>
-                    <div className="mt-3">
+                  <div className="space-y-3">
+                    <SectionRule label="Optional CDN endpoints" hint={f.cdnIds?.length ? `${f.cdnIds.length} selected` : undefined} />
                     <CdnAccessPicker
-                    group={kind === "ssh" ? "ssh" : "xray"}
-                    xrayProtos={kind === "xray" ? xrayProtos : undefined}
-                    value={f.cdnIds ?? []}
-                    cdnOnly={false}
-                    onChange={(ids) =>
-                      setF((previous) => ({ ...previous, cdnIds: ids }))
-                    }
+                      group={kind === "ssh" ? "ssh" : "xray"}
+                      xrayProtos={kind === "xray" ? xrayProtos : undefined}
+                      value={f.cdnIds ?? []}
+                      cdnOnly={false}
+                      onChange={(ids) =>
+                        setF((previous) => ({ ...previous, cdnIds: ids }))
+                      }
                     />
-                    </div>
-                  </details>
+                  </div>
                 )}
 
             </div>
@@ -3428,7 +3544,7 @@ function TrialDialog({
       const secret = acc?.password || acc?.uuid || (protocol === "ssh" ? password : "");
       const creds = secret ? `${login} / ${secret}` : login;
       if (acc?.warning) toast.warning(`Trial saved as pending: ${acc.warning}`, { description: `Credentials: ${creds}` });
-      else toast.success(`Trial created (${hours}h) — ${creds}`);
+      else toast.success(`Trial created (${hours}h) — ${creds}`, { important: true });
       onOpenChange(false);
       setUsername(genUser());
       setPassword(genPass());
@@ -3651,11 +3767,7 @@ function EditDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Pencil className="h-4 w-4 text-primary" /> Edit account{" "}
-            {acc ? (
-              <Badge variant="outline" className="mono">
-                {acc.protocol}
-              </Badge>
-            ) : null}
+            {acc ? <ProtocolBadge protocol={acc.protocol} size="sm" /> : null}
           </DialogTitle>
         </DialogHeader>
         {!acc ? (

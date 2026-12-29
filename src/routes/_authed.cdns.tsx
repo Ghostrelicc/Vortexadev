@@ -11,12 +11,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 
 import { api, type Cdn, type CdnTransport, type CdnXrayProto } from "@/lib/api";
 import { listNodes } from "@/lib/nodes-store";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { CdnsSkeleton } from "@/components/skeletons";
 import { runNodePathAudit, cdnModeDrift, type PathAudit } from "@/lib/node-path-audit";
 import { PageBody, PageHeader } from "@/components/patterns/page";
@@ -112,7 +113,7 @@ function CdnsPage() {
 
   const save = useMutation({
     mutationFn: (c: Partial<Cdn>) => api.cdns.save(c),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["cdns"] }); toast.success("Saved"); setEdit(null); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["cdns"] }); toast.success("Saved", { important: true }); setEdit(null); },
     onError: (e: any) => toast.error(e.message ?? "Save failed"),
   });
   const remove = useMutation({
@@ -122,7 +123,7 @@ function CdnsPage() {
     },
     onError: (e: Error, _v, ctx) => { ctx?.rollback?.(); toast.error(e?.message || "Action failed"); },
     mutationFn: (id: string) => api.cdns.remove(id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["cdns"] }); toast.success("Deleted"); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["cdns"] }); toast.success("Deleted", { important: true }); },
   });
 
   // Derive the current group (single-select). Default xray.
@@ -508,7 +509,7 @@ function AssignedUsers({
           className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-0.5 text-xs hover:border-primary hover:text-primary"
         >
           <span className="font-medium">{u.username}</span>
-          {u.protocol && <span className="mono text-micro uppercase text-muted-foreground">{u.protocol}</span>}
+          {u.protocol && <ProtocolBadge protocol={u.protocol} size="xs" />}
         </Link>
       ))}
       {users.length > limit && (

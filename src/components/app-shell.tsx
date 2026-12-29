@@ -51,7 +51,7 @@ import {
   PANEL_MIRROR_HYDRATED, PANEL_MIRROR_SYNCED,
 } from "@/lib/panel-mirror";
 import { hasWarmPanelState } from "@/lib/panel-storage";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { useRealtime } from "@/hooks/use-realtime";
 
 type NavItem = { to: string; label: string; icon: typeof Users };
@@ -319,14 +319,49 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
     previousPending.current = ids;
   }, [navigate, pending.data, isBasic]);
+  // Open server-side critical alerts surface once per login as a toast, after
+  // the alerts query lands. Earlier sessions already toasted the same ids, so
+  // a page refresh does not repeat it; new criticals arriving while the panel
+  // is open still toast below.
+  const LOGIN_ALERT_TOAST_KEY = "ui:alert-toast-seen:v1";
+  const loginCriticalSeen = useRef<Set<string> | null>(null);
+  const readLoginCriticalSeen = (): Set<string> => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LOGIN_ALERT_TOAST_KEY) || "[]");
+      return new Set(Array.isArray(raw) ? (raw as string[]) : []);
+    } catch { return new Set(); }
+  };
   const previousCritical = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (!alertQuery.data) return;
     const critical = alertQuery.data.filter(a => !a.acknowledged && a.level === "critical");
+    if (loginCriticalSeen.current === null) {
+      // First alerts response after the shell mounts (login / hard reload).
+      const seenBefore = readLoginCriticalSeen();
+      const freshForLogin = critical.filter(a => !seenBefore.has(a.id));
+      if (freshForLogin.length) {
+        toast.error(
+          freshForLogin.length === 1
+            ? "🚨 " + (freshForLogin[0].source || "System alert")
+            : "🚨 " + freshForLogin.length + " critical alerts",
+          {
+            id: "critical-alerts", important: true, inbox: false,
+            description: freshForLogin.slice(0, 3).map(a => a.message).join("\n"),
+            action: { label: "Review", onClick: () => void navigate({ to: "/alerts" }) },
+          },
+        );
+      }
+      try {
+        localStorage.setItem(LOGIN_ALERT_TOAST_KEY, JSON.stringify([...new Set([...seenBefore, ...critical.map(a => a.id)])].slice(-200)));
+      } catch { /* quota */ }
+      loginCriticalSeen.current = new Set(critical.map(a => a.id));
+      previousCritical.current = new Set(critical.map(a => a.id));
+      return;
+    }
     const incoming = critical.filter(a => !previousCritical.current?.has(a.id));
-    if (previousCritical.current && incoming.length) {
+    if (incoming.length) {
       toast.error(incoming.length === 1 ? "🚨 " + (incoming[0].source || "System alert") : "🚨 " + incoming.length + " critical alerts", {
-        id: "critical-alerts", description: incoming[0].message,
+        id: "critical-alerts", important: true, inbox: false, description: incoming[0].message,
         action: { label: "Review", onClick: () => void navigate({ to: "/alerts" }) },
       });
     }
@@ -342,7 +377,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       await qc.cancelQueries();
       qc.clear();
       clearSessionCache();
-      toast.success("Signed out");
       navigate({ to: "/login", replace: true });
     },
   });
@@ -421,7 +455,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       const { url } = await api.accounts.subscriptionUrl(account.id);
       if (!url) throw new Error("No subscription URL");
       await navigator.clipboard.writeText(url);
-      toast.success(`Subscription link copied${account.username ? ` · ${account.username}` : ""}`);
+      toast.success(`Subscription link copied${account.username ? ` · ${account.username}` : ""}`, { important: true });
     } catch {
       toast.error("Couldn't copy the subscription link");
     }
@@ -890,7 +924,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   size="icon-sm"
                   className="hidden h-8 w-8 text-muted-foreground hover:text-foreground sm:inline-flex"
                   onClick={() => void install().then((outcome) => {
-                    if (outcome === "accepted") toast.success(t("App installed"));
+                    if (outcome === "accepted") toast.success(t("App installed"), { important: true });
                   })}
                   aria-label={t("Install app")}
                   title={t("Install app")}

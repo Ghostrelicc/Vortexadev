@@ -6,9 +6,11 @@ export const GLOBAL_XRAY_SETTINGS_KEY = "globalXray.v1";
 
 export type GlobalSniffingMode = "auto" | "on" | "off";
 export type TrafficShape = { afterBytes: number; bytesPerSec: number; burstBytesPerSec: number };
+export const CUSTOM_SOCKOPT_SYSTEMS = ["bool", "linux", "windows", "darwin"] as const;
+export const CUSTOM_SOCKOPT_NETWORKS = ["tcp", "udp", "tcp4", "tcp6", "udp4", "udp6"] as const;
 export type CustomSockoptEntry = {
-  system?: boolean;
-  network?: "tcp" | "udp";
+  system?: boolean | "linux" | "windows" | "darwin";
+  network?: "tcp" | "udp" | "tcp4" | "tcp6" | "udp4" | "udp6";
   type?: "int" | "str";
   level: number;
   opt: number;
@@ -162,8 +164,11 @@ export function cleanCustomSockopt(value: unknown): CustomSockoptEntry[] {
       normalized = text;
     }
     const entry: CustomSockoptEntry = { level, opt, type: kind, value: normalized };
-    if (row.system === true) entry.system = true;
-    if (row.network === "tcp" || row.network === "udp") entry.network = row.network;
+    if (row.system === true || (typeof row.system === "string" && (CUSTOM_SOCKOPT_SYSTEMS as readonly string[]).includes(row.system)))
+      entry.system = row.system as CustomSockoptEntry["system"];
+    else if (row.system === false) entry.system = false;
+    if (typeof row.network === "string" && (CUSTOM_SOCKOPT_NETWORKS as readonly string[]).includes(row.network))
+      entry.network = row.network as CustomSockoptEntry["network"];
     out.push(entry);
     if (out.length >= 16) break;
   }

@@ -12,11 +12,12 @@ import { EmptyState } from "@/components/patterns/empty-state";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api, formatDateTime, formatMoney, type Invoice, type Account } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 export type Track = "money" | "prepaid" | "points";
@@ -648,7 +649,7 @@ export function InvoiceDialog({
 }: { invoice: Invoice | null; onClose: () => void; userMap: Map<string, WalletUser> }) {
   const send = useMutation({
     mutationFn: (via: "email" | "telegram") => api.invoices.send(invoice!.id, via),
-    onSuccess: (_r, via) => toast.success(`Invoice sent via ${via}`),
+    onSuccess: (_r, via) => toast.success(`Invoice sent via ${via}`, { important: true }),
     onError: (e: any) => toast.error(e?.message || "Failed to send invoice"),
   });
   const bu = invoice?.telegramId ? userMap.get(invoice.telegramId) : undefined;
@@ -809,7 +810,7 @@ export function ExportButtons({
       });
       XLSX.utils.book_append_sheet(wb, ws, "Transactions");
       XLSX.writeFile(wb, `${filename}.xlsx`);
-      toast.success(`Exported ${data.length} rows to XLSX`);
+      toast.success(`Exported ${data.length} rows to XLSX`, { important: true });
     } catch (e: any) {
       toast.error(`XLSX export failed: ${e?.message || e}`);
     }
@@ -872,7 +873,7 @@ export function ExportButtons({
           </body>
         </html>`);
       printable.document.close();
-      toast.success(`Opened ${rows.length} rows for PDF export`);
+      toast.success(`Opened ${rows.length} rows for PDF export`, { important: true });
     } catch (e: any) {
       toast.error(`PDF export failed: ${e?.message || e}`);
     }
@@ -1110,7 +1111,7 @@ export function PlanExpiryCard({
                       ) : <span className="text-xs text-muted-foreground">—</span>}
                     </TableCell>
                     <TableCell className="text-xs">{a.planId || a.username}</TableCell>
-                    <TableCell className="mono text-xs text-muted-foreground">{a.protocol}</TableCell>
+                    <TableCell><ProtocolBadge protocol={a.protocol} size="xs" /></TableCell>
                     <TableCell className="mono text-xs">{a.createdAt ? formatDateTime(a.createdAt) : "—"}</TableCell>
                     <TableCell className="mono text-xs">{a.expiresAt ? formatDateTime(a.expiresAt) : "—"}</TableCell>
                     <TableCell>

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import { Download, KeyRound, QrCode, SlidersHorizontal } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { api, type WgClientOptions, type WireguardConfig } from "@/lib/api";
 import { WgClientOptionsFields } from "@/components/accounts/wg-client-options";
 import { compactWgOptions, wgOptionsError } from "@/lib/wg-options";
@@ -112,7 +112,7 @@ function WireguardAccountSettings({
     mutationFn: () => api.accounts.update(accountId, { wgSettings: compactWgOptions(v) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["accounts", accountId] });
-      toast.success("Connection settings saved", { description: "Send the customer the new config." });
+      toast.success("Connection settings saved", { description: "Send the customer the new config." , important: true });
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Could not save"),
   });

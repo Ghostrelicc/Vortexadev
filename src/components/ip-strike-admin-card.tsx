@@ -10,7 +10,7 @@ import { ShieldAlert, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { SectionCard } from "@/components/patterns/section-card";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { useIpStrikesQuery, ipStrikesQueryKey } from "@/lib/panel-queries";
 
 
@@ -48,7 +48,7 @@ export function IpStrikeAdminCard() {
           body: JSON.stringify(body),
         });
         const data = (await res.json()) as { ok?: boolean; error?: string };
-        if (data?.ok) toast.success(ok);
+        if (data?.ok) toast.success(ok, { important: true });
         else toast.error(data?.error ?? "Action failed");
         await load();
       } catch {

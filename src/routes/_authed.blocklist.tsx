@@ -7,7 +7,7 @@ import { useNodes } from "@/lib/nodes-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { PageBody, PageHeader } from "@/components/patterns/page";
 import { CardHeaderRow } from "@/components/patterns/card-header";
 import { EmptyState } from "@/components/patterns/empty-state";
@@ -104,7 +104,7 @@ function BlocklistPage() {
     onSuccess: (res) => {
       if (isGlobal) qc.setQueryData(["blocklist"], res);
       setInput("");
-      toast.success(isGlobal ? "Blocked on all nodes" : "Blocked on this node");
+      toast.success(isGlobal ? "Blocked on all nodes" : "Blocked on this node", { important: true });
     },
     onError: (e: Error) => toast.error(e?.message || "Failed to update"),
   });
@@ -116,7 +116,7 @@ function BlocklistPage() {
     },
     onSuccess: (res) => {
       if (isGlobal) qc.setQueryData(["blocklist"], res);
-      toast.success("Domain unblocked");
+      toast.success("Domain unblocked", { important: true });
     },
     onError: (e: Error) => toast.error(e?.message || "Action failed"),
   });
@@ -128,7 +128,7 @@ function BlocklistPage() {
     },
     onSuccess: (res, list) => {
       if (isGlobal) qc.setQueryData(["blocklist"], res);
-      toast.success(`Added ${list.length} domains`);
+      toast.success(`Added ${list.length} domains`, { important: true });
     },
     onError: (e: Error) => toast.error(e?.message || "Action failed"),
   });

@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { api, Outbound, OutboundPolicy } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 
 export function useNodeOutboundPolicy(nodeId?: string) {
   const [policy, setPolicy] = useState<OutboundPolicy | null>(null);
@@ -37,7 +37,7 @@ export function useNodeOutboundPolicy(nodeId?: string) {
         byProtocol: updates.byProtocol !== undefined ? updates.byProtocol : policy.byProtocol,
       });
       setPolicy(newPolicy);
-      toast.success("Node outbound policy updated");
+      toast.success("Node outbound policy updated", { important: true });
     } catch (e) {
       toast.error("Failed to update node outbound policy");
       throw e;

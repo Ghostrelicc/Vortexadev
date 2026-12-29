@@ -67,6 +67,7 @@ import { Input } from "@/components/ui/input";
 import { NumberField } from "@/components/ui/number-field";
 import { Label } from "@/components/ui/label";
 import { Badge, StatusChip, type ChipStatus } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import { cn } from "@/lib/utils";
 
 import { Textarea } from "@/components/ui/textarea";
@@ -76,7 +77,6 @@ import {
   api,
   formatBytes,
   formatRemaining,
-  PROTOCOL_LABELS,
   isWgProtocol,
   isNodeOnlyProtocol,
   XRAY_TRANSPORTS,
@@ -139,7 +139,7 @@ import {
   OFFLINE_GRACE_MS,
 } from "@/lib/user-presence-store";
 
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
   ResponsiveContainer,
   AreaChart,
@@ -419,7 +419,7 @@ function AccountDetail() {
       qc.invalidateQueries({ queryKey: ["accounts"] });
       qc.invalidateQueries({ queryKey: ["purchased-accounts"] });
       navigate({ to: "/accounts" });
-      toast.success("Account deleted · node cleanup running");
+      toast.success("Account deleted · node cleanup running", { important: true });
       if (result.retainedPurchase) {
         void import("@/lib/nodes-store").then(({ syncAccountToNodes }) => syncAccountToNodes(id, { instant: true }));
         return;
@@ -454,7 +454,7 @@ function AccountDetail() {
         reason: cancelReason || "Admin cancellation",
       }),
     onSuccess: (res: any) => {
-      toast.success(res.refunded ? "Subscription cancelled and one prepaid credit refunded" : "Subscription cancelled");
+      toast.success(res.refunded ? "Subscription cancelled and one prepaid credit refunded" : "Subscription cancelled", { important: true });
 
       qc.invalidateQueries({ queryKey: ["accounts"] });
       setCancelOpen(false);
@@ -465,14 +465,14 @@ function AccountDetail() {
   const sendTg = useMutation({
     onError: (e: Error) => toast.error(e?.message || "Action failed"),
     mutationFn: () => api.accounts.sendTelegram(id),
-    onSuccess: () => toast.success("Config sent via Telegram"),
+    onSuccess: () => toast.success("Config sent via Telegram", { important: true }),
   });
   const repair = useMutation({
     mutationFn: () => api.accounts.repair(id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["account-detail", routeKey] });
       qc.invalidateQueries({ queryKey: ["accounts"] });
-      toast.success("SSH account repaired");
+      toast.success("SSH account repaired", { important: true });
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -499,7 +499,7 @@ function AccountDetail() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["account-detail", routeKey] });
       qc.invalidateQueries({ queryKey: ["accounts"] });
-      toast.success("Traffic reset on the panel and every node");
+      toast.success("Traffic reset on the panel and every node", { important: true });
     },
 
     onError: (e: Error) => toast.error(e.message),
@@ -853,11 +853,7 @@ function AccountDetail() {
         {(() => {
           const isXray = ["vless", "vmess", "trojan"].includes(data.protocol);
           if (!isXray) {
-            return (
-              <Badge variant="outline" size="sm" className="mono whitespace-nowrap">
-                {PROTOCOL_LABELS[data.protocol]}
-              </Badge>
-            );
+            return <ProtocolBadge protocol={data.protocol} size="sm" />;
           }
           const found = new Set<string>();
           for (const p of profiles) {
@@ -866,9 +862,7 @@ function AccountDetail() {
           }
           if (found.size === 0) found.add(data.protocol.toUpperCase());
           return Array.from(found).map((proto) => (
-            <Badge key={proto} variant="outline" size="sm" className="mono">
-              {proto}
-            </Badge>
+            <ProtocolBadge key={proto} protocol={proto} size="sm" />
           ));
         })()}
         {(() => {
@@ -1527,7 +1521,7 @@ function AccountDetail() {
             title="Details"
             subtitle={
               <CardHeaderHint>
-                {PROTOCOL_LABELS[data.protocol]} · {data.id}
+                <ProtocolBadge protocol={data.protocol} size="xs" /> · {data.id}
               </CardHeaderHint>
             }
           >
@@ -2539,7 +2533,7 @@ function OutboundPicker({ accountId, protocol, nodeIds }: { accountId: string; p
       saveNodeOutbound(accountId, nodeId, outboundId, nodes.find((node) => node.id === nodeId)?.uuid),
     onSuccess: (scopes, { nodeId }) => {
       qc.setQueryData(["account-outbounds"], scopes);
-      toast.success("Outbound preference saved");
+      toast.success("Outbound preference saved", { important: true });
       const node = nodes.find((entry) => entry.id === nodeId);
       if (!node) return;
       void import("@/lib/nodes-store").then(async ({ pushNodeUsers }) => {
@@ -2888,7 +2882,7 @@ function SubscriptionCard({
   const rotate = useMutation({
     mutationFn: () => api.accounts.rotateSubscription(accountId),
     onSuccess: () => {
-      toast.success("Subscription link rotated");
+      toast.success("Subscription link rotated", { important: true });
       qc.invalidateQueries({ queryKey: ["sub", accountId] });
     },
     onError: (e: any) => toast.error(e?.message || "Failed to rotate"),
@@ -2929,7 +2923,7 @@ function SubscriptionCard({
           >
             {online ? (
               <>
-                <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                <span className="h-1.5 w-1.5 rounded-full bg-success online-dot-glow" />
                 Connected
               </>
             ) : (

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Terminal } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { api } from "@/lib/api";
 import { stripAttribution, withAttribution } from "@/lib/brand";
 import { SERVER_BANNER_BLOCK, SERVER_MESSAGE_BLOCK } from "@/lib/ssh-banner-defaults";
@@ -88,7 +88,7 @@ export function SshMessagesCard() {
               sshServerMessageEnabled: saved.sshServerMessageEnabled,
             }),
       }));
-      toast.success(which === "banner" ? "SSH banner saved" : "Server message saved");
+      toast.success(which === "banner" ? "SSH banner saved" : "Server message saved", { important: true });
     },
   });
 

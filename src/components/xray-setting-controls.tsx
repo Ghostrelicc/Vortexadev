@@ -8,8 +8,8 @@ type Direction = keyof TransportObjects;
 type Field = { path: string[]; rule: unknown[] };
 const directions: Record<Direction, string> = { shared: "Both ends", inbound: "Node listener", outbound: "Client export" };
 const nested = new Set(["sockopt", "tlsSettings", "realitySettings", "h2Params", "xmux", "happyEyeballs", "limitFallbackUpload", "limitFallbackDownload"]);
-const scalar = new Set(["bool", "int", "enum", "text", "path", "range", "token", "authority", "hostname"]);
-const structured = new Set(["list", "headers", "rawHeaders", "object"]);
+const scalar = new Set(["bool", "int", "enum", "text", "path", "range", "token", "authority", "hostname", "boolint"]);
+const structured = new Set(["list", "headers", "rawHeaders", "object", "json"]);
 const labels: Record<string, string> = {
   sockopt: "Socket",
   tlsSettings: "TLS",
@@ -59,6 +59,28 @@ const labels: Record<string, string> = {
   alpn: "ALPN",
   useSystemCA: "Use system CA",
   addressPortStrategy: "Address/port strategy",
+  finalmask: "FinalMask",
+  externalProxy: "External proxy fronts",
+  quicParams: "QUIC parameters",
+  echSockopt: "ECH socket",
+  echServerKeys: "ECH server keys",
+  settings: "Client settings",
+  system: "System",
+  network: "Network",
+  dest: "Destination",
+  port: "Port",
+  remark: "Remark",
+  fingerprint: "Fingerprint",
+  vlessRoute: "VLESS route",
+  allowInsecure: "Allow insecure",
+  forceTls: "Force TLS",
+  udp: "UDP masks",
+  tcp: "TCP masks",
+  type: "Type",
+  field: "Field",
+  opt: "Option",
+  level: "Level",
+  value: "Value",
 };
 const labelFor = (key: string) => labels[key] ?? key.replaceAll("_", " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (head) => head.toUpperCase());
 type Settings = Record<string, unknown>;
@@ -113,6 +135,18 @@ function ScalarControl({ kind, rule, value, onChange }: {
       <option value="">Default</option>
       {choices.map((item) => <option key={String(item)} value={String(item)}>{item === true ? "On" : item === false ? "Off" : String(item)}</option>)}
     </select>;
+  }
+  if (kind === "boolint") {
+    return <Input className="bg-background font-mono" type="text" placeholder="Default / on / off / seconds"
+      value={value === undefined ? "" : String(value)}
+      onChange={(event) => {
+        const text = event.target.value.trim();
+        if (!text) onChange(undefined);
+        else if (["true", "on"].includes(text.toLowerCase())) onChange(true);
+        else if (["false", "off"].includes(text.toLowerCase())) onChange(false);
+        else if (/^\d+$/.test(text)) onChange(Number(text));
+        else onChange(text);
+      }} />;
   }
   return <Input className="bg-background font-mono" type={kind === "int" ? "number" : "text"}
     min={kind === "int" ? Number(min) : undefined} max={kind === "int" ? Number(max) : undefined}

@@ -23,13 +23,14 @@ import {
   RotateCcw,
   RefreshCw,
 } from "lucide-react";
-import { api, PROTOCOL_LABELS, type Outbound } from "@/lib/api";
+import { api, type Outbound } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   listNodes,
@@ -195,7 +196,7 @@ function XrayRuleSets({ node }: { node: NodeRow | null }) {
         .filter((row) => row.status !== "disabled");
       setLastSync({ at: Date.now(), nodes: targets });
       for (const target of targets) syncPolicyToNodes(target.id);
-      toast.success(targets.length ? "Rule set saved. Node sync queued." : "Rule set saved.");
+      toast.success(targets.length ? "Rule set saved. Node sync queued." : "Rule set saved.", { important: true });
     },
     onError: (error) => toast.error(error.message),
   });
@@ -455,7 +456,7 @@ function PortsPanel({ node }: { node: NodeRow | null }) {
       }
       qc.setQueryData(["routing", "ports"], res);
       syncPolicyToNodes();
-      toast.success("Firewall updated");
+      toast.success("Firewall updated", { important: true });
     },
     onError: (e: any) => toast.error(e?.message || "Failed to update"),
   });
@@ -482,7 +483,7 @@ function PortsPanel({ node }: { node: NodeRow | null }) {
     if (!node) return;
     setNodePorts(node.id, null);
     setTick((t) => t + 1);
-    toast.success(`Reverted ${node.tag || node.id} to global`);
+    toast.success(`Reverted ${node.tag || node.id} to global`, { important: true });
   };
 
   return (
@@ -670,7 +671,7 @@ function DnsPanel({ node }: { node: NodeRow | null }) {
       }
       qc.setQueryData(["routing", "dns"], { ...data, ...res });
       syncPolicyToNodes();
-      toast.success("DNS applied");
+      toast.success("DNS applied", { important: true });
     },
     onError: (e: any) => toast.error(e?.message || "Failed to update"),
   });
@@ -679,7 +680,7 @@ function DnsPanel({ node }: { node: NodeRow | null }) {
     if (!node) return;
     setNodeDns(node.id, null);
     setTick((t) => t + 1);
-    toast.success(`Reverted ${node.tag || node.id} to global`);
+    toast.success(`Reverted ${node.tag || node.id} to global`, { important: true });
   };
 
   return (
@@ -814,11 +815,9 @@ function OutboundsPanel({ node }: { node: NodeRow | null }) {
       qc.invalidateQueries({ queryKey: ["outbounds"] });
       qc.invalidateQueries({ queryKey: ["accounts"] });
       qc.invalidateQueries({ queryKey: ["accounts", "all"] });
-      toast.success(
-        affected
+      toast.success(affected
           ? `Outbound removed · ${affected} user${affected === 1 ? "" : "s"} returned to node defaults`
-          : "Outbound removed",
-      );
+          : "Outbound removed", { important: true });
     },
   });
   const installWarp = useMutation({
@@ -830,7 +829,7 @@ function OutboundsPanel({ node }: { node: NodeRow | null }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["outbounds"] });
       syncPolicyToNodes(node?.id);
-      toast.success(`WARP profile registered for ${node?.tag || node?.id}`);
+      toast.success(`WARP profile registered for ${node?.tag || node?.id}`, { important: true });
     },
     onError: (e: any) => toast.error(e?.message || "Outbound install failed", { duration: 10000 }),
   });
@@ -840,7 +839,7 @@ function OutboundsPanel({ node }: { node: NodeRow | null }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["outbounds"] });
       syncPolicyToNodes(node?.id);
-      toast.success("WARP identity regenerated");
+      toast.success("WARP identity regenerated", { important: true });
     },
     onError: (e: any) =>
       toast.error(e?.message || "WARP key regeneration failed", { duration: 10000 }),
@@ -852,7 +851,7 @@ function OutboundsPanel({ node }: { node: NodeRow | null }) {
     if (!node) return;
     setNodePolicy(node.id, null);
     forcePolicyTick((t) => t + 1);
-    toast.success(`Reverted ${node.tag || node.id} policy to global`);
+    toast.success(`Reverted ${node.tag || node.id} policy to global`, { important: true });
   };
 
   const visibleOuts = outs.filter((outbound) => {
@@ -1148,7 +1147,7 @@ function OutboundPolicyCard({ outbounds, node }: { outbounds: Outbound[]; node: 
       }
       qc.invalidateQueries({ queryKey: ["outbound-policy"] });
       syncPolicyToNodes();
-      toast.success("Routing policy applied");
+      toast.success("Routing policy applied", { important: true });
     },
     onError: (e: any) => toast.error(e?.message || "Save failed"),
   });
@@ -1312,7 +1311,7 @@ function AddOutboundDialog({
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["outbounds"] });
-      toast.success("Outbound saved");
+      toast.success("Outbound saved", { important: true });
       onClose();
     },
     onError: (e: any) => toast.error(e?.message || "Failed to save"),
@@ -1433,7 +1432,7 @@ function TorrentBlockCard({ node }: { node: NodeRow | null }) {
       }
       qc.setQueryData(["routing", "torrent"], res);
       syncPolicyToNodes();
-      toast.success(res.block ? "Torrents blocked on every server without its own setting" : "Torrents allowed on every server without its own setting");
+      toast.success(res.block ? "Torrents blocked on every server without its own setting" : "Torrents allowed on every server without its own setting", { important: true });
     },
     onError: (e: any) => toast.error(e?.message || "Failed to update"),
   });
@@ -1443,7 +1442,7 @@ function TorrentBlockCard({ node }: { node: NodeRow | null }) {
     setNodeTorrent(node.id, null);
     setTick((t) => t + 1);
     void syncRoutingToAgent(node.id, () => syncPolicyToNodes(node.id));
-    toast.success(`${node.tag || node.id} now follows the panel setting`);
+    toast.success(`${node.tag || node.id} now follows the panel setting`, { important: true });
   };
 
   return (
@@ -1602,12 +1601,7 @@ function PerUserAssignments({ outbounds, node }: { outbounds: Outbound[]; node: 
                     >
                       {a.username || a.id}
                     </Link>
-                    <Badge
-                      variant="outline"
-                      className="text-micro text-muted-foreground"
-                    >
-                      {PROTOCOL_LABELS[a.protocol] ?? a.protocol}
-                    </Badge>
+                    <ProtocolBadge protocol={a.protocol} size="xs" />
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
                     {serving ? `${flagFor(serving.country)} ${serving.tag || serving.id}` : nodeId}

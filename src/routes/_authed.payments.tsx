@@ -18,7 +18,7 @@ import { CardHeaderHint, CardHeaderRow } from "@/components/patterns/card-header
 import { SavedViewsMenu } from "@/components/saved-views";
 import { setDensity, useUiPrefs } from "@/lib/ui-prefs";
 import { api, formatDateTime, formatMoney, type Payment } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { PageBody, PageHeader, GRID_3 } from "@/components/patterns/page";
 import { StatCard } from "@/components/patterns/stat-card";
 import { EmptyState } from "@/components/patterns/empty-state";
@@ -97,7 +97,7 @@ function PaymentsPage() {
   const approve = useMutation({
     mutationFn: (id: string) => api.payments.decide(id, "approved"),
     onError: (e: Error) => toast.error(e?.message || "Approve failed — the account was NOT provisioned"),
-    onSuccess: () => { invalidatePayments(); toast.success("Approved — account provisioned"); },
+    onSuccess: () => { invalidatePayments(); toast.success("Approved — account provisioned", { important: true }); },
   });
   const bulkApprove = useMutation({
     mutationFn: async (ids: string[]) => {
@@ -107,7 +107,7 @@ function PaymentsPage() {
     onSuccess: (count) => {
       invalidatePayments();
       setSelected({});
-      toast.success(`Approved ${count} payment${count === 1 ? "" : "s"}`);
+      toast.success(`Approved ${count} payment${count === 1 ? "" : "s"}`, { important: true });
     },
     onError: (e: Error) => {
       invalidatePayments();
@@ -125,7 +125,7 @@ function PaymentsPage() {
     },
     onSuccess: (r) => {
       invalidatePayments();
-      toast.success(`Approval revoked${r?.removed?.length ? ` — removed ${r.removed.length} account(s)` : ""}`);
+      toast.success(`Approval revoked${r?.removed?.length ? ` — removed ${r.removed.length} account(s)` : ""}`, { important: true });
     },
     onError: (e: Error) => { if (e.message !== "__cancelled__") toast.error(e.message || "Could not revoke"); },
   });
@@ -145,7 +145,7 @@ function PaymentsPage() {
         mode === "reject" ? "Rejected — user notified via bot"
         : mode === "hold" ? "On hold — user notified via bot"
         : "Message sent to user"
-      );
+      , { important: true });
       setActive(null); setReason("");
     },
     onError: (e: Error) => toast.error(e.message || "Failed"),

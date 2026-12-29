@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { toast } from "sonner";
+import { pushInboxEntry } from "@/lib/notification-store";
 import {
   inQuietHours,
   notifyBrowser,
@@ -167,9 +167,17 @@ export function useAlertRuleEngine() {
         for (const incident of fresh) {
           if (quiet) continue;
           if (settings.toasts) {
-            const opts = { description: incident.detail, duration: 9000 };
-            if (incident.severity === "critical") toast.error(incident.message, opts);
-            else toast.warning(incident.message, opts);
+            // Rule incidents land in the notification inbox with severity
+            // instead of interrupting the admin with a side toast.
+            pushInboxEntry({
+              id: `rule:${incident.id}`,
+              severity: incident.severity,
+              title: incident.message,
+              detail: incident.detail,
+              source: "Alert rule",
+              at: incident.at,
+              href: "/alerts",
+            });
           }
           if (settings.browserNotifications) notifyBrowser(incident.message, incident.detail);
           if (settings.telegram) {

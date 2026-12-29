@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, Suspense } from "react";
 import type { ReactNode } from "react";
 import { CountryFlag } from "@/components/ui/country-flag";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { api, formatBytes, formatDate, formatDateTime, formatMoney } from "@/lib/api";
 import { exportBusinessWorkbook } from "@/lib/business-export";
 import { accountUsedBytes, useNodeUserTotals } from "@/lib/node-user-usage-store";
@@ -73,14 +73,16 @@ import type { WalletTxn, PerUserWallet } from "@/components/users/shared";
  * per-track breakdown. */
 
 export const Route = createFileRoute("/_authed/users")({
-  head: () => ({ meta: [
-{ title: "Telegram Users — ReignovaX VPN" },
-{ name: "description", content: "Manage Telegram customers in ReignovaX VPN." },
-{ property: "og:title", content: "Telegram Users — ReignovaX VPN" },
-{ property: "og:description", content: "Manage Telegram customers in ReignovaX VPN." },
-{ property: "og:type", content: "website" },
-{ name: "twitter:card", content: "summary" }
-] }),
+  head: () => ({
+    meta: [
+      { title: "Telegram Users — ReignovaX VPN" },
+      { name: "description", content: "Manage Telegram customers in ReignovaX VPN." },
+      { property: "og:title", content: "Telegram Users — ReignovaX VPN" },
+      { property: "og:description", content: "Manage Telegram customers in ReignovaX VPN." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
+  }),
   validateSearch: (s: Record<string, unknown>) => ({
     tg: typeof s.tg === "string" ? s.tg : undefined,
   }),
@@ -374,7 +376,10 @@ function UsersPage() {
       couponPrepaid = 0,
       giftCodePoints = 0;
     for (const u of users) pts += u.points;
-    let paidTopupSpent = 0, giftedTopupSpent = 0, directPayments = 0, planSales = 0;
+    let paidTopupSpent = 0,
+      giftedTopupSpent = 0,
+      directPayments = 0,
+      planSales = 0;
     for (const p of payments) {
       const src = (p.paidWith || "").toLowerCase();
       const cash = p.funding?.cashCents ?? (src === "manual" || !src ? p.amountCents : 0);
@@ -393,7 +398,6 @@ function UsersPage() {
       couponTopup += w.discountTopupCents;
       couponPrepaid += w.discountPrepaid;
       giftCodePoints += w.giftCodePoints;
-
     }
     return {
       pts,
@@ -416,14 +420,20 @@ function UsersPage() {
 
   const walletFunding = walletSummary?.funding ?? [];
   const formatFunding = (key: "paidCents" | "giftedCents") =>
-    walletFunding.filter((bucket) => bucket[key] > 0).map((bucket) =>
-      new Intl.NumberFormat(undefined, { style: "currency", currency: bucket.currency === "PKR" ? "PKR" : "USD" }).format(bucket[key] / 100)
-    ).join(" · ");
+    walletFunding
+      .filter((bucket) => bucket[key] > 0)
+      .map((bucket) =>
+        new Intl.NumberFormat(undefined, {
+          style: "currency",
+          currency: bucket.currency === "PKR" ? "PKR" : "USD",
+        }).format(bucket[key] / 100),
+      )
+      .join(" · ");
 
   const resetTrial = useMutation({
     mutationFn: (id: string) => api.users.resetTrial(id),
     onSuccess: () => {
-      toast.success("Trial reset allowed");
+      toast.success("Trial reset allowed", { important: true });
       qc.invalidateQueries({ queryKey: ["users"] });
     },
     onError: (e: Error) => toast.error(e.message),
@@ -433,7 +443,7 @@ function UsersPage() {
     mutationFn: ({ id, reason }: { id: string; reason: string }) =>
       (api.users as any).block(id, reason),
     onSuccess: () => {
-      toast.success("User blocked from bot");
+      toast.success("User blocked from bot", { important: true });
       qc.invalidateQueries({ queryKey: ["users"] });
       setBlockDialog(null);
       setBlockReasonInput("");
@@ -443,7 +453,7 @@ function UsersPage() {
   const unblockMut = useMutation({
     mutationFn: (id: string) => api.users.unblock(id),
     onSuccess: () => {
-      toast.success("User unblocked");
+      toast.success("User unblocked", { important: true });
       qc.invalidateQueries({ queryKey: ["users"] });
     },
     onError: (e: Error) => toast.error(e.message),
@@ -514,6 +524,7 @@ function UsersPage() {
     onSuccess: () => {
       toast.success(
         `${grant.mode === "deduct" ? "Deducted" : "Credited"} ${grant.track} for ${grantTarget?.telegramName || grantTarget?.telegramId}`,
+        { important: true },
       );
       qc.invalidateQueries({ queryKey: ["users"] });
       qc.invalidateQueries({ queryKey: ["wallet-summary"] });
@@ -535,6 +546,7 @@ function UsersPage() {
     onSuccess: () => {
       toast.success(
         `Message sent to ${dmTarget?.telegramName || dmTarget?.telegramId} — reply lands in the ticket queue.`,
+        { important: true },
       );
       setDmOpen(false);
       setDmText("");
@@ -574,7 +586,9 @@ function UsersPage() {
     },
     onSuccess: (input) => {
       const label = input.track === "money" ? "top-up" : "points";
-      toast.success(`${input.mode === "deduct" ? "Deducted" : "Added"} ${input.amount} ${label}`);
+      toast.success(`${input.mode === "deduct" ? "Deducted" : "Added"} ${input.amount} ${label}`, {
+        important: true,
+      });
       qc.invalidateQueries({ queryKey: ["users"] });
       qc.invalidateQueries({ queryKey: ["wallet-summary"] });
       qc.invalidateQueries({ queryKey: ["wallet-txns-all"] });
@@ -584,7 +598,7 @@ function UsersPage() {
   });
 
   function copy(text: string, label = "Copied") {
-    navigator.clipboard.writeText(text).then(() => toast.success(label));
+    navigator.clipboard.writeText(text).then(() => toast.success(label, { important: true }));
   }
 
   if (isLoading && !users.length) return <UsersSkeleton />;
@@ -606,7 +620,9 @@ function UsersPage() {
                 onChange={(e) => setQ(e.target.value)}
               />
             </div>
-            <Button variant="outline" size="sm" onClick={() => setGiveawayOpen(true)}>Giveaway</Button>
+            <Button variant="outline" size="sm" onClick={() => setGiveawayOpen(true)}>
+              Giveaway
+            </Button>
             <Button variant="outline" size="sm" onClick={() => setBulkOpen(true)}>
               <Sparkles className="mr-1 h-3.5 w-3.5" /> Bulk actions
             </Button>
@@ -657,8 +673,9 @@ function UsersPage() {
           tone="warning"
           hint={
             <>
-              ≈ {(totals.pts / pointsPerUnit).toLocaleString(undefined, { maximumFractionDigits: 2 })} PKR ·{" "}
-              {(totals.giftCodePoints ?? 0).toLocaleString()} from codes
+              ≈{" "}
+              {(totals.pts / pointsPerUnit).toLocaleString(undefined, { maximumFractionDigits: 2 })}{" "}
+              PKR · {(totals.giftCodePoints ?? 0).toLocaleString()} from codes
             </>
           }
         />
@@ -671,7 +688,8 @@ function UsersPage() {
           hint={
             <>
               <Link
-                to="/wallet-tracks" search={{ tab: "approvals" }}
+                to="/wallet-tracks"
+                search={{ tab: "approvals" }}
                 className="underline decoration-dotted underline-offset-2 hover:text-primary"
               >
                 {walletSummary?.pending?.topup ?? 0} pending
@@ -772,9 +790,7 @@ function UsersPage() {
                 key={u.telegramId}
                 className={cn(
                   "rail transition-colors",
-                  isOpen
-                    ? "rail-primary bg-primary/[0.05]"
-                    : "hover:bg-muted/20",
+                  isOpen ? "rail-primary bg-primary/[0.05]" : "hover:bg-muted/20",
                 )}
               >
                 {/* Compact row. A div, not a button: the "invited by" control
@@ -886,10 +902,7 @@ function UsersPage() {
                     className="focus-ring -mr-1 grid h-7 w-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted/40"
                   >
                     <ChevronDown
-                      className={cn(
-                        "h-4 w-4 transition-transform",
-                        isOpen && "rotate-180",
-                      )}
+                      className={cn("h-4 w-4 transition-transform", isOpen && "rotate-180")}
                     />
                   </button>
                 </div>
@@ -1064,11 +1077,13 @@ function UsersPage() {
                 type="button"
                 size="sm"
                 variant={grant.track === "prepaid" ? "default" : "outline"}
-                onClick={() => setGrant({
-                  ...grant,
-                  track: "prepaid",
-                  planId: grant.planId || (plans as Plan[])[0]?.id || "",
-                })}
+                onClick={() =>
+                  setGrant({
+                    ...grant,
+                    track: "prepaid",
+                    planId: grant.planId || (plans as Plan[])[0]?.id || "",
+                  })
+                }
               >
                 <Package className="mr-1 h-3.5 w-3.5" />
                 Prepaid
@@ -1077,8 +1092,7 @@ function UsersPage() {
             {grant.track === "prepaid" && (
               <div className="space-y-1.5">
                 <label className="text-xs font-medium">
-                  Plan{" "}
-                  <span className="text-muted-foreground">(hidden plans are allowed)</span>
+                  Plan <span className="text-muted-foreground">(hidden plans are allowed)</span>
                 </label>
                 <select
                   aria-label="Plan for this credit"
@@ -1089,7 +1103,8 @@ function UsersPage() {
                   <option value="">Select plan…</option>
                   {(plans as Plan[]).map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name}{p.active === false ? " (not on sale)" : ""}
+                      {p.name}
+                      {p.active === false ? " (not on sale)" : ""}
                     </option>
                   ))}
                 </select>
@@ -1121,7 +1136,8 @@ function UsersPage() {
               <label className="text-xs font-medium">
                 {grant.mode === "deduct" ? "Amount to deduct" : "Amount to give"}{" "}
                 <span className="text-muted-foreground">
-                  ({grant.track === "points" ? "points" : grant.track === "money" ? "USD" : "plans"})
+                  ({grant.track === "points" ? "points" : grant.track === "money" ? "USD" : "plans"}
+                  )
                 </span>
               </label>
               <NumberField
@@ -1175,7 +1191,9 @@ function UsersPage() {
             </Button>
             <Button
               onClick={() => doGrant.mutate()}
-              disabled={doGrant.isPending || !grant.amount || (grant.track === "prepaid" && !grant.planId)}
+              disabled={
+                doGrant.isPending || !grant.amount || (grant.track === "prepaid" && !grant.planId)
+              }
               variant={grant.mode === "deduct" ? "destructive" : "default"}
             >
               {grant.mode === "deduct" ? (
@@ -1382,7 +1400,7 @@ function UsersPage() {
                     reason: bulkReason,
                   });
 
-                  toast.success(`Applied to ${targets.length} users`);
+                  toast.success(`Applied to ${targets.length} users`, { important: true });
                   setBulkOpen(false);
                   qc.invalidateQueries({ queryKey: ["users"] });
                   qc.invalidateQueries({ queryKey: ["wallet-summary"] });

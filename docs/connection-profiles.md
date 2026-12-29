@@ -17,7 +17,11 @@ Use **Xray JSON** next to a named account profile to copy its outbound object in
 
 VLESS encryption needs a matching pair on the listener and in its links. Generate it on the profile’s node, choose an online node for a global profile, or enter an existing pair.
 
-Dedicated TCP TLS and REALITY profiles support FinalMask in **Advanced Xray JSON**. Use a shared.finalmask TCP Sudoku mask when both ends need matching settings. Use outbound.finalmask for client-only fragmentation.
+Dedicated TCP TLS and REALITY profiles support FinalMask in **Advanced Xray JSON**. Use a shared.finalmask TCP Sudoku mask when both ends need matching settings. Use outbound.finalmask for client-only fragmentation. Masks can also sit in common.shared / common.outbound, and TCP masks accept udp and quicParams (hop interval, brutal congestion rates); links automatically drop server-only masks, swap upload/download rates where the client needs them, and mirror legacy singular fragment length/delay values.
+
+externalProxy in common.shared lets one listener advertise several fronting addresses. Each entry produces its own connection profile and share link (with optional forceTls override and VLESS routing value), dialling the configured destination and port; the node keeps the listener-side externalProxy object out of the Xray listener settings.
+
+Additional inbound TLS options include echSockopt and echServerKeys; HTTP/2 and xHTTP profiles expose h2Params, and xHTTP upload methods accept POST, PUT, PATCH, DELETE, OPTIONS, GET and HEAD (with scMaxEachPostBytes up to 2147483647). Socket options now include addressPortStrategy, tcpFastOpen, happyEyeballs, and customSockopt entries with a system selector (bool, linux, windows, darwin) and extended network values (tcp, udp, tcp4, tcp6, udp4, udp6). TCP inbounds accept acceptProxyProtocol.
 
 For a VLESS reverse connection, use the **Reverse proxy** control on a dedicated TCP, WebSocket or xHTTP profile with TLS or REALITY where the transport supports it. Set the destination and loopback port in the advanced JSON and assign exactly one VLESS account per serving node. Copy **Reverse client JSON** from the account, run it on the device that can reach the target service, and use the displayed loopback endpoint from the node.
 

@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { Layers, RefreshCw, Server } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { syncNodeConfigsToAll } from "@/lib/config-sync";
 import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
@@ -46,7 +46,7 @@ function ConfigsPage() {
     const r = await syncNodeConfigsToAll(row, nodes);
     void syncFleetToAgent();
     setSyncing(false);
-    toast.success(`Synced ${r.pushed} config copies from ${row.id}`);
+    toast.success(`Synced ${r.pushed} config copies from ${row.id}`, { important: true });
     if (r.skipped.length) toast.warning(`Could not copy ${r.skipped.join(", ")}. Check the destination’s VPN domain, managed keys, and port or name conflicts.`);
   };
 

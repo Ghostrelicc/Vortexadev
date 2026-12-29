@@ -4,24 +4,42 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
 } from "@/components/ui/select";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
-  AlertCircle, CheckCircle2, Download, Loader2, Package, RefreshCw,
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  Loader2,
+  Package,
+  RefreshCw,
   Server,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import {
-  fetchNodeXrayVersion, installNodeXrayVersion, type NodeRow,
-} from "@/lib/nodes-store";
+import { fetchNodeXrayVersion, installNodeXrayVersion, type NodeRow } from "@/lib/nodes-store";
 import { peekFeed, subscribeFeed, type XrayUpdateInfo } from "@/lib/node-feed";
 import { liveStatusOf } from "@/lib/fleet-math";
 import {
-  compareXrayVersions, normalizeXrayVersion, sortXrayVersions, xrayVersionState,
+  compareXrayVersions,
+  normalizeXrayVersion,
+  sortXrayVersions,
+  xrayVersionState,
 } from "@/lib/xray-version";
 
-const FALLBACK_RELEASES = ["26.3.27", "25.12.31", "25.9.11", "25.6.8", "25.3.6", "24.12.31", "1.8.24"];
+const FALLBACK_RELEASES = [
+  "26.3.27",
+  "25.12.31",
+  "25.9.11",
+  "25.6.8",
+  "25.3.6",
+  "24.12.31",
+  "1.8.24",
+];
 
 type RowState = { state: "working" | "ok" | "error"; detail?: string };
 
@@ -33,7 +51,11 @@ function usableVersion(raw: unknown): string {
 function controllable(row: NodeRow): boolean {
   if (row.status === "disabled") return false;
   if (row.isMaster) return true;
-  return liveStatusOf(row) === "online" && !!row.agentPort && !!(row.panelDomain || row.vpnDomain || row.ip);
+  return (
+    liveStatusOf(row) === "online" &&
+    !!row.agentPort &&
+    !!(row.panelDomain || row.vpnDomain || row.ip)
+  );
 }
 
 async function runLimited<T>(items: T[], limit: number, worker: (item: T) => Promise<void>) {
@@ -136,6 +158,7 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
             failed
               ? `Refreshed; ${failed} node(s) did not report a version`
               : "Xray versions refreshed",
+            { important: true },
           );
         }
       } finally {
@@ -167,7 +190,10 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
   const latest = releases[0] || "";
   const targetVer = normalizeXrayVersion(target);
   const canUpgrade = (row: NodeRow, version: string) =>
-    controllable(row) && !!version && !!currentOf(row) && compareXrayVersions(version, currentOf(row)) >= 0;
+    controllable(row) &&
+    !!version &&
+    !!currentOf(row) &&
+    compareXrayVersions(version, currentOf(row)) >= 0;
 
   const outdatedIds = useMemo(
     () =>
@@ -194,53 +220,50 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
 
   const selectIds = (ids: string[]) => setSelected(new Set(ids));
 
-  const applyOne = useCallback(
-    async (row: NodeRow, version: string): Promise<boolean> => {
-      const want = normalizeXrayVersion(version);
-      if (!want) return false;
-      setRowStates((prev) => ({ ...prev, [row.id]: { state: "working" } }));
-      try {
-        if (row.isMaster) {
-          const res = (await api.xray.upgrade(want)) as {
-            before?: string;
-            after?: string;
-            version?: string;
-          } | null;
-          const after = usableVersion(res?.after ?? res?.version) || want;
-          setMasterVersion(after);
-          setRowStates((prev) => ({
-            ...prev,
-            [row.id]: { state: "ok", detail: `v${after}` },
-          }));
-          return true;
-        }
-        const res = await installNodeXrayVersion(row, want);
-        if (res.ok) {
-          const after = usableVersion(res.after) || want;
-          setNodeVersions((prev) => ({ ...prev, [row.id]: after }));
-          setRowStates((prev) => ({
-            ...prev,
-            [row.id]: { state: "ok", detail: `v${after}` },
-          }));
-          return true;
-        }
-        const after = usableVersion(res.after);
-        if (after) setNodeVersions((prev) => ({ ...prev, [row.id]: after }));
+  const applyOne = useCallback(async (row: NodeRow, version: string): Promise<boolean> => {
+    const want = normalizeXrayVersion(version);
+    if (!want) return false;
+    setRowStates((prev) => ({ ...prev, [row.id]: { state: "working" } }));
+    try {
+      if (row.isMaster) {
+        const res = (await api.xray.upgrade(want)) as {
+          before?: string;
+          after?: string;
+          version?: string;
+        } | null;
+        const after = usableVersion(res?.after ?? res?.version) || want;
+        setMasterVersion(after);
         setRowStates((prev) => ({
           ...prev,
-          [row.id]: { state: "error", detail: res.detail || "failed" },
+          [row.id]: { state: "ok", detail: `v${after}` },
         }));
-        return false;
-      } catch (e) {
-        setRowStates((prev) => ({
-          ...prev,
-          [row.id]: { state: "error", detail: (e as Error).message || "failed" },
-        }));
-        return false;
+        return true;
       }
-    },
-    [],
-  );
+      const res = await installNodeXrayVersion(row, want);
+      if (res.ok) {
+        const after = usableVersion(res.after) || want;
+        setNodeVersions((prev) => ({ ...prev, [row.id]: after }));
+        setRowStates((prev) => ({
+          ...prev,
+          [row.id]: { state: "ok", detail: `v${after}` },
+        }));
+        return true;
+      }
+      const after = usableVersion(res.after);
+      if (after) setNodeVersions((prev) => ({ ...prev, [row.id]: after }));
+      setRowStates((prev) => ({
+        ...prev,
+        [row.id]: { state: "error", detail: res.detail || "failed" },
+      }));
+      return false;
+    } catch (e) {
+      setRowStates((prev) => ({
+        ...prev,
+        [row.id]: { state: "error", detail: (e as Error).message || "failed" },
+      }));
+      return false;
+    }
+  }, []);
 
   const applySelected = async () => {
     if (!targetVer) {
@@ -273,7 +296,7 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
     if (failCount) {
       toast.error(`Xray ${targetVer}: ${okCount} updated, ${failCount} failed`);
     } else {
-      toast.success(`Xray ${targetVer} applied to ${okCount} node(s)`);
+      toast.success(`Xray ${targetVer} applied to ${okCount} node(s)`, { important: true });
     }
   };
 
@@ -295,7 +318,12 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
               latest v{latest}
             </Badge>
           )}
-          <Button size="sm" variant="outline" disabled={loading || busy} onClick={() => void refreshAll()}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={loading || busy}
+            onClick={() => void refreshAll()}
+          >
             <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Refresh versions
           </Button>
@@ -335,7 +363,12 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
         >
           Select all
         </Button>
-        <Button size="sm" variant="ghost" disabled={busy || !selected.size} onClick={() => selectIds([])}>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={busy || !selected.size}
+          onClick={() => selectIds([])}
+        >
           Clear
         </Button>
         <Button
@@ -343,17 +376,19 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
           disabled={busy || loading || !targetVer || !selected.size}
           onClick={() => void applySelected()}
         >
-          {busy
-            ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-            : <Download className="mr-1.5 h-3.5 w-3.5" />}
+          {busy ? (
+            <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Download className="mr-1.5 h-3.5 w-3.5" />
+          )}
           {busy ? "Applying…" : `Apply v${targetVer || "?"} to ${selected.size}`}
         </Button>
       </div>
 
       {busy && (
         <p className="text-caption text-muted-foreground">
-          Installing on selected nodes (up to 4 at a time). A failed build rolls back automatically on
-          that node.
+          Installing on selected nodes (up to 4 at a time). A failed build rolls back automatically
+          on that node.
         </p>
       )}
 
@@ -373,18 +408,27 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
           const rs = rowStates[row.id];
           const isSelected = selected.has(row.id);
           const working = rs?.state === "working" || busy;
-          const stateBadge =
-            !can ? (
-              <Badge variant="neutral" size="xs">{cur ? "Last reported" : "Unavailable"}</Badge>
-            ) : state === "up-to-date" ? (
-              <Badge variant="success" size="xs">up to date</Badge>
-            ) : state === "outdated" ? (
-              <Badge variant="warning" size="xs">update available</Badge>
-            ) : state === "ahead" ? (
-              <Badge variant="info" size="xs">ahead</Badge>
-            ) : (
-              <Badge variant="neutral" size="xs">unknown</Badge>
-            );
+          const stateBadge = !can ? (
+            <Badge variant="neutral" size="xs">
+              {cur ? "Last reported" : "Unavailable"}
+            </Badge>
+          ) : state === "up-to-date" ? (
+            <Badge variant="success" size="xs">
+              up to date
+            </Badge>
+          ) : state === "outdated" ? (
+            <Badge variant="warning" size="xs">
+              update available
+            </Badge>
+          ) : state === "ahead" ? (
+            <Badge variant="info" size="xs">
+              ahead
+            </Badge>
+          ) : (
+            <Badge variant="neutral" size="xs">
+              unknown
+            </Badge>
+          );
           return (
             <div
               key={row.id}
@@ -401,14 +445,28 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Server className="h-3.5 w-3.5 shrink-0 text-primary" />
-                  <span className="mono truncate text-xs font-semibold text-foreground">{row.id}</span>
-                  {row.isMaster && <Badge variant="outline" size="xs">panel master</Badge>}
-                  {row.status === "disabled" && <Badge variant="neutral" size="xs">disabled</Badge>}
+                  <span className="mono truncate text-xs font-semibold text-foreground">
+                    {row.id}
+                  </span>
+                  {row.isMaster && (
+                    <Badge variant="outline" size="xs">
+                      panel master
+                    </Badge>
+                  )}
+                  {row.status === "disabled" && (
+                    <Badge variant="neutral" size="xs">
+                      disabled
+                    </Badge>
+                  )}
                   {!row.isMaster && live === "offline" && (
-                    <Badge variant="destructive" size="xs">offline</Badge>
+                    <Badge variant="destructive" size="xs">
+                      offline
+                    </Badge>
                   )}
                   {!row.isMaster && live === "maintenance" && (
-                    <Badge variant="warning" size="xs">maintenance</Badge>
+                    <Badge variant="warning" size="xs">
+                      maintenance
+                    </Badge>
                   )}
                 </div>
                 {(rs?.detail || !can) && (
@@ -417,7 +475,12 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
                       rs?.state === "error" ? "text-destructive" : "text-muted-foreground"
                     }`}
                   >
-                    {rs?.detail || (row.status === "disabled" ? "Disabled" : live !== "online" ? "Node unavailable" : "Missing node host or agent port")}
+                    {rs?.detail ||
+                      (row.status === "disabled"
+                        ? "Disabled"
+                        : live !== "online"
+                          ? "Node unavailable"
+                          : "Missing node host or agent port")}
                   </p>
                 )}
               </div>
@@ -435,7 +498,11 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
                   variant="outline"
                   disabled={working || !canUpgrade(row, targetVer)}
                   onClick={() => void applyOne(row, targetVer)}
-                  title={canUpgrade(row, targetVer) ? `Install v${targetVer} on ${row.id}` : "Use node details for rollback"}
+                  title={
+                    canUpgrade(row, targetVer)
+                      ? `Install v${targetVer} on ${row.id}`
+                      : "Use node details for rollback"
+                  }
                 >
                   {rs?.state === "working" ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -448,7 +515,9 @@ export function FleetXrayManager({ rows }: { rows: NodeRow[] }) {
           );
         })}
         {!ordered.length && (
-          <p className="px-3 py-6 text-center text-xs text-muted-foreground">No nodes registered yet.</p>
+          <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+            No nodes registered yet.
+          </p>
         )}
       </div>
 

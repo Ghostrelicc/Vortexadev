@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
   Share2, Users, Trophy, Coins, Power, Search, RefreshCw, ExternalLink,
   Gift, ShoppingBag, Sparkles, ShieldAlert, ArrowUpRight, Plus, X,
@@ -19,6 +19,7 @@ import { NumberField } from "@/components/ui/number-field";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
@@ -118,7 +119,7 @@ function ReferralsPage() {
       });
     },
     onSuccess: () => {
-      toast.success("Referral settings saved");
+      toast.success("Referral settings saved", { important: true });
       setForm(null);
       qc.invalidateQueries({ queryKey: ["referrals-overview"] });
       qc.invalidateQueries({ queryKey: ["settings"] });
@@ -523,7 +524,7 @@ function ReferredDialog({ open, onOpenChange, referrer, name, list }: {
                     {u.accounts.map((a) => (
                       <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/40 bg-background/40 px-2 py-1.5 text-xs">
                         <div className="flex items-center gap-2">
-                          <span className="mono rounded border border-border/60 bg-card/60 px-1.5 py-0.5 text-xs">{a.protocol}</span>
+                          <ProtocolBadge protocol={a.protocol} size="xs" />
                           <span className="mono">{a.username}</span>
                           <span className={`mono text-xs ${a.status === "active" ? "text-success" : "text-warning"}`}>{a.status}</span>
                         </div>
@@ -652,7 +653,7 @@ function BotRewardsEditor({ program }: { program: React.ReactNode }) {
   const save = useMutation({
     mutationFn: () => api.bot.save({ welcomeBonus: wb, referralRewards: rr }),
     onSuccess: () => {
-      toast.success("Rewards saved");
+      toast.success("Rewards saved", { important: true });
       setDirty(false);
       qc.invalidateQueries({ queryKey: ["bot"] });
     },

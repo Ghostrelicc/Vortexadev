@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCcw } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { SectionCard } from "@/components/patterns/section-card";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -114,7 +114,7 @@ export function XrayProtocolSettingsCard() {
     },
     onSuccess: async (cleaned) => {
       qc.setQueryData(["global-xray-settings"], { reachable: true, value: cleaned });
-      toast.success("Xray protocol settings saved and pushed to every node");
+      toast.success("Xray protocol settings saved and pushed to every node", { important: true });
     },
     onError: (error: Error) => toast.error(error.message),
   });

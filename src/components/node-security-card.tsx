@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Loader2, Plus, RefreshCw, ShieldCheck, Trash2, X } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { SectionCard } from "@/components/patterns/section-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -81,7 +81,7 @@ export function NodeSecurityCard({ row }: { row: NodeRow }) {
       return false;
     }
     qc.setQueryData(key, body);
-    toast.success(ok);
+    toast.success(ok, { important: true });
     return true;
   };
 
@@ -89,7 +89,7 @@ export function NodeSecurityCard({ row }: { row: NodeRow }) {
     setRotating(true);
     const r = await nodeRpc(row, "agent.rotate_key", {}, { timeoutMs: 60_000 });
     setRotating(false);
-    if (r.ok) toast.success("Node key rotated and confirmed — the old key is no longer accepted");
+    if (r.ok) toast.success("Node key rotated and confirmed — the old key is no longer accepted", { important: true });
     else toast.error(r.detail || "Key rotation did not complete; the old key is still valid");
   };
 

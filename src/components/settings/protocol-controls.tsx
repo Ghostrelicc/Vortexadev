@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { SectionCard } from "@/components/patterns/section-card";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -19,7 +19,7 @@ export function ProtocolListenersCard() {
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["settings"] });
       setDraft(undefined);
-      toast.success("Listener ports saved");
+      toast.success("Listener ports saved", { important: true });
     },
     onError: (error: Error) => toast.error(error.message),
   });
