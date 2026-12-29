@@ -7,7 +7,7 @@ import { CardHeaderRow } from "@/components/patterns/card-header";
 import { EmptyState } from "@/components/patterns/empty-state";
 import type { NodeRow } from "@/lib/nodes-store";
 import { runNodePathAudit, healNodePaths, type PathAudit } from "@/lib/node-path-audit";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { CLIENT_PATH_TABLE } from "@/lib/client-paths";
 
 /**
@@ -35,7 +35,7 @@ export function NodePathAuditCard({ row }: { row: NodeRow }) {
     setHealing(true);
     try {
       const res = await healNodePaths(row);
-      if (res.ok || res.healed) toast.success(res.detail);
+      if (res.ok || res.healed) toast.success(res.detail, { important: true });
       else toast.error(res.detail);
       setAudit(await runNodePathAudit(row));
     } finally {

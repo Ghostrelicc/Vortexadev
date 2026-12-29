@@ -10,6 +10,7 @@ const { common, ...transports } = schema;
 function includeCommon(definition: TransportSchema): TransportSchema {
   return {
     ...definition,
+    shared: { ...common.shared, ...definition.shared },
     inbound: { ...common.inbound, ...definition.inbound },
     outbound: { ...common.outbound, ...definition.outbound },
   };
@@ -44,6 +45,7 @@ export function changedTransportPaths(before: TransportObjects = {}, after: Tran
   }
   return transportOverridePaths(compare(before, after, ""));
 }
+
 
 export function mergeTransportOverrides(base: TransportObjects = {}, local: TransportObjects = {}, overrides: string[]): TransportObjects {
   const result = structuredClone(base);
@@ -96,6 +98,137 @@ function rangeBounds(value: unknown): number[] {
   return [];
 }
 
+const FINALMASK_TCP_TYPES = new Set(["fragment", "sudoku", "header-custom", "xmc", "filter", "proxy-protocol"]);
+const FINALMASK_UDP_TYPES = new Set(["salamander", "mkcp-legacy", "header-custom", "xdns", "xicmp", "noise", "sudoku", "realm", "udphop", "filter", "turn"]);
+const SUDOKU_ASCII = /^(?:prefer[_-])?ascii$/i;
+const MASK_FINGERPRINTS = [
+  "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq",
+  "random", "randomized", "randomizednoalpn", "unsafe",
+  "hellofirefox_148", "hellochrome_131", "hellochrome_133", "hellochrome_155", "hellosafari_26_3",
+];
+const MASK_ALPN = ["h3", "h2", "http/1.1"];
+
+function byteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+function fragmentPackets(value: unknown): boolean {
+  const text = String(value ?? "").trim();
+  if (!text || text === "tlshello") return true;
+  if (!/^\d+(?:-\d+)?$/.test(text)) return false;
+  return Math.min(...text.split("-").map(Number)) > 0;
+}
+
+function fragmentRanges(value: unknown, allowZeroMin: boolean): boolean {
+  if (!Array.isArray(value) || value.length > 128) return false;
+  return value.every((entry, index) => {
+    if (typeof entry !== "string") return false;
+    const text = entry.trim();
+    const match = /^(\d{1,9})(?:-(\d{1,9}))?$/.exec(text);
+    if (!match) return false;
+    const from = Number(match[1]);
+    const to = match[2] === undefined ? from : Number(match[2]);
+    if (to > 65535) return false;
+    return allowZeroMin || index < value.length - 1 || from > 0;
+  });
+}
+
+function validMask(value: unknown, layer: "tcp" | "udp"): boolean {
+  if (!object(value) || typeof value.type !== "string") return false;
+  const types = layer === "tcp" ? FINALMASK_TCP_TYPES : FINALMASK_UDP_TYPES;
+  if (!types.has(value.type)) return false;
+  if (value.settings === undefined) return true;
+  if (!object(value.settings)) return false;
+  const s = value.settings;
+  if (value.type === "sudoku") {
+    const password = String(s.password ?? "");
+    if (byteLength(password) < 12 || byteLength(password) > 128) return false;
+    if (s.ascii !== undefined && s.ascii !== "" && !SUDOKU_ASCII.test(String(s.ascii))) return false;
+    return Number(s.paddingMin ?? 0) <= Number(s.paddingMax ?? 0);
+  }
+  if (layer === "tcp") {
+    if (value.type === "fragment") {
+      if (!fragmentPackets(s.packets)) return false;
+      if (s.lengths !== undefined && !fragmentRanges(s.lengths, false)) return false;
+      if (s.delays !== undefined && !fragmentRanges(s.delays, true)) return false;
+    }
+    return true;
+  }
+  if (value.type === "salamander") {
+    const password = String(s.password ?? "");
+    return byteLength(password) >= 4 && byteLength(password) <= 256;
+  }
+  if (value.type === "noise") {
+    if (s.noise !== undefined && !Array.isArray(s.noise)) return false;
+    if (s.reset !== undefined) {
+      const reset = typeof s.reset === "number" ? String(s.reset) : s.reset;
+      if (typeof reset !== "string" || !/^\d{1,9}(?:-\d{1,9})?$/.test(reset.trim())) return false;
+    }
+    return true;
+  }
+  if (value.type === "udphop") {
+    if (s.mode !== undefined && !["intervalRemote", "perConnRemote", "intervalLocal"].includes(String(s.mode))) return false;
+    if (s.interval !== undefined && !rangeBounds(typeof s.interval === "number" ? String(s.interval) : s.interval).length) return false;
+    return true;
+  }
+  if (value.type === "turn") {
+    if (s.servers !== undefined && !Array.isArray(s.servers)) return false;
+    if (s.timeout !== undefined && !(typeof s.timeout === "number" && s.timeout >= 500 && s.timeout <= 30000)) return false;
+    if (s.lifetime !== undefined && !(typeof s.lifetime === "number" && s.lifetime >= 60 && s.lifetime <= 3600)) return false;
+    return true;
+  }
+  if (value.type === "mkcp-legacy") {
+    return s.header === undefined || ["", "dns", "dtls", "srtp", "utp", "wechat", "wireguard"].includes(String(s.header));
+  }
+  return true;
+}
+
+function validFinalmask(value: unknown): boolean {
+  if (!object(value)) return false;
+  const tcp = value.tcp;
+  const udp = value.udp;
+  if (tcp !== undefined && !(Array.isArray(tcp) && tcp.length <= 16 && tcp.every((mask) => validMask(mask, "tcp")))) return false;
+  if (udp !== undefined && !(Array.isArray(udp) && udp.length <= 16 && udp.every((mask) => validMask(mask, "udp")))) return false;
+  if (value.quicParams !== undefined) {
+    const q = value.quicParams;
+    if (!object(q)) return false;
+    if (q.congestion !== undefined && !["", "reno", "bbr", "brutal", "force-brutal"].includes(String(q.congestion))) return false;
+    if (q.bbrProfile !== undefined && !["", "conservative", "standard", "aggressive"].includes(String(q.bbrProfile))) return false;
+    for (const key of ["brutalUp", "brutalDown"]) {
+      if (q[key] !== undefined && typeof q[key] !== "string") return false;
+    }
+    for (const key of ["debug", "brutalDisableLossCompensation", "disablePathMTUDiscovery", "disableChromeParrot", "disableGSO", "disableStatelessReset"]) {
+      if (q[key] !== undefined && typeof q[key] !== "boolean") return false;
+    }
+    if (q.udpHop !== undefined) {
+      if (!object(q.udpHop)) return false;
+      if (q.udpHop.ports !== undefined && !rangeBounds(String(q.udpHop.ports)).length) return false;
+      if (q.udpHop.interval !== undefined && !rangeBounds(String(q.udpHop.interval)).length) return false;
+    }
+    for (const key of ["initStreamReceiveWindow", "maxStreamReceiveWindow", "initConnectionReceiveWindow", "maxConnectionReceiveWindow", "maxIncomingStreams"]) {
+      if (q[key] !== undefined && !(typeof q[key] === "number" && Number.isInteger(q[key]) && q[key] >= 0 && q[key] <= 2147483647)) return false;
+    }
+    if (q.maxIdleTimeout !== undefined && !(typeof q.maxIdleTimeout === "number" && (q.maxIdleTimeout === 0 || (q.maxIdleTimeout >= 4 && q.maxIdleTimeout <= 120)))) return false;
+    if (q.keepAlivePeriod !== undefined && !(typeof q.keepAlivePeriod === "number" && (q.keepAlivePeriod === 0 || (q.keepAlivePeriod >= 2 && q.keepAlivePeriod <= 60)))) return false;
+  }
+  return true;
+}
+
+function validExternalProxy(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length > 8) return false;
+  return value.every((entry) => {
+    if (!object(entry) || typeof entry.dest !== "string" || !entry.dest.trim()) return false;
+    if (entry.forceTls !== undefined && !["same", "tls", "none"].includes(String(entry.forceTls))) return false;
+    if (entry.port !== undefined && !(typeof entry.port === "number" && Number.isInteger(entry.port) && entry.port >= 1 && entry.port <= 65535)) return false;
+    if (entry.fingerprint !== undefined && !MASK_FINGERPRINTS.includes(String(entry.fingerprint))) return false;
+    if (entry.alpn !== undefined && !(Array.isArray(entry.alpn) && entry.alpn.length <= 3 && entry.alpn.every((item) => MASK_ALPN.includes(String(item))))) return false;
+    if (entry.pinnedPeerCertSha256 !== undefined && !(Array.isArray(entry.pinnedPeerCertSha256) && entry.pinnedPeerCertSha256.length <= 8 && entry.pinnedPeerCertSha256.every((item) => typeof item === "string"))) return false;
+    if (entry.vlessRoute !== undefined && !rangeBounds(entry.vlessRoute).length) return false;
+    if (entry.allowInsecure !== undefined && typeof entry.allowInsecure !== "boolean") return false;
+    return true;
+  });
+}
+
 function checkValue(value: unknown, rule: unknown[], path: string): void {
   const [kind, first, second] = rule;
   const valid = (condition: boolean) => {
@@ -110,14 +243,8 @@ function checkValue(value: unknown, rule: unknown[], path: string): void {
         valid(typeof value.listenPort === "number" && typeof value.targetPort === "number" &&
           typeof value.targetHost === "string" && !value.targetHost.includes(":"));
       }
-      if (path.endsWith(".finalmask") && object(value)) valid(Array.isArray(value.tcp));
-      if (path.endsWith(".finalmask.tcp.0") && object(value)) valid(object(value.settings) && typeof value.type === "string");
-      if (path.includes(".finalmask.") && path.endsWith(".settings") && object(value)) {
-        if (path.includes(".shared.")) {
-          valid(typeof value.password === "string" && value.password.length >= 12);
-          valid(Number(value.paddingMin ?? 0) <= Number(value.paddingMax ?? 0));
-        } else valid(typeof value.packets === "string" && rangeBounds(value.length).length > 0);
-      }
+      if (path.endsWith(".finalmask")) valid(validFinalmask(value));
+      if (path.endsWith(".externalProxy")) valid(validExternalProxy(value));
       if (path.endsWith(".tlsSettings") && object(value) && value.minVersion === "1.3") {
         valid(value.maxVersion !== "1.2");
       }
@@ -161,6 +288,12 @@ function checkValue(value: unknown, rule: unknown[], path: string): void {
       break;
     case "sockvalue":
       valid((typeof value === "number" && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647) || boundedText(value, 256));
+      break;
+    case "boolint":
+      valid(typeof value === "boolean" || (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 2147483647));
+      break;
+    case "json":
+      valid(object(value));
       break;
     case "enum":
       valid(rule.slice(1).includes(value));

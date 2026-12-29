@@ -2,7 +2,15 @@ import json
 import re
 from pathlib import Path
 
+from .finalmask import valid_finalmask
+
 _SCHEMA = json.loads(Path(__file__).with_suffix(".json").read_text(encoding="utf-8"))
+_FINGERPRINTS = {
+    "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq",
+    "random", "randomized", "randomizednoalpn", "unsafe",
+    "hellofirefox_148", "hellochrome_131", "hellochrome_133", "hellochrome_155", "hellosafari_26_3",
+}
+_ALPN = {"h3", "h2", "http/1.1"}
 _TOKEN = re.compile(r"[A-Za-z0-9!#$%&'*+.^_\x60|~-]+")
 _RESERVED_HEADER = re.compile(r"(?:authorization|cookie|set-cookie|connection|content-length|transfer-encoding|upgrade|proxy-.+|x-forwarded-.+|forwarded|sec-websocket-.+|__proto__|constructor|prototype)", re.IGNORECASE)
 
@@ -19,6 +27,30 @@ def _bounds(value):
     return []
 
 
+def _valid_external_proxy(value):
+    if not isinstance(value, list) or len(value) > 8:
+        return False
+    for entry in value:
+        if not isinstance(entry, dict) or not isinstance(entry.get("dest"), str) or not entry["dest"].strip():
+            return False
+        if "forceTls" in entry and entry["forceTls"] not in ("same", "tls", "none"):
+            return False
+        if "port" in entry and not (type(entry["port"]) is int and 1 <= entry["port"] <= 65535):
+            return False
+        if "fingerprint" in entry and entry["fingerprint"] not in _FINGERPRINTS:
+            return False
+        if "alpn" in entry and not (isinstance(entry["alpn"], list) and len(entry["alpn"]) <= 3 and all(item in _ALPN for item in entry["alpn"])):
+            return False
+        pins = entry.get("pinnedPeerCertSha256")
+        if "pinnedPeerCertSha256" in entry and not (isinstance(pins, list) and len(pins) <= 8 and all(isinstance(item, str) for item in pins)):
+            return False
+        if "vlessRoute" in entry and not _bounds(entry["vlessRoute"]):
+            return False
+        if "allowInsecure" in entry and type(entry["allowInsecure"]) is not bool:
+            return False
+    return True
+
+
 def _check(value, rule, path):
     kind, *args = rule
     error = "Invalid Xray transport field " + path
@@ -28,16 +60,10 @@ def _check(value, rule, path):
             not {"listenPort", "targetPort", "targetHost"} <= value.keys() or ":" in value["targetHost"]
         ):
             raise ValueError(error)
-        if path.endswith(".finalmask") and "tcp" not in value:
+        if path.endswith(".finalmask") and not valid_finalmask(value):
             raise ValueError(error)
-        if path.endswith(".finalmask.tcp.0") and not {"settings", "type"} <= value.keys():
+        if path.endswith(".externalProxy") and not _valid_external_proxy(value):
             raise ValueError(error)
-        if ".finalmask." in path and path.endswith(".settings"):
-            if ".shared." in path:
-                if len(value.get("password", "")) < 12 or value.get("paddingMin", 0) > value.get("paddingMax", 0):
-                    raise ValueError(error)
-            elif "packets" not in value or not _bounds(value.get("length")):
-                raise ValueError(error)
         if path.endswith(".tlsSettings") and value.get("minVersion") == "1.3" and value.get("maxVersion") == "1.2":
             raise ValueError(error)
         if path.endswith(".outbound.xmux") and all(max(_bounds(value.get(field)), default=0) > 0 for field in ("maxConcurrency", "maxConnections")):
@@ -75,6 +101,10 @@ def _check(value, rule, path):
         valid = type(value) is bool
     elif kind == "sockvalue":
         valid = (type(value) is int and -2147483648 <= value <= 2147483647) or _text(value, 256)
+    elif kind == "boolint":
+        valid = type(value) is bool or (type(value) is int and 0 <= value <= 2147483647)
+    elif kind == "json":
+        valid = isinstance(value, dict)
     elif kind == "enum":
         valid = value in args
     else:
@@ -119,8 +149,21 @@ def validated_transport_options(transport, value, mode=None, security=None):
     shared = value.get("shared", {})
     if security == "reality" and shared.get("header", {}).get("type") == "http":
         raise ValueError("Raw HTTP header is unavailable with REALITY")
-    if transport == "xhttp" and mode != "packet-up" and (shared.get("uplinkHTTPMethod") == "GET" or shared.get("uplinkDataPlacement") in ("header", "cookie")):
+    if transport == "xhttp" and mode != "packet-up" and (
+        shared.get("uplinkHTTPMethod") in ("GET", "HEAD")
+        or shared.get("uplinkDataPlacement") in ("header", "cookie")
+    ):
         raise ValueError("The selected xHTTP uplink options require packet-up mode")
     if transport == "xhttp" and mode == "stream-one" and value.get("outbound", {}).get("downloadSettings"):
         raise ValueError("A separate xHTTP download endpoint requires a mode other than stream-one")
+    if security == "reality" and transport == "tcp":
+        for direction in ("shared", "outbound"):
+            masks = (value.get(direction, {}).get("finalmask") or {}).get("tcp") or []
+            if any(
+                str(mask.get("type") or "").lower() not in ("filter", "proxy-protocol", "sudoku")
+                for mask in masks if isinstance(mask, dict)
+            ):
+                raise ValueError("REALITY TCP listeners only accept filter, proxy-protocol or sudoku TCP masks")
+    if transport == "tcp" and shared.get("externalProxy") and shared.get("header", {}).get("type") == "http":
+        raise ValueError("Raw HTTP headers cannot be combined with external proxy fronts on a TCP profile")
     return value

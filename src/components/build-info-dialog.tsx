@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { api } from "@/lib/api";
 import { CLI_NAME, OFFICIAL_REPO_URL, OFFICIAL_TELEGRAM_URL } from "@/lib/brand";
 import { TelegramIcon } from "@/components/brand-links";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 
 function fmt(n?: number) {
   if (n === undefined || n === null) return "—";
@@ -46,7 +46,7 @@ export function BuildInfoDialog() {
   const updateAvailable = !!b?.updateAvailable;
 
   const copy = async (t: string, label: string) => {
-    try { await navigator.clipboard.writeText(t); toast.success(`${label} copied`); }
+    try { await navigator.clipboard.writeText(t); toast.success(`${label} copied`, { important: true }); }
     catch { toast.error("Copy failed"); }
   };
 

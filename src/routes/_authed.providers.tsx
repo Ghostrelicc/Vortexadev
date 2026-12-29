@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Plus, Trash2, Wallet, ExternalLink, Server as ServerIcon, Link2, X, DollarSign } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { StatCard } from "@/components/patterns/stat-card";
 import { CardHeaderRow } from "@/components/patterns/card-header";
 import { EmptyState } from "@/components/patterns/empty-state";
@@ -85,7 +85,7 @@ function ProvidersPage() {
     upsertNode(patch);
     setDetachTarget(null);
     refresh();
-    toast.success(clearStats ? `Detached ${detachTarget.id} · stats cleared` : `Detached ${detachTarget.id} · history kept`);
+    toast.success(clearStats ? `Detached ${detachTarget.id} · stats cleared` : `Detached ${detachTarget.id} · history kept`, { important: true });
   };
 
 
@@ -144,7 +144,7 @@ function ProvidersPage() {
                     <Button size="sm" variant="ghost" onClick={() => { setEditing(p); setOpen(true); }}>Edit</Button>
                     <Button size="sm" variant="ghost" onClick={() => {
                       if (owned.length) { toast.error(`Detach ${owned.length} node${owned.length === 1 ? "" : "s"} first`); return; }
-                      deleteProvider(p.id); refresh(); toast.success("Provider removed");
+                      deleteProvider(p.id); refresh(); toast.success("Provider removed", { important: true });
                     }}>
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -270,7 +270,7 @@ function exportCsv(rows: { key: string; label: string; total: number; nodeCount:
   const a = document.createElement("a");
   a.href = url; a.download = `infra-cost-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
   URL.revokeObjectURL(url);
-  toast.success("CSV exported");
+  toast.success("CSV exported", { important: true });
 }
 
 function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
@@ -341,7 +341,7 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
     }
     onSaved();
     onOpenChange(false);
-    toast.success(editing ? "Provider updated" : "Provider added");
+    toast.success(editing ? "Provider updated" : "Provider added", { important: true });
   };
 
   const preview = logoUrl.trim() || (url.trim() ? fallbackLogo(url.trim()) : "");
@@ -495,7 +495,7 @@ function AttachNodePicker({ rows, providerId, planId, onAttached }: {
           });
           setPick("");
           onAttached();
-          toast.success(`Attached ${node.id} · price updated`);
+          toast.success(`Attached ${node.id} · price updated`, { important: true });
 
         }}
       >

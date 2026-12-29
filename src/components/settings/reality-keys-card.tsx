@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -68,7 +68,7 @@ export function RealityKeysCard() {
       if (!j.ok) throw new Error(j.error || "Save failed");
     },
     onSuccess: () => {
-      toast.success("Sent to all nodes. Each node applies it on its next check-in.");
+      toast.success("Sent to all nodes. Each node applies it on its next check-in.", { important: true });
       void qc.invalidateQueries({ queryKey: ["panel-reality"] });
     },
     onError: (e) => toast.error((e as Error).message),

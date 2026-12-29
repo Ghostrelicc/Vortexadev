@@ -5,7 +5,7 @@ import {
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { formatBytes } from "@/lib/api";
 import type { NodeRow } from "@/lib/nodes-store";
 import { listProviders, planSpecSummary, monthlyCostForNode } from "@/lib/infra-providers-store";
@@ -41,15 +41,15 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
       if (kind === "speed") {
         if (!(row.id === "local-01" || row.isMaster)) toast.info("The node runs its own speed test (~2 min) and sends the result.");
         const r = await runNodeSpeedtest(row, SPEEDTEST_PRESETS[preset]);
-        r.ok ? toast.success(`Speedtest · ↓ ${fmtMbps(r.downMbps)} ↑ ${fmtMbps(r.upMbps)}`)
+        r.ok ? toast.success(`Speedtest · ↓ ${fmtMbps(r.downMbps)} ↑ ${fmtMbps(r.upMbps)}`, { important: true })
              : toast.error(r.error || "Speedtest failed");
       } else if (kind === "probe") {
         const r = await probeNodeNetwork(row);
-        r.ok ? toast.success(`Probe · ${r.avgMs} ms · ${r.lossPct}% loss`)
+        r.ok ? toast.success(`Probe · ${r.avgMs} ms · ${r.lossPct}% loss`, { important: true })
              : toast.error("Network probe failed");
       } else {
         const r = await measurePanelRtt(row);
-        r.ok ? toast.success(`Your ping to ${row.id}: ${r.avgMs} ms`)
+        r.ok ? toast.success(`Your ping to ${row.id}: ${r.avgMs} ms`, { important: true })
              : toast.error(r.error || "Node did not answer");
       }
     } finally {

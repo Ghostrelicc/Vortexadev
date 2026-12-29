@@ -79,7 +79,8 @@ import {
   X,
 } from "lucide-react";
 
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
+import { pushInboxEntry } from "@/lib/notification-store";
 import { purgeNodeEverywhere } from "@/lib/node-purge";
 import { newestSemver } from "@/lib/version-order";
 import * as registry from "@/lib/port-registry";
@@ -135,7 +136,6 @@ import {
   onScopesChanged,
 } from "@/lib/account-node-scope-store";
 
-
 import {
   listProviders,
   fallbackLogo,
@@ -165,17 +165,14 @@ import { accountDelivery, deliverySummary } from "@/lib/node-delivery";
 import { deliveryPendingLabel } from "@/lib/node-applied-reports";
 import { NodeSecuritySection } from "@/components/node-security-section";
 import { GlobalInfraMap } from "@/components/global-infra-map";
-import {
-  useAppliedFleet,
-
-  type AppliedNodeReport,
-} from "@/lib/node-applied-client";
+import { useAppliedFleet, type AppliedNodeReport } from "@/lib/node-applied-client";
 
 export const Route = createFileRoute("/_authed/nodes")({
   validateSearch: (search: Record<string, unknown>): { section?: "security" | "xray" } =>
     search.section === "security" || search.section === "xray" ? { section: search.section } : {},
   beforeLoad: ({ search, preload }) => {
-    if (!preload && search.section === "xray") throw redirect({ to: "/protocols", search: { tab: "updates" } });
+    if (!preload && search.section === "xray")
+      throw redirect({ to: "/protocols", search: { tab: "updates" } });
   },
   loader: ({ context }) => {
     // Prefetch fleet data so it's ready by the time the component mounts.
@@ -378,7 +375,7 @@ function NodesPage() {
         if (res.ok) {
           toast.success(
             res.version ? `Local node self-updated to v${res.version}` : "Local node self-updated",
-            { description: res.detail },
+            { description: res.detail, important: true },
           );
         } else {
           toast.error("Local node self-update failed", { description: res.detail });
@@ -438,12 +435,7 @@ function NodesPage() {
           const domainsChanged =
             (!r.vpnDomain && !!b.vpnDomain) || (!r.panelDomain && !!b.panelDomain);
 
-          if (
-            (r.lastSeenAt ?? 0) >= b.lastSeenAt &&
-            !downChanged &&
-            !pinChanged &&
-            !domainsChanged
-          )
+          if ((r.lastSeenAt ?? 0) >= b.lastSeenAt && !downChanged && !pinChanged && !domainsChanged)
             return r;
           changed = true;
           return {
@@ -579,7 +571,6 @@ function NodesPage() {
       b.total = b.assigned.length;
     }
 
-
     // Nodes that report their own measured online list are authoritative.
     const measured = new Set(
       rows.filter((r) => Array.isArray(beats[r.id]?.onlineUsers)).map((r) => r.id),
@@ -644,15 +635,25 @@ function NodesPage() {
       const seen = (capAlerts.current[n.id] ||= {});
       if (pct >= 80 && pct < 100 && !seen.warn) {
         seen.warn = true;
-        toast.warning(`${n.tag || n.id} reached 80 % traffic cap`, {
-          description: `${pct.toFixed(1)} % of ${n.trafficLimitGiB} GiB used`,
+        pushInboxEntry({
+          id: `traffic-cap:${n.id}:warning`,
+          severity: "warning",
+          title: `${n.tag || n.id} reached 80 % traffic cap`,
+          detail: `${pct.toFixed(1)} % of ${n.trafficLimitGiB} GiB used`,
+          source: "Node traffic",
+          href: `/nodes/${n.id}`,
         });
       }
       if (pct >= 100 && !seen.full) {
         seen.full = true;
-        toast.error(`${n.tag || n.id} hit 100 % traffic cap`, {
-          description:
+        pushInboxEntry({
+          id: `traffic-cap:${n.id}:exhausted`,
+          severity: "critical",
+          title: `${n.tag || n.id} hit 100 % traffic cap`,
+          detail:
             "Backend/node enforcement remains authoritative; change node state explicitly if needed.",
+          source: "Node traffic",
+          href: `/nodes/${n.id}`,
         });
       }
       if (pct < 80) {
@@ -712,7 +713,6 @@ function NodesPage() {
     return { assigned, pushed, gap };
   }, [rows, perNode, applied.byNode]);
 
-
   const toggleAll = useCallback(
     (v: boolean) => {
       setSelected(v ? new Set(rows.filter((r) => !r.isMaster).map((r) => r.id)) : new Set());
@@ -740,7 +740,9 @@ function NodesPage() {
         return;
       }
       bulkUpdate([...selected], patch);
-      toast.success(`${label} · ${selected.size} node${selected.size === 1 ? "" : "s"}`);
+      toast.success(`${label} · ${selected.size} node${selected.size === 1 ? "" : "s"}`, {
+        important: true,
+      });
       setSelected(new Set());
       refresh();
     },
@@ -795,9 +797,12 @@ function NodesPage() {
             kind === "update"
               ? `Node update successful · ${ok}/${targets.length}`
               : `${label} · ${ok}/${targets.length} ok`,
-            failed
-              ? { description: `${failed} node${failed === 1 ? "" : "s"} did not complete` }
-              : undefined,
+            {
+              description: failed
+                ? `${failed} node${failed === 1 ? "" : "s"} did not complete`
+                : undefined,
+              important: true,
+            },
           );
         }
 
@@ -847,7 +852,7 @@ function NodesPage() {
     if (!confirm(`Delete ${selected.size} node(s)? This cannot be undone.`)) return;
     const keep = rows.filter((r) => r.isMaster || !selected.has(r.id));
     saveNodes(keep);
-    toast.success("Deleted");
+    toast.success("Deleted", { important: true });
     setSelected(new Set());
     refresh();
   }, [selected, rows, refresh]);
@@ -908,8 +913,11 @@ function NodesPage() {
     return rows.filter((r) => {
       if (!matchesFleetFilter(liveStatus(r))) return false;
       if (!needle) return true;
-      return [r.id, r.tag, r.ip, r.country, r.panelDomain, r.vpnDomain]
-        .some((v) => String(v ?? "").toLowerCase().includes(needle));
+      return [r.id, r.tag, r.ip, r.country, r.panelDomain, r.vpnDomain].some((v) =>
+        String(v ?? "")
+          .toLowerCase()
+          .includes(needle),
+      );
     });
   }, [rows, matchesFleetFilter, nodeQuery]);
   const toggleFleetFilter = useCallback(
@@ -964,348 +972,383 @@ function NodesPage() {
         }
       />
 
-      <div className="flex gap-1 border-b border-border pb-3" role="tablist" aria-label="Node sections">
-        <Button role="tab" aria-selected={!section} variant={!section ? "secondary" : "ghost"} onClick={() => void sectionNavigate({ to: "/nodes", search: {} })}><Server className="mr-2 h-4 w-4" />Nodes</Button>
-        <Button role="tab" aria-selected={section === "security"} variant={section === "security" ? "secondary" : "ghost"} onClick={() => void sectionNavigate({ to: "/nodes", search: { section: "security" } })}><ShieldCheck className="mr-2 h-4 w-4" />Security</Button>
+      <div
+        className="flex gap-1 border-b border-border pb-3"
+        role="tablist"
+        aria-label="Node sections"
+      >
+        <Button
+          role="tab"
+          aria-selected={!section}
+          variant={!section ? "secondary" : "ghost"}
+          onClick={() => void sectionNavigate({ to: "/nodes", search: {} })}
+        >
+          <Server className="mr-2 h-4 w-4" />
+          Nodes
+        </Button>
+        <Button
+          role="tab"
+          aria-selected={section === "security"}
+          variant={section === "security" ? "secondary" : "ghost"}
+          onClick={() => void sectionNavigate({ to: "/nodes", search: { section: "security" } })}
+        >
+          <ShieldCheck className="mr-2 h-4 w-4" />
+          Security
+        </Button>
       </div>
-      {section === "security" ? <NodeSecuritySection /> : <>
-      {view === "map" && <GlobalInfraMap />}
+      {section === "security" ? (
+        <NodeSecuritySection />
+      ) : (
+        <>
+          {view === "map" && <GlobalInfraMap />}
 
-      {/* Fleet status channels — click a tile to filter the list below. */}
-      <div className="compact-stats grid grid-cols-3 gap-2 sm:gap-3 xl:grid-cols-6">
-        <MetricCard
-          size="compact"
-          accent
-          label="Total nodes"
-          value={counts.total}
-          icon={Server}
-          hint={
-            byCountry.length
-              ? `${byCountry.length} ${byCountry.length === 1 ? "region" : "regions"}`
-              : "fleet-wide"
-          }
-          onClick={() => setFleetFilter("all")}
-          className={fleetFilter === "all" ? "ring-2 ring-primary/50" : undefined}
-        />
-        <MetricCard
-          size="compact"
-          tone="success"
-          label="Online"
-          value={counts.online}
-          icon={CircleDot}
-          trend={counts.online > 0 ? "up" : "flat"}
-          hint={
-            counts.total ? `${Math.round((counts.online / counts.total) * 100)}% of fleet` : "—"
-          }
-          onClick={() => toggleFleetFilter("online")}
-          className={fleetFilter === "online" ? "ring-2 ring-success/60" : undefined}
-        />
-        <MetricCard
-          size="compact"
-          tone="destructive"
-          label="Offline"
-          value={counts.offline}
-          icon={Square}
-          trend={counts.offline > 0 ? "down" : "flat"}
-          hint={counts.offline > 0 ? "crashed / unreachable" : "none crashed"}
-          onClick={() => toggleFleetFilter("offline")}
-          className={fleetFilter === "offline" ? "ring-2 ring-destructive/60" : undefined}
-        />
-        <MetricCard
-          size="compact"
-          accentVar="var(--color-chart-3)"
-          label="Provisioning"
-          value={counts.pending + counts.installing}
-          icon={DownloadCloud}
-          hint="pending / installing"
-          onClick={() => toggleFleetFilter("provisioning")}
-          className={fleetFilter === "provisioning" ? "ring-2 ring-primary/60" : undefined}
-        />
-        <MetricCard
-          size="compact"
-          accentVar="var(--color-chart-5)"
-          label="Disabled"
-          value={counts.disabled + counts.maintenance}
-          icon={Ban}
-          hint="excluded from routing"
-          onClick={() => toggleFleetFilter("disabled")}
-          className={fleetFilter === "disabled" ? "ring-2 ring-primary/40" : undefined}
-        />
-        {/* Delivery truth: what the nodes confirmed, next to what was intended.
-            A gap here is a real delivery failure, not a display quirk. */}
-        <MetricCard
-          size="compact"
-          tone={deliveryTotals.gap > 0 ? "warning" : undefined}
-          label="Accounts pushed"
-          value={deliveryTotals.pushed}
-          icon={Users2}
-          hint={
-            deliveryTotals.gap > 0
-              ? `${deliveryTotals.assigned} assigned · ${deliveryTotals.gap} not delivered`
-              : `${deliveryTotals.assigned} assigned · all delivered`
-          }
-        />
-      </div>
-
-      {/* Regional distribution — live online / total per country. */}
-      {byCountry.length > 0 && (
-        <div className="flex items-center gap-3">
-          <StatLabel className="shrink-0 text-muted-foreground/70">Regions</StatLabel>
-          <div className="scrollbar-thin flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto pb-1 max-sm:flex-wrap max-sm:overflow-visible">
-            {byCountry.map((c) => (
-              <span
-                key={c.code}
-                title={`${c.code} · ${c.online}/${c.total} online`}
-                className="mono inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border/60 bg-card/60 px-2.5 py-1 text-xs"
-              >
-                <CountryFlag code={c.code} className="h-3.5 rounded-[1px]" />
-                <span className="font-semibold text-foreground/90">
-                  {c.code}
-                </span>
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${c.online > 0 ? "bg-success" : "bg-muted-foreground/40"}`}
-                  aria-hidden
-                />
-                <span className="tabular-nums text-muted-foreground">
-                  {c.online}/{c.total}
-                </span>
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Selection toolbar — lets you grab the whole fleet in one click. */}
-      {rows.filter((r) => !r.isMaster).length > 0 && (
-        <Card className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg px-4 py-2.5">
-          <label className="flex cursor-pointer items-center gap-2.5 text-sm font-medium">
-            <Checkbox
-              checked={
-                selected.size > 0 && selected.size === rows.filter((r) => !r.isMaster).length
+          {/* Fleet status channels — click a tile to filter the list below. */}
+          <div className="compact-stats grid grid-cols-3 gap-2 sm:gap-3 xl:grid-cols-6">
+            <MetricCard
+              size="compact"
+              accent
+              label="Total nodes"
+              value={counts.total}
+              icon={Server}
+              hint={
+                byCountry.length
+                  ? `${byCountry.length} ${byCountry.length === 1 ? "region" : "regions"}`
+                  : "fleet-wide"
               }
-              onCheckedChange={(v) => toggleAll(v === true)}
+              onClick={() => setFleetFilter("all")}
+              className={fleetFilter === "all" ? "ring-2 ring-primary/50" : undefined}
             />
-            <span>
-              Select all nodes
-              <span className="mono ml-1.5 tabular-nums text-muted-foreground">
-                ({rows.filter((r) => !r.isMaster).length})
-              </span>
-            </span>
-          </label>
-          {selected.size > 0 && (
-            <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
-              Clear selection
-            </Button>
-          )}
-          <span className="mono ml-auto hidden text-xs text-muted-foreground/80 sm:inline">
-            Bulk update runs each node's own updater.
-          </span>
-        </Card>
-      )}
-
-      {/* Bulk actions */}
-
-      {selected.size > 0 && (
-        <Card className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-4 py-2.5">
-          <div className="flex items-center gap-2">
-            <StatLabel>Bulk actions</StatLabel>
-            <span className="mono text-xs font-semibold tabular-nums text-foreground">
-              {selected.size} selected
-            </span>
+            <MetricCard
+              size="compact"
+              tone="success"
+              label="Online"
+              value={counts.online}
+              icon={CircleDot}
+              trend={counts.online > 0 ? "up" : "flat"}
+              hint={
+                counts.total ? `${Math.round((counts.online / counts.total) * 100)}% of fleet` : "—"
+              }
+              onClick={() => toggleFleetFilter("online")}
+              className={fleetFilter === "online" ? "ring-2 ring-success/60" : undefined}
+            />
+            <MetricCard
+              size="compact"
+              tone="destructive"
+              label="Offline"
+              value={counts.offline}
+              icon={Square}
+              trend={counts.offline > 0 ? "down" : "flat"}
+              hint={counts.offline > 0 ? "crashed / unreachable" : "none crashed"}
+              onClick={() => toggleFleetFilter("offline")}
+              className={fleetFilter === "offline" ? "ring-2 ring-destructive/60" : undefined}
+            />
+            <MetricCard
+              size="compact"
+              accentVar="var(--color-chart-3)"
+              label="Provisioning"
+              value={counts.pending + counts.installing}
+              icon={DownloadCloud}
+              hint="pending / installing"
+              onClick={() => toggleFleetFilter("provisioning")}
+              className={fleetFilter === "provisioning" ? "ring-2 ring-primary/60" : undefined}
+            />
+            <MetricCard
+              size="compact"
+              accentVar="var(--color-chart-5)"
+              label="Disabled"
+              value={counts.disabled + counts.maintenance}
+              icon={Ban}
+              hint="excluded from routing"
+              onClick={() => toggleFleetFilter("disabled")}
+              className={fleetFilter === "disabled" ? "ring-2 ring-primary/40" : undefined}
+            />
+            {/* Delivery truth: what the nodes confirmed, next to what was intended.
+            A gap here is a real delivery failure, not a display quirk. */}
+            <MetricCard
+              size="compact"
+              tone={deliveryTotals.gap > 0 ? "warning" : undefined}
+              label="Accounts pushed"
+              value={deliveryTotals.pushed}
+              icon={Users2}
+              hint={
+                deliveryTotals.gap > 0
+                  ? `${deliveryTotals.assigned} assigned · ${deliveryTotals.gap} not delivered`
+                  : `${deliveryTotals.assigned} assigned · all delivered`
+              }
+            />
           </div>
-          <div className="ml-auto flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!!bulkBusy}
-              onClick={() => bulkRpc("start", "Start", startNodeAgent)}
-            >
-              {bulkBusy === "start" ? (
-                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Play className="mr-1 h-3.5 w-3.5" />
-              )}
-              {bulkBusy === "start" ? "Starting…" : "Start"}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!!bulkBusy}
-              onClick={() =>
-                bulkRpc(
-                  "stop",
-                  "Stop",
-                  stopNodeAgent,
-                  "Stop the agent on {n} node(s)? They stop accepting heartbeats until re-enabled.",
-                )
-              }
-            >
-              {bulkBusy === "stop" ? (
-                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Square className="mr-1 h-3.5 w-3.5" />
-              )}
-              {bulkBusy === "stop" ? "Stopping…" : "Stop all"}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!!bulkBusy}
-              onClick={() =>
-                bulkRpc(
-                  "restart",
-                  "Restart",
-                  restartNode,
-                  "Restart {n} node(s)? Every service plane + the agent will bounce.",
-                )
-              }
-            >
-              {bulkBusy === "restart" ? (
-                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <RotateCcw className="mr-1 h-3.5 w-3.5" />
-              )}
-              {bulkBusy === "restart" ? "Restarting…" : "Restart all"}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!!bulkBusy}
-              onClick={() =>
-                bulkRpc(
-                  "update",
-                  "Update",
-                  updateNodeAgent,
-                  "Update {n} node(s)? Each node pulls the latest published code through the panel and rebuilds itself — no SSH.",
-                )
-              }
-            >
-              {bulkBusy === "update" ? (
-                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <DownloadCloud className="mr-1 h-3.5 w-3.5" />
-              )}
-              {bulkBusy === "update" ? "Updating…" : "Update all"}
-            </Button>
-            <Button size="sm" variant="destructive" disabled={!!bulkBusy} onClick={bulkDelete}>
-              <Trash2 className="mr-1 h-3.5 w-3.5" /> Delete
-            </Button>
-          </div>
-        </Card>
-      )}
 
-      {/* Bulk benchmark action */}
-      {rows.length > 0 && <BenchmarkAllNodesPanel nodes={rows} />}
-
-      {/* Fleet grid — dense glance cards inspired by hardware ops dashboards */}
-      <section className="space-y-3.5">
-        {rows.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <h2 className="card-title text-subtitle">
-                Node grid
-              </h2>
-              <Badge variant="neutral" size="xs" className="font-mono tabular-nums">
-                {fleetFilter === "all" && !nodeQuery.trim() ? rows.length : `${visibleRows.length} / ${rows.length}`}
-              </Badge>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-full sm:w-56">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={nodeQuery}
-                  onChange={(e) => setNodeQuery(e.target.value)}
-                  placeholder="Search nodes, IP, region…"
-                  className="h-8 w-full pl-8 pr-7 text-xs"
-                  aria-label="Search nodes"
-                />
-                {nodeQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setNodeQuery("")}
-                    aria-label="Clear node search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+          {/* Regional distribution — live online / total per country. */}
+          {byCountry.length > 0 && (
+            <div className="flex items-center gap-3">
+              <StatLabel className="shrink-0 text-muted-foreground/70">Regions</StatLabel>
+              <div className="scrollbar-thin flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto pb-1 max-sm:flex-wrap max-sm:overflow-visible">
+                {byCountry.map((c) => (
+                  <span
+                    key={c.code}
+                    title={`${c.code} · ${c.online}/${c.total} online`}
+                    className="mono inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border/60 bg-card/60 px-2.5 py-1 text-xs"
                   >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
+                    <CountryFlag code={c.code} className="h-3.5 rounded-[1px]" />
+                    <span className="font-semibold text-foreground/90">{c.code}</span>
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${c.online > 0 ? "bg-success" : "bg-muted-foreground/40"}`}
+                      aria-hidden
+                    />
+                    <span className="tabular-nums text-muted-foreground">
+                      {c.online}/{c.total}
+                    </span>
+                  </span>
+                ))}
               </div>
-              <SavedViewsMenu
-                scope="nodes"
-                current={{ fleetFilter, nodeQuery, view }}
-                onApply={(v) => {
-                  setFleetFilter(v.fleetFilter);
-                  setNodeQuery(v.nodeQuery);
-                  setView(v.view);
-                }}
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-8 gap-1.5"
-                aria-pressed={prefs.density === "compact"}
-                title={prefs.density === "compact" ? "Comfortable density" : "Compact density"}
-                onClick={() => setDensity(prefs.density === "compact" ? "comfortable" : "compact")}
-              >
-                {prefs.density === "compact" ? <Rows4 className="h-3.5 w-3.5" /> : <Rows3 className="h-3.5 w-3.5" />}
-                <span className="hidden sm:inline">{prefs.density === "compact" ? "Comfortable" : "Compact"}</span>
-              </Button>
-              {(fleetFilter !== "all" || nodeQuery.trim()) && (
+            </div>
+          )}
+
+          {/* Selection toolbar — lets you grab the whole fleet in one click. */}
+          {rows.filter((r) => !r.isMaster).length > 0 && (
+            <Card className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg px-4 py-2.5">
+              <label className="flex cursor-pointer items-center gap-2.5 text-sm font-medium">
+                <Checkbox
+                  checked={
+                    selected.size > 0 && selected.size === rows.filter((r) => !r.isMaster).length
+                  }
+                  onCheckedChange={(v) => toggleAll(v === true)}
+                />
+                <span>
+                  Select all nodes
+                  <span className="mono ml-1.5 tabular-nums text-muted-foreground">
+                    ({rows.filter((r) => !r.isMaster).length})
+                  </span>
+                </span>
+              </label>
+              {selected.size > 0 && (
+                <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
+                  Clear selection
+                </Button>
+              )}
+              <span className="mono ml-auto hidden text-xs text-muted-foreground/80 sm:inline">
+                Bulk update runs each node's own updater.
+              </span>
+            </Card>
+          )}
+
+          {/* Bulk actions */}
+
+          {selected.size > 0 && (
+            <Card className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-4 py-2.5">
+              <div className="flex items-center gap-2">
+                <StatLabel>Bulk actions</StatLabel>
+                <span className="mono text-xs font-semibold tabular-nums text-foreground">
+                  {selected.size} selected
+                </span>
+              </div>
+              <div className="ml-auto flex flex-wrap gap-2">
                 <Button
                   size="sm"
-                  variant="ghost"
-                  className="h-8 gap-1.5"
-                  onClick={() => { setFleetFilter("all"); setNodeQuery(""); }}
+                  variant="outline"
+                  disabled={!!bulkBusy}
+                  onClick={() => bulkRpc("start", "Start", startNodeAgent)}
                 >
-                  Clear filters
+                  {bulkBusy === "start" ? (
+                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Play className="mr-1 h-3.5 w-3.5" />
+                  )}
+                  {bulkBusy === "start" ? "Starting…" : "Start"}
                 </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!!bulkBusy}
+                  onClick={() =>
+                    bulkRpc(
+                      "stop",
+                      "Stop",
+                      stopNodeAgent,
+                      "Stop the agent on {n} node(s)? They stop accepting heartbeats until re-enabled.",
+                    )
+                  }
+                >
+                  {bulkBusy === "stop" ? (
+                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Square className="mr-1 h-3.5 w-3.5" />
+                  )}
+                  {bulkBusy === "stop" ? "Stopping…" : "Stop all"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!!bulkBusy}
+                  onClick={() =>
+                    bulkRpc(
+                      "restart",
+                      "Restart",
+                      restartNode,
+                      "Restart {n} node(s)? Every service plane + the agent will bounce.",
+                    )
+                  }
+                >
+                  {bulkBusy === "restart" ? (
+                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                  )}
+                  {bulkBusy === "restart" ? "Restarting…" : "Restart all"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!!bulkBusy}
+                  onClick={() =>
+                    bulkRpc(
+                      "update",
+                      "Update",
+                      updateNodeAgent,
+                      "Update {n} node(s)? Each node pulls the latest published code through the panel and rebuilds itself — no SSH.",
+                    )
+                  }
+                >
+                  {bulkBusy === "update" ? (
+                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <DownloadCloud className="mr-1 h-3.5 w-3.5" />
+                  )}
+                  {bulkBusy === "update" ? "Updating…" : "Update all"}
+                </Button>
+                <Button size="sm" variant="destructive" disabled={!!bulkBusy} onClick={bulkDelete}>
+                  <Trash2 className="mr-1 h-3.5 w-3.5" /> Delete
+                </Button>
+              </div>
+            </Card>
+          )}
+
+          {/* Bulk benchmark action */}
+          {rows.length > 0 && <BenchmarkAllNodesPanel nodes={rows} />}
+
+          {/* Fleet grid — dense glance cards inspired by hardware ops dashboards */}
+          <section className="space-y-3.5">
+            {rows.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="card-title text-subtitle">Node grid</h2>
+                  <Badge variant="neutral" size="xs" className="font-mono tabular-nums">
+                    {fleetFilter === "all" && !nodeQuery.trim()
+                      ? rows.length
+                      : `${visibleRows.length} / ${rows.length}`}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-full sm:w-56">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      value={nodeQuery}
+                      onChange={(e) => setNodeQuery(e.target.value)}
+                      placeholder="Search nodes, IP, region…"
+                      className="h-8 w-full pl-8 pr-7 text-xs"
+                      aria-label="Search nodes"
+                    />
+                    {nodeQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setNodeQuery("")}
+                        aria-label="Clear node search"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <SavedViewsMenu
+                    scope="nodes"
+                    current={{ fleetFilter, nodeQuery, view }}
+                    onApply={(v) => {
+                      setFleetFilter(v.fleetFilter);
+                      setNodeQuery(v.nodeQuery);
+                      setView(v.view);
+                    }}
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 gap-1.5"
+                    aria-pressed={prefs.density === "compact"}
+                    title={prefs.density === "compact" ? "Comfortable density" : "Compact density"}
+                    onClick={() =>
+                      setDensity(prefs.density === "compact" ? "comfortable" : "compact")
+                    }
+                  >
+                    {prefs.density === "compact" ? (
+                      <Rows4 className="h-3.5 w-3.5" />
+                    ) : (
+                      <Rows3 className="h-3.5 w-3.5" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {prefs.density === "compact" ? "Comfortable" : "Compact"}
+                    </span>
+                  </Button>
+                  {(fleetFilter !== "all" || nodeQuery.trim()) && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-8 gap-1.5"
+                      onClick={() => {
+                        setFleetFilter("all");
+                        setNodeQuery("");
+                      }}
+                    >
+                      Clear filters
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-5">
+              {rows.length === 0 ? (
+                <EmptyState
+                  icon={Server}
+                  title="No nodes yet"
+                  action={
+                    <Button onClick={() => setCreating(true)} className="gap-2">
+                      <Plus className="h-4 w-4" /> Add node
+                    </Button>
+                  }
+                />
+              ) : visibleRows.length === 0 ? (
+                <EmptyState
+                  icon={Search}
+                  title={nodeQuery.trim() ? "No matching nodes" : `No ${fleetFilter} nodes`}
+                  actionLabel="Clear filters"
+                  onAction={() => {
+                    setFleetFilter("all");
+                    setNodeQuery("");
+                  }}
+                  inset
+                />
+              ) : (
+                visibleRows.map((r) => (
+                  <NodeGlanceCard
+                    key={r.id}
+                    row={r}
+                    beat={beats[r.id]}
+                    totalOnNode={perNode.get(r.id)?.total ?? 0}
+                    liveOnNode={perNode.get(r.id)?.sessions ?? []}
+                    assignedOnNode={perNode.get(r.id)?.assigned ?? []}
+                    appliedOnNode={applied.byNode.get(r.id)}
+                    selected={selected.has(r.id)}
+                    onSelect={toggleOne}
+                    onEdit={handleEditRow}
+                    onInstall={handleInstallRow}
+                    onDelete={handleDeleteRow}
+                    onUpdated={refresh}
+                  />
+                ))
               )}
             </div>
-          </div>
-        )}
-
-        <div className="space-y-5">
-          {rows.length === 0 ? (
-            <EmptyState
-              icon={Server}
-              title="No nodes yet"
-              action={
-                <Button onClick={() => setCreating(true)} className="gap-2">
-                  <Plus className="h-4 w-4" /> Add node
-                </Button>
-              }
-            />
-          ) : visibleRows.length === 0 ? (
-            <EmptyState
-              icon={Search}
-              title={nodeQuery.trim() ? "No matching nodes" : `No ${fleetFilter} nodes`}
-              actionLabel="Clear filters"
-              onAction={() => { setFleetFilter("all"); setNodeQuery(""); }}
-              inset
-            />
-          ) : (
-            visibleRows.map((r) => (
-              <NodeGlanceCard
-                key={r.id}
-                row={r}
-                beat={beats[r.id]}
-                totalOnNode={perNode.get(r.id)?.total ?? 0}
-                liveOnNode={perNode.get(r.id)?.sessions ?? []}
-                assignedOnNode={perNode.get(r.id)?.assigned ?? []}
-                appliedOnNode={applied.byNode.get(r.id)}
-                selected={selected.has(r.id)}
-                onSelect={toggleOne}
-                onEdit={handleEditRow}
-                onInstall={handleInstallRow}
-                onDelete={handleDeleteRow}
-                onUpdated={refresh}
-              />
-            ))
-          )}
-        </div>
-      </section>
-
-      </>}
+          </section>
+        </>
+      )}
 
       {/* Create / edit dialog */}
       <NodeDialog
@@ -1365,6 +1408,7 @@ function NodesPage() {
                 if (res.ok)
                   toast.success(
                     `${row.tag || row.id} configs regenerated for ${newVpnDomain || "node domain"}`,
+                    { important: true },
                   );
                 else toast.error(`${row.tag || row.id} config regeneration failed · ${res.detail}`);
                 refresh();
@@ -1390,7 +1434,9 @@ function NodesPage() {
           registry.releaseNodePorts(row.id);
           setDeleteFor(null);
           refresh();
-          toast.success(`${row.tag || row.id} removed · cleaning up in the background`);
+          toast.success(`${row.tag || row.id} removed · cleaning up in the background`, {
+            important: true,
+          });
 
           void (async () => {
             // Strip every user from the box so their credentials stop working.
@@ -1419,7 +1465,10 @@ function NodesPage() {
           })();
         }}
       />
-      <UserAutomationCard title="Fleet policy activity" emptyText="No enforcement actions recorded." />
+      <UserAutomationCard
+        title="Fleet policy activity"
+        emptyText="No enforcement actions recorded."
+      />
     </PageBody>
   );
 }
@@ -1493,7 +1542,7 @@ function DeleteNodeDialog({
                 className="h-6 w-6 shrink-0"
                 onClick={() => {
                   navigator.clipboard.writeText(cmd);
-                  toast.success("Uninstall command copied");
+                  toast.success("Uninstall command copied", { important: true });
                 }}
               >
                 <Copy className="h-3.5 w-3.5" />
@@ -1613,7 +1662,7 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
       if (res.ok) {
         toast.success(
           res.version ? `${name}: updated to v${res.version}` : `${name}: node update successful`,
-          { description: res.detail },
+          { description: res.detail, important: true },
         );
       } else {
         toast.error(`${name}: node update failed`, { description: res.detail });
@@ -1657,12 +1706,12 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
   // system status), so the local node shows a true uptime like every other node
   // instead of "time since it was added".
   const beatUptimeSec = Number((beat as { uptimeSec?: number } | undefined)?.uptimeSec ?? 0);
-  const uptimeMs = beatUptimeSec > 0
-    ? beatUptimeSec * 1000
-    : row.isMaster || row.lastSeenAt
-      ? Date.now() - (row.createdAt || Date.now())
-      : 0;
-
+  const uptimeMs =
+    beatUptimeSec > 0
+      ? beatUptimeSec * 1000
+      : row.isMaster || row.lastSeenAt
+        ? Date.now() - (row.createdAt || Date.now())
+        : 0;
 
   // Only ever render hardware the agent actually measured (psutil on the node).
   // Nothing is inferred from the provider plan — if a node hasn't reported its
@@ -1696,7 +1745,7 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
   // (update/restart in flight) reads amber until the node reports back.
   const railColor = transient
     ? "bg-warning"
-      : status === "online"
+    : status === "online"
       ? "bg-success"
       : status === "pending"
         ? "bg-warning"
@@ -1745,14 +1794,20 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
     : status === "online"
       ? { variant: "success", label: "Online", pulse: true }
       : status === "offline"
-          ? { variant: "destructive", label: (row.downServices ?? []).length ? `Offline · ${(row.downServices ?? []).join(", ")} stopped` : "Offline", pulse: false }
-          : status === "pending"
-            ? { variant: "warning", label: "Pending", pulse: true }
-            : status === "installing"
-              ? { variant: "info", label: "Installing", pulse: true }
-              : status === "maintenance"
-                ? { variant: "info", label: "Maintenance", pulse: false }
-                : { variant: "neutral", label: "Disabled", pulse: false };
+        ? {
+            variant: "destructive",
+            label: (row.downServices ?? []).length
+              ? `Offline · ${(row.downServices ?? []).join(", ")} stopped`
+              : "Offline",
+            pulse: false,
+          }
+        : status === "pending"
+          ? { variant: "warning", label: "Pending", pulse: true }
+          : status === "installing"
+            ? { variant: "info", label: "Installing", pulse: true }
+            : status === "maintenance"
+              ? { variant: "info", label: "Maintenance", pulse: false }
+              : { variant: "neutral", label: "Disabled", pulse: false };
 
   return (
     <Card
@@ -1844,7 +1899,11 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
 
           <span
             className="hidden shrink-0 md:inline-flex mono text-xs tabular-nums text-muted-foreground"
-            title={bench.bench?.ok ? `Last benchmark: ${new Date(bench.bench.measuredAt).toLocaleString()}` : "No successful benchmark yet"}
+            title={
+              bench.bench?.ok
+                ? `Last benchmark: ${new Date(bench.bench.measuredAt).toLocaleString()}`
+                : "No successful benchmark yet"
+            }
           >
             <Gauge className="mr-1 h-3.5 w-3.5 text-primary" />
             {bench.bench?.ok
@@ -2035,7 +2094,11 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
                 }
               >
                 {pushedCount}/{assignedOnNode.length} pushed
-                {pushedGap > 0 ? " ⚠" : delivery.pending > 0 ? ` · ${deliveryPendingLabel(appliedOnNode)}` : ""}
+                {pushedGap > 0
+                  ? " ⚠"
+                  : delivery.pending > 0
+                    ? ` · ${deliveryPendingLabel(appliedOnNode)}`
+                    : ""}
               </Badge>
             </div>
             {pushedGap > 0 ? (
@@ -2059,7 +2122,13 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
                     return (
                       <li key={`${account.protocol}:${account.id}`} className="max-w-full">
                         <Badge
-                          variant={isOnline || isPushed ? "success" : state === "failed" ? "warning" : "neutral"}
+                          variant={
+                            isOnline || isPushed
+                              ? "success"
+                              : state === "failed"
+                                ? "warning"
+                                : "neutral"
+                          }
                           size="xs"
                           dot
                           pulse={isOnline}
@@ -2069,7 +2138,9 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
                               ? `${u} — online now`
                               : isPushed
                                 ? `${u} — pushed to this node, offline`
-                                : state === "failed" ? `${u} — delivery failed` : `${u} — awaiting delivery confirmation`
+                                : state === "failed"
+                                  ? `${u} — delivery failed`
+                                  : `${u} — awaiting delivery confirmation`
                           }
                         >
                           <span className="truncate">{u}</span>
@@ -2129,9 +2200,7 @@ function MeterTile({
         <span className="text-micro">{label}</span>
       </div>
       {unknown ? (
-        <div className="text-caption text-muted-foreground/70">
-          {reason ?? "not reporting"}
-        </div>
+        <div className="text-caption text-muted-foreground/70">{reason ?? "not reporting"}</div>
       ) : (
         <>
           <div className="mono text-caption font-bold tabular-nums text-foreground">
@@ -2437,12 +2506,27 @@ function NodeDialog({
   // New nodes are added in three steps; editing keeps one page.
   const NODE_STEPS = ["Location", "Domains & ports", "Services"];
   const STEP_OF: Record<string, number> = {
-    country: 0, city: 0, ip: 0, panelDomain: 1, vpnDomain: 1, agentPort: 1, protocols: 2, transports: 2,
+    country: 0,
+    city: 0,
+    ip: 0,
+    panelDomain: 1,
+    vpnDomain: 1,
+    agentPort: 1,
+    protocols: 2,
+    transports: 2,
   };
   const [step, setStep] = useState(0);
-  useEffect(() => { if (open) setStep(0); }, [open]);
+  useEffect(() => {
+    if (open) setStep(0);
+  }, [open]);
   const stepCls = (i: number) => (isEdit || step === i ? "grid gap-4" : "hidden");
-  const errorSteps = [...new Set(Object.entries(errors).filter(([, v]) => v).map(([k]) => STEP_OF[k] ?? 0))];
+  const errorSteps = [
+    ...new Set(
+      Object.entries(errors)
+        .filter(([, v]) => v)
+        .map(([k]) => STEP_OF[k] ?? 0),
+    ),
+  ];
 
   const save = async () => {
     // The master node is the panel box itself: it has no remote agent, no
@@ -2472,7 +2556,8 @@ function NodeDialog({
         if (!country.trim() || country.trim().length !== 2)
           next.country = "Two-letter ISO country code is required.";
         if (!city.trim()) next.city = "City slug is required.";
-        if (protocols.length + addons.length === 0) next.protocols = "Pick at least one protocol this node runs.";
+        if (protocols.length + addons.length === 0)
+          next.protocols = "Pick at least one protocol this node runs.";
         if (protocols.includes("xray") && transports.length === 0)
           next.transports = "Pick at least one Xray transport.";
       }
@@ -2546,7 +2631,9 @@ function NodeDialog({
     // success once the agent actually accepted the change.
     if (!isEdit || row.isMaster) {
       onSaved(row, !isEdit);
-      toast.success(isEdit ? "Node updated" : "Node created — install pending");
+      toast.success(isEdit ? "Node updated" : "Node created — install pending", {
+        important: true,
+      });
       return;
     }
 
@@ -2576,7 +2663,7 @@ function NodeDialog({
       alerts.clearNodeAlert(`push:${row.id}`);
       onSaved(row, false);
 
-      toast.success("Node updated");
+      toast.success("Node updated", { important: true });
     } catch (e) {
       // Persist the form even if starting the RPC push throws (offline node,
       // stale auth, chunk-load failure). The saved row will be retried by the
@@ -2617,386 +2704,394 @@ function NodeDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {!isEdit && <DialogSteps steps={NODE_STEPS} current={step} onSelect={setStep} errorSteps={errorSteps} />}
+        {!isEdit && (
+          <DialogSteps
+            steps={NODE_STEPS}
+            current={step}
+            onSelect={setStep}
+            errorSteps={errorSteps}
+          />
+        )}
         <div className="grid max-h-[65vh] gap-4 overflow-y-auto pr-1">
           <div className={stepCls(0)}>
-          <div className={`space-y-4 ${isEdit ? "hidden" : ""}`}>
-            <div className="space-y-2">
-              <Label>Country search</Label>
-              <div className="relative">
-                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder="Type country name (e.g. Ireland)..."
-                  className="pl-8"
-                  value={searchQuery}
-                  onChange={(e) => {
-                    const q = e.target.value;
-                    setSearchQuery(q);
-                    const query = q.toLowerCase().trim();
-                    if (query.length < 2) return;
+            <div className={`space-y-4 ${isEdit ? "hidden" : ""}`}>
+              <div className="space-y-2">
+                <Label>Country search</Label>
+                <div className="relative">
+                  <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Input
+                    placeholder="Type country name (e.g. Ireland)..."
+                    className="pl-8"
+                    value={searchQuery}
+                    onChange={(e) => {
+                      const q = e.target.value;
+                      setSearchQuery(q);
+                      const query = q.toLowerCase().trim();
+                      if (query.length < 2) return;
 
-                    const matches = COUNTRIES.filter((c) => c.name.toLowerCase().startsWith(query));
-                    const contains = COUNTRIES.filter(
-                      (c) =>
-                        c.name.toLowerCase().includes(query) &&
-                        !c.name.toLowerCase().startsWith(query),
-                    );
-                    const allMatches = [...matches, ...contains];
+                      const matches = COUNTRIES.filter((c) =>
+                        c.name.toLowerCase().startsWith(query),
+                      );
+                      const contains = COUNTRIES.filter(
+                        (c) =>
+                          c.name.toLowerCase().includes(query) &&
+                          !c.name.toLowerCase().startsWith(query),
+                      );
+                      const allMatches = [...matches, ...contains];
 
-                    if (allMatches.length > 0) {
-                      setCountry(allMatches[0].code);
-                    }
-                  }}
-                />
-                <div className="mt-1.5 flex flex-wrap gap-1.5 min-h-[24px]">
-                  {(function () {
-                    const q = searchQuery.toLowerCase().trim();
-                    if (q.length < 2) return null;
+                      if (allMatches.length > 0) {
+                        setCountry(allMatches[0].code);
+                      }
+                    }}
+                  />
+                  <div className="mt-1.5 flex flex-wrap gap-1.5 min-h-[24px]">
+                    {(function () {
+                      const q = searchQuery.toLowerCase().trim();
+                      if (q.length < 2) return null;
 
-                    const matches = COUNTRIES.filter((c) => c.name.toLowerCase().startsWith(q));
-                    const contains = COUNTRIES.filter(
-                      (c) =>
-                        c.name.toLowerCase().includes(q) && !c.name.toLowerCase().startsWith(q),
-                    );
-                    const list = [...matches, ...contains].slice(0, 8);
+                      const matches = COUNTRIES.filter((c) => c.name.toLowerCase().startsWith(q));
+                      const contains = COUNTRIES.filter(
+                        (c) =>
+                          c.name.toLowerCase().includes(q) && !c.name.toLowerCase().startsWith(q),
+                      );
+                      const list = [...matches, ...contains].slice(0, 8);
 
-                    return list.map((c) => (
-                      <button
-                        key={c.code}
-                        type="button"
-                        onClick={() => {
-                          setCountry(c.code);
-                          setSearchQuery(c.name);
-                        }}
-                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-medium transition-colors ${
-                          country === c.code
-                            ? "border-primary bg-primary/10 text-primary"
-                            : "border-border/60 bg-background/50 text-muted-foreground hover:border-primary/40 hover:text-primary"
-                        }`}
-                      >
-                        <CountryFlag code={c.code} className="h-2.5 w-3.5 rounded-[1px]" />
-                        {c.name}
-                      </button>
-                    ));
-                  })()}
+                      return list.map((c) => (
+                        <button
+                          key={c.code}
+                          type="button"
+                          onClick={() => {
+                            setCountry(c.code);
+                            setSearchQuery(c.name);
+                          }}
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-medium transition-colors ${
+                            country === c.code
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border/60 bg-background/50 text-muted-foreground hover:border-primary/40 hover:text-primary"
+                          }`}
+                        >
+                          <CountryFlag code={c.code} className="h-2.5 w-3.5 rounded-[1px]" />
+                          {c.name}
+                        </button>
+                      ));
+                    })()}
+                  </div>
                 </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Country code (ISO)">
+                  <div className="flex items-center gap-2">
+                    <Input
+                      placeholder="NL"
+                      maxLength={2}
+                      className={`uppercase mono ${errorRing(errors.country)}`}
+                      value={country}
+                      onChange={(e) => {
+                        setCountry(e.target.value.toUpperCase());
+                        clearError("country");
+                      }}
+                    />
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-input bg-background/50">
+                      <CountryFlag code={country} className="h-5 w-7 rounded-[1px]" />
+                    </div>
+                  </div>
+                </Field>
+
+                <Field label="City slug">
+                  <Input
+                    value={city}
+                    onChange={(e) => {
+                      setCity(e.target.value.toLowerCase().replace(/[^a-z0-9]/g, ""));
+                      clearError("city");
+                    }}
+                    placeholder="ams"
+                    className={errorRing(errors.city)}
+                  />
+                  <FieldError message={errors.city} />
+                </Field>
+                <Field label="Sequence" hint="Two digits — 01, 02, 03…">
+                  <Input
+                    inputMode="numeric"
+                    value={String(seq).padStart(2, "0")}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, "").slice(0, 2);
+                      setSeq(Math.max(1, Number(digits) || 0));
+                    }}
+                    className="mono"
+                  />
+                </Field>
               </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-3">
-              <Field label="Country code (ISO)">
-                <div className="flex items-center gap-2">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label={isEdit ? "Node name" : "Tag (for sorting)"}>
+                <Input value={tag} onChange={(e) => setTag(e.target.value)} placeholder="ams01" />
+              </Field>
+              {!isEdit && (
+                <Field
+                  label="Server IP"
+                  hint="This node's own public IP (curl -s ifconfig.me on the node) — used as the installer's safety guard"
+                >
                   <Input
-                    placeholder="NL"
-                    maxLength={2}
-                    className={`uppercase mono ${errorRing(errors.country)}`}
-                    value={country}
+                    value={ip}
                     onChange={(e) => {
-                      setCountry(e.target.value.toUpperCase());
-                      clearError("country");
+                      setIp(e.target.value);
+                      clearError("ip");
                     }}
+                    placeholder="203.0.113.5"
+                    className={`mono ${errorRing(errors.ip)}`}
                   />
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-input bg-background/50">
-                    <CountryFlag code={country} className="h-5 w-7 rounded-[1px]" />
-                  </div>
-                </div>
-              </Field>
-
-              <Field label="City slug">
-                <Input
-                  value={city}
-                  onChange={(e) => {
-                    setCity(e.target.value.toLowerCase().replace(/[^a-z0-9]/g, ""));
-                    clearError("city");
-                  }}
-                  placeholder="ams"
-                  className={errorRing(errors.city)}
-                />
-                <FieldError message={errors.city} />
-              </Field>
-              <Field label="Sequence" hint="Two digits — 01, 02, 03…">
-                <Input
-                  inputMode="numeric"
-                  value={String(seq).padStart(2, "0")}
-                  onChange={(e) => {
-                    const digits = e.target.value.replace(/\D/g, "").slice(0, 2);
-                    setSeq(Math.max(1, Number(digits) || 0));
-                  }}
-                  className="mono"
-                />
-              </Field>
+                  <FieldError message={errors.ip} />
+                </Field>
+              )}
             </div>
           </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={isEdit ? "Node name" : "Tag (for sorting)"}>
-              <Input value={tag} onChange={(e) => setTag(e.target.value)} placeholder="ams01" />
-            </Field>
-            {!isEdit && (
+          <div className={stepCls(1)}>
+            <div className="space-y-3 rounded-lg border border-border/60 bg-muted/20 p-3">
               <Field
-                label="Server IP"
-                hint="This node's own public IP (curl -s ifconfig.me on the node) — used as the installer's safety guard"
+                label="1 · Node panel domain"
+                hint="Single hostname only, no wildcard — e.g. it-mil01.node-example.net"
               >
                 <Input
-                  value={ip}
+                  value={panelDomain}
                   onChange={(e) => {
-                    setIp(e.target.value);
-                    clearError("ip");
+                    setPanelDomain(e.target.value);
+                    clearError("panelDomain");
                   }}
-                  placeholder="203.0.113.5"
-                  className={`mono ${errorRing(errors.ip)}`}
+                  className={`mono ${errorRing(errors.panelDomain)}`}
+                  placeholder="it-mil01.node-example.net"
                 />
-                <FieldError message={errors.ip} />
+                <FieldError message={errors.panelDomain} />
               </Field>
-            )}
-          </div>
 
-          </div>
-          <div className={stepCls(1)}>
-          <div className="space-y-3 rounded-lg border border-border/60 bg-muted/20 p-3">
-            <Field
-              label="1 · Node panel domain"
-              hint="Single hostname only, no wildcard — e.g. it-mil01.node-example.net"
-            >
-              <Input
-                value={panelDomain}
-                onChange={(e) => {
-                  setPanelDomain(e.target.value);
-                  clearError("panelDomain");
-                }}
-                className={`mono ${errorRing(errors.panelDomain)}`}
-                placeholder="it-mil01.node-example.net"
-              />
-              <FieldError message={errors.panelDomain} />
-            </Field>
-
-            <Field
-              label="2 · VPN domain for this node"
-              hint="Must be a different hostname than the panel domain. Single: it-mil01.edge-example.com · Wildcard: *.edge-example.com (needs DNS-01)."
-            >
-              <Input
-                value={vpnDomain}
-                onChange={(e) => {
-                  setVpnDomain(e.target.value);
-                  clearError("vpnDomain");
-                }}
-                className={`mono ${errorRing(errors.vpnDomain)}`}
-                placeholder="it-mil01.edge-example.com"
-              />
-              <FieldError message={errors.vpnDomain} />
-            </Field>
-            <p className="text-xs text-muted-foreground">
-              The panel domain is only for the secure TLS control channel between panel and node;
-              the VPN domain carries user traffic. They must be two different hostnames, both
-              pointing (A record) to this node's IP before you run the installer. The installer
-              issues real Let's Encrypt certificates for each.
-            </p>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            {!isEdit && (
               <Field
-                label="Agent port"
-                hint={
-                  portReserved
-                    ? `Reserved (nginx / SSH / Cloudflare origin / ZiVPN: ${RESERVED_PORTS.join(", ")}). Pick a free port such as 4001, 4401 or 51443.`
-                    : portTaken
-                      ? "Already used on another node"
-                      : "mTLS port master ↔ node. Avoid Cloudflare-supported ports and anything nginx / core services bind."
-                }
+                label="2 · VPN domain for this node"
+                hint="Must be a different hostname than the panel domain. Single: it-mil01.edge-example.com · Wildcard: *.edge-example.com (needs DNS-01)."
+              >
+                <Input
+                  value={vpnDomain}
+                  onChange={(e) => {
+                    setVpnDomain(e.target.value);
+                    clearError("vpnDomain");
+                  }}
+                  className={`mono ${errorRing(errors.vpnDomain)}`}
+                  placeholder="it-mil01.edge-example.com"
+                />
+                <FieldError message={errors.vpnDomain} />
+              </Field>
+              <p className="text-xs text-muted-foreground">
+                The panel domain is only for the secure TLS control channel between panel and node;
+                the VPN domain carries user traffic. They must be two different hostnames, both
+                pointing (A record) to this node's IP before you run the installer. The installer
+                issues real Let's Encrypt certificates for each.
+              </p>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              {!isEdit && (
+                <Field
+                  label="Agent port"
+                  hint={
+                    portReserved
+                      ? `Reserved (nginx / SSH / Cloudflare origin / ZiVPN: ${RESERVED_PORTS.join(", ")}). Pick a free port such as 4001, 4401 or 51443.`
+                      : portTaken
+                        ? "Already used on another node"
+                        : "mTLS port master ↔ node. Avoid Cloudflare-supported ports and anything nginx / core services bind."
+                  }
+                >
+                  <div className="flex gap-2">
+                    <Input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={agentPort}
+                      onChange={(e) => {
+                        setAgentPort(Number(e.target.value) || 0);
+                        clearError("agentPort");
+                      }}
+                      className={
+                        portTaken || portReserved || errors.agentPort ? "border-destructive" : ""
+                      }
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      title="Pick a random free high port"
+                      onClick={() => setAgentPort(suggestAgentPort(undefined))}
+                    >
+                      <Dices className="h-4 w-4" />
+                    </Button>
+                  </div>
+                  <FieldError message={errors.agentPort} />
+                </Field>
+              )}
+
+              <Field
+                label="Total traffic cap"
+                hint="0 = unlimited. Toast at 80 %, node auto-disables at 100 %."
               >
                 <div className="flex gap-2">
                   <Input
                     type="number"
-                    min={1}
-                    max={65535}
-                    value={agentPort}
-                    onChange={(e) => {
-                      setAgentPort(Number(e.target.value) || 0);
-                      clearError("agentPort");
-                    }}
-                    className={
-                      portTaken || portReserved || errors.agentPort ? "border-destructive" : ""
-                    }
+                    min={0}
+                    step={trafficUnit === "TB" ? 0.1 : 1}
+                    value={trafficAmount}
+                    onChange={(e) => setTrafficAmount(Number(e.target.value) || 0)}
                   />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    title="Pick a random free high port"
-                    onClick={() => setAgentPort(suggestAgentPort(undefined))}
-                  >
-                    <Dices className="h-4 w-4" />
-                  </Button>
+                  <div className="inline-flex rounded-md border border-border/60 p-0.5">
+                    {(["GB", "TB"] as const).map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        onClick={() => setTrafficUnit(u)}
+                        className={`px-2.5 text-xs rounded ${trafficUnit === u ? "bg-primary/15 text-primary" : "text-muted-foreground"}`}
+                      >
+                        {u}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <FieldError message={errors.agentPort} />
               </Field>
-            )}
-
-            <Field
-              label="Total traffic cap"
-              hint="0 = unlimited. Toast at 80 %, node auto-disables at 100 %."
-            >
-              <div className="flex gap-2">
-                <Input
-                  type="number"
-                  min={0}
-                  step={trafficUnit === "TB" ? 0.1 : 1}
-                  value={trafficAmount}
-                  onChange={(e) => setTrafficAmount(Number(e.target.value) || 0)}
-                />
-                <div className="inline-flex rounded-md border border-border/60 p-0.5">
-                  {(["GB", "TB"] as const).map((u) => (
-                    <button
-                      key={u}
-                      type="button"
-                      onClick={() => setTrafficUnit(u)}
-                      className={`px-2.5 text-xs rounded ${trafficUnit === u ? "bg-primary/15 text-primary" : "text-muted-foreground"}`}
-                    >
-                      {u}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </Field>
-          </div>
-
+            </div>
           </div>
           <div className={stepCls(2)}>
-          {!isEdit && (
-            <div>
-              <div className="mb-2 stat-label">Protocols this node runs</div>
-              <div className="flex flex-wrap gap-2">
-                {ALL_PROTOCOLS.map((p) => (
-                  <label
-                    key={p.id}
-                    className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-xs ${protocols.includes(p.id) ? "border-primary bg-primary/10" : "border-border/60"}`}
-                  >
-                    <Checkbox
-                      checked={protocols.includes(p.id)}
-                      onCheckedChange={() => {
-                        setProtocols((s) => toggle(s, p.id));
-                        clearError("protocols");
-                      }}
-                    />
-                    {p.label}
-                  </label>
-                ))}
-                {ALL_ADDONS.map((p) => (
-                  <label
-                    key={p.id}
-                    className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-xs ${addons.includes(p.id) ? "border-primary bg-primary/10" : "border-border/60"}`}
-                  >
-                    <Checkbox
-                      checked={addons.includes(p.id)}
-                      onCheckedChange={() => {
-                        setAddons((s) => toggle(s, p.id));
-                        clearError("protocols");
-                      }}
-                    />
-                    {p.label}
-                  </label>
-                ))}
-              </div>
-              <p className="mt-1.5 text-caption text-muted-foreground">
-                You can install, remove or switch any of these on and off later from the server's Setup page.
-              </p>
-              <FieldError message={errors.protocols} />
-            </div>
-          )}
-
-          {!isEdit && (
-            <div className="rounded-md border border-border/60 bg-muted/30 p-3 space-y-2">
-              <div className="stat-label">
-                Infrastructure provider (optional — powers cost tracking)
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Provider">
-                  <Select
-                    value={providerId || "__none"}
-                    onValueChange={(v) => {
-                      setProviderId(v === "__none" ? "" : v);
-                      setProviderPlanId("");
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="No provider" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__none">— None —</SelectItem>
-                      {providers.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {p.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field label="Plan">
-                  <Select
-                    value={providerPlanId || "__none"}
-                    onValueChange={(v) => {
-                      const nextPlanId = v === "__none" ? "" : v;
-                      setProviderPlanId(nextPlanId);
-                      const plan = providers
-                        .find((p) => p.id === providerId)
-                        ?.plans.find((pl) => pl.id === nextPlanId);
-                      const cap = trafficGiBFromPlanBandwidth(plan?.bandwidth);
-                      if (cap !== null) {
-                        setTrafficLimitGiB(cap);
-                        setTrafficUnit(cap >= 1024 ? "TB" : "GB");
-                      }
-                    }}
-                    disabled={!providerId}
-                  >
-                    <SelectTrigger>
-                      <SelectValue
-                        placeholder={providerId ? "Select plan" : "Pick provider first"}
+            {!isEdit && (
+              <div>
+                <div className="mb-2 stat-label">Protocols this node runs</div>
+                <div className="flex flex-wrap gap-2">
+                  {ALL_PROTOCOLS.map((p) => (
+                    <label
+                      key={p.id}
+                      className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-xs ${protocols.includes(p.id) ? "border-primary bg-primary/10" : "border-border/60"}`}
+                    >
+                      <Checkbox
+                        checked={protocols.includes(p.id)}
+                        onCheckedChange={() => {
+                          setProtocols((s) => toggle(s, p.id));
+                          clearError("protocols");
+                        }}
                       />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__none">— None —</SelectItem>
-                      {providers
-                        .find((p) => p.id === providerId)
-                        ?.plans.map((pl) => (
-                          <SelectItem key={pl.id} value={pl.id}>
-                            {pl.name} · ${pl.priceUsd}/{pl.cycle === "yearly" ? "yr" : "mo"}
+                      {p.label}
+                    </label>
+                  ))}
+                  {ALL_ADDONS.map((p) => (
+                    <label
+                      key={p.id}
+                      className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-xs ${addons.includes(p.id) ? "border-primary bg-primary/10" : "border-border/60"}`}
+                    >
+                      <Checkbox
+                        checked={addons.includes(p.id)}
+                        onCheckedChange={() => {
+                          setAddons((s) => toggle(s, p.id));
+                          clearError("protocols");
+                        }}
+                      />
+                      {p.label}
+                    </label>
+                  ))}
+                </div>
+                <p className="mt-1.5 text-caption text-muted-foreground">
+                  You can install, remove or switch any of these on and off later from the server's
+                  Setup page.
+                </p>
+                <FieldError message={errors.protocols} />
+              </div>
+            )}
+
+            {!isEdit && (
+              <div className="rounded-md border border-border/60 bg-muted/30 p-3 space-y-2">
+                <div className="stat-label">
+                  Infrastructure provider (optional — powers cost tracking)
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Provider">
+                    <Select
+                      value={providerId || "__none"}
+                      onValueChange={(v) => {
+                        setProviderId(v === "__none" ? "" : v);
+                        setProviderPlanId("");
+                      }}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="No provider" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none">— None —</SelectItem>
+                        {providers.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.name}
                           </SelectItem>
                         ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-              </div>
-              {providers.length === 0 && (
-                <div className="text-xs text-muted-foreground">
-                  No providers configured. Add one on the Providers page to track spend.
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="Plan">
+                    <Select
+                      value={providerPlanId || "__none"}
+                      onValueChange={(v) => {
+                        const nextPlanId = v === "__none" ? "" : v;
+                        setProviderPlanId(nextPlanId);
+                        const plan = providers
+                          .find((p) => p.id === providerId)
+                          ?.plans.find((pl) => pl.id === nextPlanId);
+                        const cap = trafficGiBFromPlanBandwidth(plan?.bandwidth);
+                        if (cap !== null) {
+                          setTrafficLimitGiB(cap);
+                          setTrafficUnit(cap >= 1024 ? "TB" : "GB");
+                        }
+                      }}
+                      disabled={!providerId}
+                    >
+                      <SelectTrigger>
+                        <SelectValue
+                          placeholder={providerId ? "Select plan" : "Pick provider first"}
+                        />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none">— None —</SelectItem>
+                        {providers
+                          .find((p) => p.id === providerId)
+                          ?.plans.map((pl) => (
+                            <SelectItem key={pl.id} value={pl.id}>
+                              {pl.name} · ${pl.priceUsd}/{pl.cycle === "yearly" ? "yr" : "mo"}
+                            </SelectItem>
+                          ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
                 </div>
-              )}
-            </div>
-          )}
+                {providers.length === 0 && (
+                  <div className="text-xs text-muted-foreground">
+                    No providers configured. Add one on the Providers page to track spend.
+                  </div>
+                )}
+              </div>
+            )}
 
-          {!isEdit && (
-            <div className="flex items-center justify-between rounded-md border border-border/60 bg-muted/30 p-3">
-              <div>
-                <div className="text-sm font-medium">Node state</div>
-                <div className="text-xs text-muted-foreground">
-                  Enabled routes traffic normally · Maintenance keeps it monitored but takes it out
-                  of new assignments · Disabled stops services and polling.
+            {!isEdit && (
+              <div className="flex items-center justify-between rounded-md border border-border/60 bg-muted/30 p-3">
+                <div>
+                  <div className="text-sm font-medium">Node state</div>
+                  <div className="text-xs text-muted-foreground">
+                    Enabled routes traffic normally · Maintenance keeps it monitored but takes it
+                    out of new assignments · Disabled stops services and polling.
+                  </div>
                 </div>
+                <Select value={status} onValueChange={(v) => setStatus(v as NodeStatus)}>
+                  <SelectTrigger className="w-40">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="enabled">Enabled</SelectItem>
+                    <SelectItem value="maintenance">Maintenance</SelectItem>
+                    <SelectItem value="disabled">Disabled</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
-              <Select value={status} onValueChange={(v) => setStatus(v as NodeStatus)}>
-                <SelectTrigger className="w-40">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="enabled">Enabled</SelectItem>
-                  <SelectItem value="maintenance">Maintenance</SelectItem>
-                  <SelectItem value="disabled">Disabled</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-          {/* Outbound routing is per-USER (Accounts → user → Outbound), not
+            )}
+            {/* Outbound routing is per-USER (Accounts → user → Outbound), not
               per-node, so the node-wide override block was removed here. */}
           </div>
         </div>
@@ -3016,14 +3111,14 @@ function NodeDialog({
             <Button onClick={() => setStep(step + 1)}>Next</Button>
           )}
           {(isEdit || step === NODE_STEPS.length - 1) && (
-          <Button onClick={save} disabled={saving}>
-            {saving ? (
-              <Loader2 className="mr-1 h-4 w-4 animate-spin" />
-            ) : (
-              <ShieldCheck className="mr-1 h-4 w-4" />
-            )}
-            {saving ? "Updating…" : isEdit ? "Save" : "Create node"}
-          </Button>
+            <Button onClick={save} disabled={saving}>
+              {saving ? (
+                <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+              ) : (
+                <ShieldCheck className="mr-1 h-4 w-4" />
+              )}
+              {saving ? "Updating…" : isEdit ? "Save" : "Create node"}
+            </Button>
           )}
         </DialogFooter>
       </DialogContent>
@@ -3179,7 +3274,8 @@ function InstallDialog({ row, onClose }: { row: NodeRow | null; onClose: () => v
   const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
   const options = new URLSearchParams({ port: String(port) });
   if (expectedIp) options.set("ip", expectedIp);
-  const installerUrl = master + "/api/public/node-install/" + encodeURIComponent(row.id) + "?" + options;
+  const installerUrl =
+    master + "/api/public/node-install/" + encodeURIComponent(row.id) + "?" + options;
   const variables = {
     NODE_ID: row.id,
     MASTER: master,
@@ -3188,26 +3284,34 @@ function InstallDialog({ row, onClose }: { row: NodeRow | null; onClose: () => v
     VPN_DOMAIN: vpnDomain,
     PANEL_DOMAIN: panelDomain,
     EXTRA_DOMAINS: extraDomains.join(","),
-    ALLOWED_PANEL_IPS: (row.allowedPanelIps ?? []).map((ip) => ip.trim()).filter(Boolean).join(","),
+    ALLOWED_PANEL_IPS: (row.allowedPanelIps ?? [])
+      .map((ip) => ip.trim())
+      .filter(Boolean)
+      .join(","),
   };
   const envArgs = Object.entries(variables)
     .filter(([, value]) => value)
     .map(([name, value]) => name + "=" + shellQuote(value))
     .join(" ");
-  const oneLiner = installKey ? [
-    '(bootstrap=$(mktemp)',
-    `trap 'rm -f -- "$bootstrap"' EXIT`,
-    'status=$(curl -fsS --proto "=https" --max-time 120 -w "%{http_code}" -o "$bootstrap" -H ' +
-      shellQuote("X-Install-Key: " + installKey) + " -- " + shellQuote(installerUrl) + ")",
-    '[ "$status" = 200 ]',
-    "sudo env " + envArgs + addonInstallEnv(row.addonProtocols) + ' bash "$bootstrap")',
-  ].join(" && ") : "";
+  const oneLiner = installKey
+    ? [
+        "(bootstrap=$(mktemp)",
+        `trap 'rm -f -- "$bootstrap"' EXIT`,
+        'status=$(curl -fsS --proto "=https" --max-time 120 -w "%{http_code}" -o "$bootstrap" -H ' +
+          shellQuote("X-Install-Key: " + installKey) +
+          " -- " +
+          shellQuote(installerUrl) +
+          ")",
+        '[ "$status" = 200 ]',
+        "sudo env " + envArgs + addonInstallEnv(row.addonProtocols) + ' bash "$bootstrap")',
+      ].join(" && ")
+    : "";
 
   const copy = () => {
     if (!oneLiner) return;
     navigator.clipboard.writeText(oneLiner).then(() => {
       setCopied(true);
-      toast.success("Copied");
+      toast.success("Copied", { important: true });
       setTimeout(() => setCopied(false), 1500);
     });
   };
@@ -3228,7 +3332,10 @@ function InstallDialog({ row, onClose }: { row: NodeRow | null; onClose: () => v
         <div className="max-h-[62vh] space-y-4 overflow-y-auto overscroll-contain pr-1">
           <div className="relative">
             <pre className="mono max-h-[220px] overflow-auto whitespace-pre-wrap break-all rounded-md border border-border/60 bg-muted/30 p-3 pr-24 text-xs leading-relaxed">
-              {oneLiner || (keyState === "pending" ? "Preparing install command…" : "Install command unavailable.")}
+              {oneLiner ||
+                (keyState === "pending"
+                  ? "Preparing install command…"
+                  : "Install command unavailable.")}
             </pre>
             <Button
               size="sm"
@@ -3244,11 +3351,16 @@ function InstallDialog({ row, onClose }: { row: NodeRow | null; onClose: () => v
 
           {keyState === "error" && (
             <p className="text-xs text-destructive">
-              The panel could not issue an install key. Sign in again if your session expired, then reopen this dialog.
+              The panel could not issue an install key. Sign in again if your session expired, then
+              reopen this dialog.
             </p>
           )}
 
-          {oneLiner && <p className="text-xs text-muted-foreground">This command expires in two hours. Keep it private.</p>}
+          {oneLiner && (
+            <p className="text-xs text-muted-foreground">
+              This command expires in two hours. Keep it private.
+            </p>
+          )}
 
           {ipIsPanel && (
             <p className="text-xs text-warning">

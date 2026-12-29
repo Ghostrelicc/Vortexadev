@@ -11,7 +11,7 @@
 // This helper is the single place that turns those results into an actionable
 // toast. It never recomputes a verdict: it only reports what the server said.
 
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 
 export interface AccountPushOutcome {
   node?: { id?: string } | undefined;

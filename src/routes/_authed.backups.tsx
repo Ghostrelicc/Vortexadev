@@ -12,7 +12,7 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api, formatBytes, type RemoteBackupCfg } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { BackupsSkeleton } from "@/components/skeletons";
 import { PageBody, PageHeader, GRID_3 } from "@/components/patterns/page";
 import { CardHeaderRow } from "@/components/patterns/card-header";
@@ -55,21 +55,21 @@ function BackupsPage() {
     mutationFn: (dest: "local" | "telegram" | "s3") => api.backups.create(dest),
     onSuccess: (r: any) => {
       qc.invalidateQueries({ queryKey: ["backups"] });
-      if (r?.remote?.ok) toast.success(`Backup created + uploaded (${r.remote.status})`);
+      if (r?.remote?.ok) toast.success(`Backup created + uploaded (${r.remote.status})`, { important: true });
       else if (r?.remote && !r.remote.ok) toast.warning(`Backup created — remote upload failed: ${r.remote.error || r.remote.status}`);
-      else if (r?.telegramDelivered === true) toast.success("Backup created and sent to Telegram");
+      else if (r?.telegramDelivered === true) toast.success("Backup created and sent to Telegram", { important: true });
       else if (r?.telegramDelivered === false) toast.warning("Backup saved locally. Telegram delivery failed.");
-      else toast.success("Backup created");
+      else toast.success("Backup created", { important: true });
     },
   });
   const restore = useMutation({
     mutationFn: (id: string) => api.backups.restore(id),
-    onSuccess: () => toast.success("Restore complete"),
+    onSuccess: () => toast.success("Restore complete", { important: true }),
     onError: (e: Error) => toast.error(e?.message || "Restore failed — nothing was restored"),
   });
   const remove  = useMutation({
     mutationFn: (id: string) => api.backups.remove(id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["backups"] }); toast.success("Deleted"); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["backups"] }); toast.success("Deleted", { important: true }); },
     onError: (e: Error) => toast.error(e?.message || "Delete failed"),
   });
 
@@ -151,7 +151,7 @@ function RemoteStorageCard({ cfg, onSaved }: { cfg?: RemoteBackupCfg; onSaved: (
   const save = useMutation({
     onError: (e: Error) => toast.error(e?.message || "Action failed"),
     mutationFn: () => api.backups.remoteSet(local),
-    onSuccess: () => { toast.success("Remote storage saved"); onSaved(); },
+    onSuccess: () => { toast.success("Remote storage saved", { important: true }); onSaved(); },
   });
 
   const test = async () => {

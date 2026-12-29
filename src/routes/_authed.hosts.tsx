@@ -2,7 +2,7 @@ import { CountryFlag } from "@/components/ui/country-flag";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
   BadgeCheck,
   ChevronDown,
@@ -475,7 +475,7 @@ function CertDialog({
             className="gap-1"
             onClick={() => {
               navigator.clipboard?.writeText(chain);
-              toast.success("Certificate copied");
+              toast.success("Certificate copied", { important: true });
             }}
           >
             <ClipboardCopy className="w-4 h-4" /> Copy
@@ -542,7 +542,7 @@ function XrayHostMatrix({
                 className="h-8 gap-1"
                 onClick={() => {
                   setProtoRoot(node.id, proto, protocolDrafts[proto] ?? protocolRoot);
-                  toast.success(`${PROTO_LABEL[proto]} host updated`);
+                  toast.success(`${PROTO_LABEL[proto]} host updated`, { important: true });
                   onChange();
                 }}
               >
@@ -826,7 +826,7 @@ function SlotHostDialog({
                 { sni: isTls ? sni : "", host: getOwnSlotOpts(node.id, proto, transport, slot.sec, slot.mode).host, allowInsecure: isTls && allowInsecure },
                 slot.mode,
               );
-              toast.success(`${slotName(slot)} updated`);
+              toast.success(`${slotName(slot)} updated`, { important: true });
               onSaved();
               onClose();
             }}
@@ -954,7 +954,7 @@ function AddHostDialog({
       setBusy(false);
       onSaved();
       if (!verified) return;
-      toast.success(`${addr} verified on this node`);
+      toast.success(`${addr} verified on this node`, { important: true });
       if (exported?.ok) {
         setCert({ chain: exported.fullchain, issuedAt: exported.issuedAt });
         return;
@@ -963,7 +963,7 @@ function AddHostDialog({
       return;
     }
 
-    toast.success(`${addr} added`);
+    toast.success(`${addr} added`, { important: true });
     setBusy(false);
     onSaved();
     onClose();
@@ -1195,7 +1195,7 @@ function HostCard({
       onChange();
       return;
     }
-    toast.success(`Certificate issued for ${host.address}`);
+    toast.success(`Certificate issued for ${host.address}`, { important: true });
     await validate();
   };
 
@@ -1247,7 +1247,7 @@ function HostCard({
               return;
             }
             deleteNodeHost(node.id, host.id);
-            toast.success("Host removed");
+            toast.success("Host removed", { important: true });
             onChange();
           }}
         >
@@ -1268,7 +1268,7 @@ function HostCard({
                   `These configs use ${host.address} and will fall back to the node's default certificate:\n\n${used.map((u) => "• " + u.where).join("\n")}\n\nRemove the certificate anyway?`,
                 )) return;
                 upsertNodeHost(node.id, { id: host.id, tls: false, cert: undefined, wildcard: false, validation: { state: "unknown" } });
-                toast.success("Certificate removed — domain is now non-TLS");
+                toast.success("Certificate removed — domain is now non-TLS", { important: true });
                 if (!node.isMaster) {
                   const rest = listTlsDomains(node.id, node.vpnDomain || "").filter((d) => d !== host.address.trim().toLowerCase());
                   if (rest.length) void issueNodeCerts(node, rest, [host.address.trim().toLowerCase()]);
@@ -1367,7 +1367,7 @@ function EditHostDialog({
           : host.validation
         : { state: "valid", detail: "NTLS host — no TLS validation required" },
     });
-    toast.success("Host updated");
+    toast.success("Host updated", { important: true });
     onSaved();
     onClose();
   };

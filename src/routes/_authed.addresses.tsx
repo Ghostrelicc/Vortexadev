@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Globe2, Network, Save, Trash2, Layers, RotateCcw } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { XRAY_TRANSPORT_LABELS } from "@/lib/api";
 import { listNodes, flagFor, countryName, type NodeRow } from "@/lib/nodes-store";
 import { ScopeSelector } from "@/components/scope-pills";
@@ -85,7 +85,9 @@ const slotsForTransport = (t: AddrTransport): Array<AddrXhttpMode | undefined> =
 
 function nodeHasOverrides(nodeId: string): boolean {
   return ADDR_PROTOCOLS.some((p) =>
-    ADDR_TRANSPORTS.some((t) => slotsForTransport(t).some((m) => !!getNodeOverride(nodeId, p, t, m).host)),
+    ADDR_TRANSPORTS.some((t) =>
+      slotsForTransport(t).some((m) => !!getNodeOverride(nodeId, p, t, m).host),
+    ),
   );
 }
 
@@ -103,7 +105,9 @@ function AddressesPage() {
   }, [scope, nodes]);
 
   const node = nodes.find((n) => n.id === scope) || null;
-  const [sel, setSel] = useState<readonly [AddrProtocol, AddrTransport, AddrXhttpMode?] | null>(null);
+  const [sel, setSel] = useState<readonly [AddrProtocol, AddrTransport, AddrXhttpMode?] | null>(
+    null,
+  );
 
   return (
     <PageBody>
@@ -123,7 +127,10 @@ function AddressesPage() {
           {node ? (
             <>
               <Badge variant="outline" className="gap-1">
-                <span><CountryFlag code={node.country} /></span> {node.tag || node.id}
+                <span>
+                  <CountryFlag code={node.country} />
+                </span>{" "}
+                {node.tag || node.id}
               </Badge>
               <span>
                 Editing {countryName(node.country) || node.country} only — blank fields fall back to
@@ -181,35 +188,47 @@ function ProtocolCard({
 
   const applyAll = () => {
     const v = bulk.trim();
-    for (const t of ADDR_TRANSPORTS) for (const mode of slotsForTransport(t)) {
-      if (node) {
-        if (v) setNodeOverride(node.id, protocol, t, { host: v }, mode);
-        else clearNodeOverride(node.id, protocol, t, mode);
-      } else {
-        if (v) upsertAddressProfile(protocol, t, { host: v }, mode);
-        else deleteAddressProfile(protocol, t, mode);
+    for (const t of ADDR_TRANSPORTS)
+      for (const mode of slotsForTransport(t)) {
+        if (node) {
+          if (v) setNodeOverride(node.id, protocol, t, { host: v }, mode);
+          else clearNodeOverride(node.id, protocol, t, mode);
+        } else {
+          if (v) upsertAddressProfile(protocol, t, { host: v }, mode);
+          else deleteAddressProfile(protocol, t, mode);
+        }
       }
-    }
     toast.success(
       v
         ? `${protocol.toUpperCase()} → ${v} on ${node ? node.tag || node.id : "all nodes"}`
         : `${protocol.toUpperCase()} addresses cleared`,
+      { important: true },
     );
     setBulk("");
     onChange();
   };
 
   const clearNodeOverridesForProtocol = () => {
-    if (!window.confirm(`Remove every per-node ${protocol.toUpperCase()} override? The global address will apply fleet-wide.`)) return;
-    for (const n of nodes) for (const t of ADDR_TRANSPORTS) for (const mode of slotsForTransport(t)) clearNodeOverride(n.id, protocol, t, mode);
-    toast.success(`${protocol.toUpperCase()} per-node overrides cleared — global now wins everywhere`);
+    if (
+      !window.confirm(
+        `Remove every per-node ${protocol.toUpperCase()} override? The global address will apply fleet-wide.`,
+      )
+    )
+      return;
+    for (const n of nodes)
+      for (const t of ADDR_TRANSPORTS)
+        for (const mode of slotsForTransport(t)) clearNodeOverride(n.id, protocol, t, mode);
+    toast.success(
+      `${protocol.toUpperCase()} per-node overrides cleared — global now wins everywhere`,
+      { important: true },
+    );
     onChange();
   };
 
   const slots = ADDR_TRANSPORTS.flatMap((t) => slotsForTransport(t).map((mode) => ({ t, mode })));
   const setCount = slots.filter(({ t, mode }) => {
     const g = getAddressProfile(protocol, t, mode).host ?? "";
-    const o = node ? getNodeOverride(node.id, protocol, t, mode).host ?? "" : "";
+    const o = node ? (getNodeOverride(node.id, protocol, t, mode).host ?? "") : "";
     return !!(node ? o || g : g);
   }).length;
 
@@ -219,7 +238,8 @@ function ProtocolCard({
       title={protocol.toUpperCase()}
       subtitle={
         <span className="text-xs text-muted-foreground">
-          {setCount} of {slots.length} transports have a custom address · {node ? `${flagFor(node.country)} ${node.tag || node.id}` : "all nodes"}
+          {setCount} of {slots.length} transports have a custom address ·{" "}
+          {node ? `${flagFor(node.country)} ${node.tag || node.id}` : "all nodes"}
         </span>
       }
       meta={
@@ -237,7 +257,9 @@ function ProtocolCard({
       }
     >
       <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3 sm:flex-row sm:items-center">
-        <span className="shrink-0 text-xs font-medium text-muted-foreground">Set every transport</span>
+        <span className="shrink-0 text-xs font-medium text-muted-foreground">
+          Set every transport
+        </span>
         <DomainCombobox
           value={bulk}
           onChange={setBulk}
@@ -256,7 +278,7 @@ function ProtocolCard({
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {slots.map(({ t, mode }) => {
           const globalHost = getAddressProfile(protocol, t, mode).host ?? "";
-          const overrideHost = node ? getNodeOverride(node.id, protocol, t, mode).host ?? "" : "";
+          const overrideHost = node ? (getNodeOverride(node.id, protocol, t, mode).host ?? "") : "";
           const host = node ? overrideHost || globalHost : globalHost;
           const active = sel?.[0] === protocol && sel?.[1] === t && sel?.[2] === mode;
           return (
@@ -281,12 +303,17 @@ function ProtocolCard({
                   </Badge>
                 ) : null}
                 {node && overrideHost ? (
-                  <Badge variant="outline" className="ml-auto border-warning/50 text-micro text-warning">
+                  <Badge
+                    variant="outline"
+                    className="ml-auto border-warning/50 text-micro text-warning"
+                  >
                     override
                   </Badge>
                 ) : null}
               </span>
-              <span className={`w-full truncate font-mono text-xs ${host ? "text-foreground" : "text-muted-foreground"}`}>
+              <span
+                className={`w-full truncate font-mono text-xs ${host ? "text-foreground" : "text-muted-foreground"}`}
+              >
                 {host || (node ? nodeFallback(node) || "node domain" : "node domain (default)")}
               </span>
             </button>
@@ -339,6 +366,7 @@ function SlotEditor({
         empty
           ? `${comboLabel(protocol, transport, xhttpMode)} override removed`
           : `${comboLabel(protocol, transport, xhttpMode)} → ${fields.host || globalHost || "inherited"} on ${node.tag || node.id}`,
+        { important: true },
       );
     } else {
       if (empty) deleteAddressProfile(protocol, transport, xhttpMode);
@@ -347,6 +375,7 @@ function SlotEditor({
         empty
           ? `${comboLabel(protocol, transport, xhttpMode)} cleared on all nodes`
           : `${comboLabel(protocol, transport, xhttpMode)} → ${fields.host} on all nodes`,
+        { important: true },
       );
     }
     onChange();
@@ -356,7 +385,7 @@ function SlotEditor({
     if (node) clearNodeOverride(node.id, protocol, transport, xhttpMode);
     else deleteAddressProfile(protocol, transport, xhttpMode);
     setHost("");
-    toast.success("Cleared");
+    toast.success("Cleared", { important: true });
     onChange();
   };
 
@@ -379,7 +408,9 @@ function SlotEditor({
             onKeyDown={(e) => {
               if (e.key === "Enter" && dirty) save();
             }}
-            placeholder={node ? globalHost || nodeFallback(node) || "de.example.com" : "ws.example.com"}
+            placeholder={
+              node ? globalHost || nodeFallback(node) || "de.example.com" : "ws.example.com"
+            }
             className="h-8 font-mono text-xs"
           />
         </Field>

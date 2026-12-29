@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { MapPin, Plus } from "lucide-react";
 import { Link } from "@tanstack/react-router";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { SectionCard } from "@/components/patterns/section-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,7 +35,7 @@ export function NodeRegionCard({ nodeId }: { nodeId: string }) {
     }
     reload();
     const name = listRegions().find((r) => r.id === targetId)?.name;
-    toast.success(name ? `Server added to ${name}` : "Server removed from its region");
+    toast.success(name ? `Server added to ${name}` : "Server removed from its region", { important: true });
   };
 
   const create = () => {

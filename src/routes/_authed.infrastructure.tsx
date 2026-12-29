@@ -36,7 +36,7 @@ import {
   Building2,
   Package,
 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
   displayVersion,
   useNodes,
@@ -67,16 +67,19 @@ import type { Entry } from "@/lib/heartbeat/types";
 export const Route = createFileRoute("/_authed/infrastructure")({
   head: () => ({
     meta: [
-{ title: "Fleet infrastructure — ReignovaX VPN" },
-{
+      { title: "Fleet infrastructure — ReignovaX VPN" },
+      {
         name: "description",
         content: "Cluster-wide rollup: capacity, cert expiry, agent versions across every node.",
       },
-{ property: "og:title", content: "Fleet infrastructure — ReignovaX VPN" },
-{ property: "og:description", content: "Cluster-wide rollup: capacity, cert expiry, agent versions across every node." },
-{ property: "og:type", content: "website" },
-{ name: "twitter:card", content: "summary" }
-],
+      { property: "og:title", content: "Fleet infrastructure — ReignovaX VPN" },
+      {
+        property: "og:description",
+        content: "Cluster-wide rollup: capacity, cert expiry, agent versions across every node.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
   }),
   component: InfraPage,
 });
@@ -96,7 +99,9 @@ function fleetStatus(online: number, total: number): ChipStatus {
 
 function InfraPage() {
   const rows = useNodes();
-  const [beats, setBeats] = useState<Record<string, Partial<Entry> & { reportedFingerprint?: string }>>({});
+  const [beats, setBeats] = useState<
+    Record<string, Partial<Entry> & { reportedFingerprint?: string }>
+  >({});
   useEffect(() => subscribeFeed((snapshot) => setBeats(snapshot.beats)), []);
   const [upgrading, setUpgrading] = useState(false);
   const [regionRows, setRegionRows] = useState<Region[]>([]);
@@ -139,12 +144,14 @@ function InfraPage() {
   }, [rows]);
 
   const versionRows = rows.map((row) => {
-    const observed = String(beats[row.id]?.version ?? "").trim().replace(/^v/i, "");
+    const observed = String(beats[row.id]?.version ?? "")
+      .trim()
+      .replace(/^v/i, "");
     const stored = displayVersion(row);
     const version = [observed, stored].find((value) => /^\d+\.\d+/.test(value));
     return { row, version };
   });
-  const knownVersions = new Set(versionRows.flatMap(({ version }) => version ? [version] : []));
+  const knownVersions = new Set(versionRows.flatMap(({ version }) => (version ? [version] : [])));
 
   const totals = useMemo(() => {
     const online = rows.filter((r) => isNodeUp(liveStatus(r))).length;
@@ -187,12 +194,10 @@ function InfraPage() {
               try {
                 const res = await forEachNode(updateNodeAgent);
                 if (res.ok > 0) {
-                  toast.success(
-                    `Node update successful · ${res.ok}/${res.ok + res.failed}`,
-                    res.failed
-                      ? { description: `${res.failed} node(s) did not complete` }
-                      : undefined,
-                  );
+                  toast.success(`Node update successful · ${res.ok}/${res.ok + res.failed}`, {
+                    description: res.failed ? `${res.failed} node(s) did not complete` : undefined,
+                    important: true,
+                  });
                 }
               } catch (e) {
                 console.warn("[infrastructure] fleet update failed:", e);
@@ -216,7 +221,12 @@ function InfraPage() {
           icon={Globe}
           tone="info"
         />
-        <StatCard label="Allowance used" value={`${totals.used.toFixed(1)} GiB`} icon={Cpu} tone="warning" />
+        <StatCard
+          label="Allowance used"
+          value={`${totals.used.toFixed(1)} GiB`}
+          icon={Cpu}
+          tone="warning"
+        />
       </div>
 
       <Card className="p-0 overflow-hidden">
@@ -241,10 +251,10 @@ function InfraPage() {
                 )}
               >
                 <div className="flex items-center gap-3">
-                  <span className="text-xl leading-none"><CountryFlag code={code} /></span>
-                  <span className="text-xs font-semibold text-foreground">
-                    {code}
+                  <span className="text-xl leading-none">
+                    <CountryFlag code={code} />
                   </span>
+                  <span className="text-xs font-semibold text-foreground">{code}</span>
                   <span className="stat-label">
                     {list.length} node{list.length === 1 ? "" : "s"}
                   </span>
@@ -337,7 +347,7 @@ function InfraPage() {
                       onClick={() => {
                         deleteRegion(r.id);
                         refresh();
-                        toast.success("Region removed");
+                        toast.success("Region removed", { important: true });
                       }}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -425,12 +435,20 @@ function InfraPage() {
           <CardHeaderRow
             icon={Package}
             title="Agent versions"
-            meta={<Badge variant="outline">{knownVersions.size} installed {knownVersions.size === 1 ? "version" : "versions"}</Badge>}
+            meta={
+              <Badge variant="outline">
+                {knownVersions.size} installed {knownVersions.size === 1 ? "version" : "versions"}
+              </Badge>
+            }
           />
           <div className="divide-y divide-border/60 px-4">
             {versionRows.map(({ row, version }) => (
               <div key={row.id} className="flex items-center justify-between gap-3 py-3">
-                <Link to="/nodes/$id" params={{ id: row.uuid || row.id }} className="min-w-0 truncate text-sm font-medium hover:underline">
+                <Link
+                  to="/nodes/$id"
+                  params={{ id: row.uuid || row.id }}
+                  className="min-w-0 truncate text-sm font-medium hover:underline"
+                >
                   <CountryFlag code={row.country} /> {row.tag || row.id}
                 </Link>
                 <Badge variant={version ? "secondary" : "outline"} className="shrink-0 font-mono">
@@ -446,21 +464,38 @@ function InfraPage() {
           <div className="divide-y divide-border/60 px-4">
             {rows.map((row) => {
               const beat = beats[row.id];
-              const normalize = (fingerprint?: string) => fingerprint?.toLowerCase().replaceAll(":", "").trim() || "";
+              const normalize = (fingerprint?: string) =>
+                fingerprint?.toLowerCase().replaceAll(":", "").trim() || "";
               const pinned = normalize(beat?.fingerprint || row.mTlsFingerprint);
               const reported = normalize(beat?.reportedFingerprint);
               const local = row.isMaster || row.id === "local-01";
               const mismatch = !local && !!(pinned && reported && pinned !== reported);
               const stopped = ["disabled", "offline"].includes(liveStatus(row));
-              const label = local ? "Local node"
-                : mismatch ? "Pin mismatch"
-                  : pinned ? "Pinned"
-                    : stopped ? "Offline · unpinned"
+              const label = local
+                ? "Local node"
+                : mismatch
+                  ? "Pin mismatch"
+                  : pinned
+                    ? "Pinned"
+                    : stopped
+                      ? "Offline · unpinned"
                       : "Awaiting enrollment";
-              const status: ChipStatus = local ? "active" : mismatch ? "pending" : pinned ? "active" : stopped ? "offline" : "pending";
+              const status: ChipStatus = local
+                ? "active"
+                : mismatch
+                  ? "pending"
+                  : pinned
+                    ? "active"
+                    : stopped
+                      ? "offline"
+                      : "pending";
               return (
                 <div key={row.id} className="flex items-center justify-between gap-3 py-3">
-                  <Link to="/nodes/$id" params={{ id: row.uuid || row.id }} className="min-w-0 truncate text-sm font-medium hover:underline">
+                  <Link
+                    to="/nodes/$id"
+                    params={{ id: row.uuid || row.id }}
+                    className="min-w-0 truncate text-sm font-medium hover:underline"
+                  >
                     <CountryFlag code={row.country} /> {row.tag || row.id}
                   </Link>
                   <StatusChip status={status} label={label} pulse={false} />
@@ -518,7 +553,7 @@ function RegionDialog({
     saveRegion(row);
     onSaved();
     onOpenChange(false);
-    toast.success(editing ? "Region updated" : "Region created");
+    toast.success(editing ? "Region updated" : "Region created", { important: true });
   };
 
   return (
@@ -553,7 +588,9 @@ function RegionDialog({
                   className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 hover:bg-muted/40"
                 >
                   <Checkbox checked={members.includes(n.id)} onCheckedChange={() => toggle(n.id)} />
-                  <span className="text-lg leading-none"><CountryFlag code={n.country} /></span>
+                  <span className="text-lg leading-none">
+                    <CountryFlag code={n.country} />
+                  </span>
                   <span className="mono text-caption">{n.id}</span>
                 </label>
               ))}
@@ -586,5 +623,5 @@ function exportCsv(rows: { key: string; label: string; total: number; nodeCount:
   a.download = `infra-cost-${new Date().toISOString().slice(0, 10)}.csv`;
   a.click();
   URL.revokeObjectURL(url);
-  toast.success("CSV exported");
+  toast.success("CSV exported", { important: true });
 }

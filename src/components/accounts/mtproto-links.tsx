@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import { ExternalLink, QrCode, RefreshCw, Send } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { api, type MtprotoLink, type MtprotoServerLinks } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -89,7 +89,7 @@ export function MtprotoLinks({ accountId }: { accountId: string }) {
       qc.invalidateQueries({ queryKey: ["accounts", accountId] });
       toast.success("New secret made", {
         description: "Old links stop working once each server picks up the change. Send the new links.",
-      });
+       important: true });
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Could not make a new secret"),
   });

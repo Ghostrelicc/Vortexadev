@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Users2, Zap, Download, Loader2 } from "lucide-react";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
@@ -116,7 +116,7 @@ export function BulkCreateDialog({
         if (j.status === "done") {
           toast.success(
             `${j.ok}/${j.total} accounts created`,
-            j.errors.length ? { description: `${j.errors.length} failed · ${j.errors[0]}` } : undefined,
+            j.errors.length ? { description: `${j.errors.length} failed · ${j.errors[0]}`, important: true } : { important: true },
           );
           return;
         }
@@ -180,7 +180,7 @@ export function BulkCreateDialog({
         created: [], errors: [], startedAt: new Date().toISOString(),
       });
       setJobId(res.jobId);
-      toast.success(`Creating ${res.total} accounts — running in the background`);
+      toast.success(`Creating ${res.total} accounts — running in the background`, { important: true });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not start the bulk job");
     } finally {

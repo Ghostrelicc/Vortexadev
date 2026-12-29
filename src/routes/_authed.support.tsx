@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { api, type SupportThread, type SupportMessage } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { PageBody, PageHeader } from "@/components/patterns/page";
 import { CardHeaderRow } from "@/components/patterns/card-header";
@@ -122,7 +122,7 @@ function SupportPage() {
 
   const closeTicket = useMutation({
     mutationFn: (id: string) => api.support.close(id),
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["support", "threads"] }); toast.success("Ticket closed"); },
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["support", "threads"] }); toast.success("Ticket closed", { important: true }); },
     onError: (error: Error) => toast.error(error.message),
   });
   const visibleThreads = threads.filter(t => (!unreadOnly || t.unread > 0) && `${t.name} ${t.telegramId} ${t.lastText}`.toLowerCase().includes(search.toLowerCase()));

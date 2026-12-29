@@ -12,7 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { api, type BotSettings } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
   Bot, LifeBuoy, MessageSquare, Send, Sparkles, Upload, Loader2, X,
   Save, RotateCcw, AlertTriangle, CheckCircle2, Circle, ExternalLink,
@@ -54,7 +54,7 @@ function BotPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["bot"] });
       setDirty(false);
-      toast.success("Bot settings saved");
+      toast.success("Bot settings saved", { important: true });
     },
     onError: (e: any) => toast.error(e?.message || "Could not save bot settings"),
   });
@@ -62,7 +62,7 @@ function BotPage() {
     mutationFn: () => api.bot.restart(),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["bot"] });
-      toast.success("Bot & panel restarting — reconnecting in a few seconds");
+      toast.success("Bot & panel restarting — reconnecting in a few seconds", { important: true });
     },
     onError: (e: any) => toast.error(e?.message || "Could not restart bot"),
   });
@@ -561,7 +561,7 @@ function AdminControlsCard({
                   className="h-7 w-7 shrink-0"
                   onClick={() => {
                     navigator.clipboard?.writeText(c.cmd);
-                    toast.success(`Copied ${c.cmd}`);
+                    toast.success(`Copied ${c.cmd}`, { important: true });
                   }}
                 >
                   <Copy className="h-3.5 w-3.5" />
@@ -608,7 +608,7 @@ function MediaPicker({ kind, url, onKind, onUrl }: {
       if (!r?.url) { toast.error("Upload returned no URL"); return; }
       onUrl(r.url);
       onKind(r.mediaType || "document");
-      toast.success("File uploaded");
+      toast.success("File uploaded", { important: true });
     },
     onError: (e: any) => toast.error(e?.message || "Upload failed"),
   });
@@ -756,7 +756,7 @@ function BroadcastCard() {
       if ((r?.sent ?? 0) === 0 && (r?.failed ?? 0) > 0) {
         toast.error(`All ${r.failed} sends failed${errs[0] ? ` — ${errs[0]}` : ""}`);
       } else {
-        toast.success(`Sent to ${r?.sent ?? 0}/${r?.count ?? 0}${r?.failed ? ` · ${r.failed} failed${errs[0] ? ` (${errs[0]})` : ""}` : ""}`);
+        toast.success(`Sent to ${r?.sent ?? 0}/${r?.count ?? 0}${r?.failed ? ` · ${r.failed} failed${errs[0] ? ` (${errs[0]})` : ""}` : ""}`, { important: true });
         setText(""); setMedias([]); setPicked({});
       }
     },
@@ -951,7 +951,7 @@ function DirectMessageCard() {
       ...(mediaType && mediaUrl ? { mediaType, mediaUrl } : {}),
     }),
     onSuccess: () => {
-      toast.success("DM delivered");
+      toast.success("DM delivered", { important: true });
       setText(""); setMediaUrl("");
     },
     onError: (e: any) => toast.error(e?.message || "Could not send"),

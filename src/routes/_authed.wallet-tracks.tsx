@@ -18,7 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api, formatMoney, formatDateTime } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { PageBody, PageHeader } from "@/components/patterns/page";
 import { CardHeaderRow } from "@/components/patterns/card-header";
 import { StatCard } from "@/components/patterns/stat-card";
@@ -75,14 +75,14 @@ function WalletTracksPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["wallet-summary"] });
       qc.invalidateQueries({ queryKey: ["wallet-txns"] });
-      toast.success("Gift delivered"); setGiftOpen(false);
+      toast.success("Gift delivered", { important: true }); setGiftOpen(false);
     },
     onError: (e: any) => toast.error(e?.message || "Failed"),
   });
 
   const monthly = useMutation({
     mutationFn: () => api.wallet.monthlyClose(),
-    onSuccess: (r) => toast.success(`Statements: ${r.sent} sent, ${r.failed} failed (${r.users} users)`),
+    onSuccess: (r) => toast.success(`Statements: ${r.sent} sent, ${r.failed} failed (${r.users} users)`, { important: true }),
     onError: (e: any) => toast.error(e?.message || "Failed"),
   });
 
@@ -342,7 +342,7 @@ function ApprovalsPane({ requests, plans }: { requests: any; plans: any[] }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["wallet-requests"] });
       qc.invalidateQueries({ queryKey: ["wallet-summary"] });
-      toast.success("Decision recorded");
+      toast.success("Decision recorded", { important: true });
     },
     onError: (e: any) => toast.error(e?.message || "Failed"),
   });
@@ -352,7 +352,7 @@ function ApprovalsPane({ requests, plans }: { requests: any; plans: any[] }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["wallet-requests"] });
       qc.invalidateQueries({ queryKey: ["wallet-summary"] });
-      toast.success("Decision recorded");
+      toast.success("Decision recorded", { important: true });
     },
     onError: (e: any) => toast.error(e?.message || "Failed"),
   });

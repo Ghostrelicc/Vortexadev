@@ -2,10 +2,11 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, MessageSquare, ShoppingBag } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { PageBody, PageHeader } from "@/components/patterns/page";
 import { Badge } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -72,7 +73,7 @@ function PurchasedAccountsPage() {
         });
       }
       setConfirmation(null);
-      toast.success(result.changed ? `${result.changed} account${result.changed === 1 ? "" : "s"} updated` : "The purchase status is already up to date");
+      toast.success(result.changed ? `${result.changed} account${result.changed === 1 ? "" : "s"} updated` : "The purchase status is already up to date", { important: true });
     },
     onError: (error: Error) => toast.error(error.message),
   });
@@ -110,7 +111,10 @@ function PurchasedAccountsPage() {
                 <div className="truncate text-xs text-muted-foreground">{item.planName} · {item.id}</div>
               </div>
               <div className="text-sm text-muted-foreground">
-                <div>{protocols.join(" / ")} · {nodeCount} {nodeCount === 1 ? "node" : "nodes"}</div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {protocols.map((p) => <ProtocolBadge key={p} protocol={p} size="xs" />)}
+                  <span className="text-xs text-muted-foreground">{nodeCount} {nodeCount === 1 ? "node" : "nodes"}</span>
+                </div>
                 {statuses.includes("deleted") && <div className="text-xs">Deleted by admin</div>}
               </div>
               <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
@@ -144,7 +148,10 @@ function PurchasedAccountsPage() {
         <ul className="max-h-[35vh] space-y-2 overflow-auto" aria-label="Accounts and assigned nodes">
           {purchase.accounts.map((account) => <li key={`${account.protocol}:${account.username}`} className="rounded-lg border border-border px-3 py-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="break-all text-sm font-medium">{account.username} · {account.protocol.toUpperCase()}</span>
+              <span className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+                <span className="break-all">{account.username}</span>
+                <ProtocolBadge protocol={account.protocol} size="xs" />
+              </span>
               <StatusBadge status={account.status} />
             </div>
             {account.remarks && <p className="mt-1 text-xs text-muted-foreground">{account.remarks}</p>}

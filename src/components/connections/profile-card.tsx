@@ -6,6 +6,7 @@ import { useState } from "react";
 import { ChevronDown, Globe2 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import { CopyButton } from "@/components/copy-button";
 import { cn } from "@/lib/utils";
 import type { ConnectionProfile } from "@/lib/api";
@@ -32,13 +33,13 @@ export function AddressProfileCard({
             <span className="truncate text-sm font-medium">{profile.label}</span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-1">
-            <Badge variant="outline" className="mono text-micro">{protocol}</Badge>
+            <ProtocolBadge protocol={protocol} size="xs" />
             <Badge variant="outline" className="mono text-micro">{transport}</Badge>
             <Badge variant="outline" className={cn("mono text-micro", tls === "TLS" ? "text-success border-success/40" : "text-muted-foreground")}>{tls}</Badge>
           </div>
         </div>
         <div className="shrink-0">
-          <CopyButton variant="outline" size="sm" text={profile.link} className="sticky top-2" />
+          <CopyButton variant="outline" size="sm" text={profile.link} className="sticky top-14" />
         </div>
       </div>
 

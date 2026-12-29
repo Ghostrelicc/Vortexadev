@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, Check } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -57,7 +57,7 @@ export function CopyButton({
       }
       setCopied(true);
       if (toastMessage !== null) {
-        toast.success(toastMessage ?? copiedLabel, { duration: feedbackMs });
+        toast.success(toastMessage ?? copiedLabel, { duration: feedbackMs, important: true });
       }
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(() => setCopied(false), feedbackMs);

@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { NumberField } from "@/components/ui/number-field";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { DialogSteps } from "@/components/dialog-steps";
@@ -20,7 +21,7 @@ import { DialogSteps } from "@/components/dialog-steps";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api, formatMoney, type Plan, type PlanMode, type Cdn } from "@/lib/api";
 import { useNodes } from "@/lib/nodes-store";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { PlansSkeleton } from "@/components/skeletons";
 import { PageBody, PageHeader, SectionRule } from "@/components/patterns/page";
 import { StatCard } from "@/components/patterns/stat-card";
@@ -99,7 +100,7 @@ function PlansPage() {
     },
     onError: (e: Error, _v, ctx) => { ctx?.rollback?.(); toast.error(e?.message || "Action failed"); },
     mutationFn: (id: string) => api.plans.remove(id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["plans"] }); toast.success("Plan deleted"); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["plans"] }); toast.success("Plan deleted", { important: true }); },
   });
 
   const toggleActive = useMutation({
@@ -109,7 +110,7 @@ function PlansPage() {
     },
     onError: (e: Error, _v, ctx) => { ctx?.rollback?.(); toast.error(e?.message || "Action failed"); },
     mutationFn: (p: Plan) => api.plans.save({ ...p, active: !p.active }),
-    onSuccess: (_r, p) => { qc.invalidateQueries({ queryKey: ["plans"] }); toast.success(p.active ? "Purchases disabled" : "Purchases enabled"); },
+    onSuccess: (_r, p) => { qc.invalidateQueries({ queryKey: ["plans"] }); toast.success(p.active ? "Purchases disabled" : "Purchases enabled", { important: true }); },
   });
 
   if (!data) return <PlansSkeleton />;
@@ -216,7 +217,7 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["plans"] });
-      toast.success(initial ? "Plan updated" : "Plan created");
+      toast.success(initial ? "Plan updated" : "Plan created", { important: true });
       onOpenChange(false);
     },
   });
@@ -647,7 +648,7 @@ function PlanDetailDialog({ plan, onOpenChange, onEdit }: { plan: Plan | null; o
                           ) : null}
                         </TableCell>
 
-                        <TableCell className="mono text-xs">{ax.protocol}</TableCell>
+                        <TableCell><ProtocolBadge protocol={ax.protocol} size="xs" /></TableCell>
                         <TableCell><Badge variant="outline" className="text-xs">{ax.status || "—"}</Badge></TableCell>
                         <TableCell className="text-xs">{ax.expiresAt ? new Date(ax.expiresAt).toLocaleDateString() : "—"}</TableCell>
                       </TableRow>

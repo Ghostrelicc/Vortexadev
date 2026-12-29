@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CalendarClock, Download, FileSpreadsheet, Info, Plus, Trash2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { api, type Account } from "@/lib/api";
 import { useNodes, liveStatus, type NodeRow } from "@/lib/nodes-store";
 import { SectionCard } from "@/components/patterns/section-card";
@@ -167,7 +167,7 @@ export function ScheduledReportsCard() {
     });
     writeScheduledReports([...readScheduledReports(), report]);
     setName("");
-    toast.success(`Schedule added — next run ${describeNextRun(report)}`);
+    toast.success(`Schedule added — next run ${describeNextRun(report)}`, { important: true });
   };
 
   const removeSchedule = (id: string) => {
@@ -189,7 +189,7 @@ export function ScheduledReportsCard() {
   const generateNow = (report: ScheduledReport, auto = false) => {
     const filename = downloadReport(report, accounts, nodes);
     writeScheduledReports(readScheduledReports().map((r) => (r.id === report.id ? { ...r, lastRunAt: Date.now() } : r)));
-    toast.success(auto ? "Scheduled report generated" : "Report downloaded", { description: filename });
+    toast.success(auto ? "Scheduled report generated" : "Report downloaded", { description: filename , important: true });
   };
 
   // Auto-run due schedules only while this console tab is open. There is no

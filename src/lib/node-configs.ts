@@ -588,8 +588,14 @@ export function validateConfig(
   if (security === "ntls" && (advanced.shared?.finalmask || advanced.outbound?.finalmask))
     e.advancedTransport = "FinalMask requires a dedicated TCP profile with TLS or REALITY";
   if (c.transport === "xhttp" && c.xhttpMode !== "packet-up" &&
-      (advanced.shared?.uplinkHTTPMethod === "GET" || ["header", "cookie"].includes(String(advanced.shared?.uplinkDataPlacement))))
+      (["GET", "HEAD"].includes(String(advanced.shared?.uplinkHTTPMethod)) || ["header", "cookie"].includes(String(advanced.shared?.uplinkDataPlacement))))
     e.advancedTransport = "The selected xHTTP uplink options require packet-up mode";
+  if (security === "reality" && c.transport === "tcp") {
+    const masks = [...(advanced.shared?.finalmask as { tcp?: unknown[] } | undefined)?.tcp ?? [],
+      ...(advanced.outbound?.finalmask as { tcp?: unknown[] } | undefined)?.tcp ?? []];
+    if (masks.some((mask) => !["filter", "proxy-protocol", "sudoku"].includes(String((mask as { type?: unknown })?.type ?? "").toLowerCase())))
+      e.advancedTransport = "REALITY TCP listeners only accept filter, proxy-protocol or sudoku TCP masks";
+  }
   if (c.transport === "xhttp" && c.xhttpMode === "stream-one" && advanced.outbound?.downloadSettings)
     e.advancedTransport = "A separate xHTTP download endpoint requires a mode other than stream-one";
   if (security === "reality" && (advanced.shared?.header as { type?: string } | undefined)?.type === "http")
@@ -639,6 +645,9 @@ export function validateConfig(
       }
     }
   }
+  const proxyFronts = externalProxyEndpoints(c);
+  if (proxyFronts.length && c.transport === "tcp" && (advanced.shared?.header as { type?: string } | undefined)?.type === "http" && c.security !== "reality")
+    e.advancedTransport = "Raw HTTP headers cannot be combined with external proxy fronts on a TCP profile";
   if (security === "tls" && shared && (c.tlsMinVersion === "1.3" || c.tlsMaxVersion === "1.2" || c.tlsRejectUnknownSni === "on" || c.tlsSessionResumption === "on" || !!c.tlsCipherSuites || !!c.tlsCurvePreferences?.length || !!c.tlsMasterKeyLog))
     e.tlsMinVersion = "This TLS policy belongs to the shared HTTPS frontend. Choose a dedicated port.";
   if (c.tlsMinVersion === "1.3" && c.tlsMaxVersion === "1.2")
@@ -841,8 +850,10 @@ export function buildXhttpExtra(
 ): Record<string, unknown> | null {
   if (c.transport !== "xhttp") return null;
   const advanced = transportObjects(c.advancedTransport ?? {}, c.transport);
-  const { tlsSettings: _tls, sockopt: _socket, ...transportClient } = advanced.outbound ?? {};
-  const extra = { ...advanced.shared, ...transportClient };
+  const { tlsSettings: _tls, sockopt: _socket, externalProxy: _proxy, ...sharedClient } = advanced.shared ?? {};
+  const { externalProxy: _outProxy, ...obClient } = advanced.outbound ?? {};
+  const { tlsSettings: _tls2, sockopt: _socket2, ...transportClient } = obClient;
+  const extra = { ...sharedClient, ...transportClient };
   if (c.xmuxMode !== "on" || extra.xmux) return Object.keys(extra).length ? extra : null;
   const maxConcurrency = cleanXmuxRange(c.xmuxMaxConcurrency, XMUX_DEFAULTS.maxConcurrency);
   const maxConnections = cleanXmuxRange(c.xmuxMaxConnections, XMUX_DEFAULTS.maxConnections);
@@ -868,12 +879,199 @@ export function advancedGrpcMode(c: NodeConfig): boolean {
   return typeof mode === "boolean" ? mode : c.grpcClientMulti === "on";
 }
 
-export function buildClientFinalMask(c: Pick<NodeConfig, "transport" | "advancedTransport">) {
+type FinalMask = {
+  tcp?: Record<string, unknown>[];
+  udp?: Record<string, unknown>[];
+  quicParams?: Record<string, unknown>;
+};
+const SERVER_ONLY_MASKS = new Set(["filter", "proxy-protocol"]);
+const BRUTAL_RATE = /^\s*\d+(?:\.\d+)?/;
+
+function maskType(mask: unknown): string {
+  return typeof (mask as { type?: unknown } | undefined)?.type === "string"
+    ? String((mask as { type: string }).type).toLowerCase()
+    : "";
+}
+
+function dropServerOnlyMasks(mask: FinalMask): FinalMask {
+  const out: FinalMask = { ...mask };
+  for (const layer of ["tcp", "udp"] as const) {
+    const list = out[layer];
+    if (!Array.isArray(list)) continue;
+    const kept = list.filter((entry) => {
+      const type = maskType(entry);
+      if (type === "xmc") {
+        const settings = (entry as { settings?: Record<string, unknown> }).settings;
+        const yggdrasil = settings?.yggdrasil;
+        if (yggdrasil && typeof yggdrasil === "object" && !Array.isArray(yggdrasil)) {
+          const { allow: _allow, ...rest } = yggdrasil as Record<string, unknown>;
+          (entry as { settings: Record<string, unknown> }).settings = { ...settings, yggdrasil: rest };
+        }
+      }
+      return !SERVER_ONLY_MASKS.has(type);
+    });
+    if (kept.length) out[layer] = kept;
+    else delete out[layer];
+  }
+  return out;
+}
+
+function clientQuicParams(listener: Record<string, unknown>): Record<string, unknown> {
+  const client: Record<string, unknown> = {};
+  let congestionKey = "";
+  for (const [key, value] of Object.entries(listener)) {
+    const lower = key.toLowerCase();
+    if (lower === "brutalup") client.brutalDown = value;
+    else if (lower === "brutaldown") client.brutalUp = value;
+    else {
+      if (lower === "congestion") congestionKey = key;
+      client[key] = value;
+    }
+  }
+  const congestion = congestionKey ? client[congestionKey] : undefined;
+  if (typeof congestion === "string" && congestion.toLowerCase() === "force-brutal") {
+    const rate = String(client.brutalUp ?? "").trim();
+    const match = BRUTAL_RATE.exec(rate);
+    if (!match || !(Number(match[0]) > 0)) delete client[congestionKey];
+  }
+  return client;
+}
+
+function mergeFinalMasks(base: FinalMask, extra: FinalMask): FinalMask {
+  const out: FinalMask = { ...base };
+  for (const layer of ["tcp", "udp"] as const) {
+    const add = extra[layer];
+    if (Array.isArray(add) && add.length) out[layer] = [...(out[layer] ?? []), ...add];
+  }
+  if (extra.quicParams && !out.quicParams) out.quicParams = extra.quicParams;
+  return out;
+}
+
+function cleanFinalMask(raw: FinalMask | undefined): FinalMask | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const out: FinalMask = {};
+  if (Array.isArray(raw.tcp) && raw.tcp.length) out.tcp = raw.tcp;
+  if (Array.isArray(raw.udp) && raw.udp.length) out.udp = raw.udp;
+  if (raw.quicParams && typeof raw.quicParams === "object" && Object.keys(raw.quicParams).length) out.quicParams = raw.quicParams;
+  return out.tcp || out.udp || out.quicParams ? out : undefined;
+}
+
+/** The FinalMask a client runs: outbound masks first, then the stream-level masks.
+ *  Server-only masks are dropped and the listener's QUIC Brutal rates are swapped
+ *  because each side sends at its `brutalUp` and receives at its `brutalDown`. */
+export function buildClientFinalMask(c: Pick<NodeConfig, "transport" | "advancedTransport">, client = true) {
   const options = transportObjects(c.advancedTransport ?? {}, c.transport);
-  const shared = options.shared?.finalmask as { tcp: unknown[] } | undefined;
-  const outbound = options.outbound?.finalmask as { tcp: unknown[] } | undefined;
-  const tcp = [...outbound?.tcp ?? [], ...shared?.tcp ?? []];
-  return tcp.length ? { tcp } : undefined;
+  const shared = options.shared?.finalmask as FinalMask | undefined;
+  const outbound = options.outbound?.finalmask as FinalMask | undefined;
+  let merged = mergeFinalMasks(outbound ?? {}, shared ?? {});
+  // Clone before projecting so dropping xmc allow-lists or server-only masks
+  // never mutates the stored profile options.
+  merged = cleanFinalMask(structuredClone(merged)) ?? {};
+  if (!Object.keys(merged).length) return undefined;
+  if (client) {
+    merged = dropServerOnlyMasks(merged);
+    if (merged.quicParams) {
+      const quic = clientQuicParams(merged.quicParams);
+      if (Object.keys(quic).length) merged.quicParams = quic;
+      else delete merged.quicParams;
+    }
+  } else if (merged.quicParams) {
+    delete merged.quicParams.udpHop;
+    if (!Object.keys(merged.quicParams).length) delete merged.quicParams;
+  }
+  return Object.keys(merged).length ? merged : undefined;
+}
+
+/** FinalMask the node listener runs for this profile (externalProxy endpoints
+ *  may merge their own masks over this). */
+export function buildSharedFinalMask(c: Pick<NodeConfig, "transport" | "advancedTransport">) {
+  const options = transportObjects(c.advancedTransport ?? {}, c.transport);
+  const shared = options.shared?.finalmask as FinalMask | undefined;
+  const outbound = options.outbound?.finalmask as FinalMask | undefined;
+  return cleanFinalMask(mergeFinalMasks(shared ?? {}, outbound ?? {}));
+}
+
+export type ExternalProxyEndpoint = {
+  dest: string;
+  port: number;
+  remark?: string;
+  forceTls?: "same" | "tls" | "none";
+  sni?: string;
+  fingerprint?: string;
+  alpn?: string[];
+  pinnedPeerCertSha256?: string[];
+  verifyPeerCertByName?: string;
+  echConfigList?: string;
+  cipherSuites?: string;
+  vlessRoute?: number;
+  allowInsecure?: boolean;
+};
+
+/** Valid external proxy fronts stored on a profile's stream options. These emit
+ *  one share link per entry, each pointing at the front instead of the node. */
+export function externalProxyEndpoints(c: Pick<NodeConfig, "transport" | "advancedTransport">): ExternalProxyEndpoint[] {
+  const options = transportObjects(c.advancedTransport ?? {}, c.transport);
+  const raw = options.shared?.externalProxy;
+  if (!Array.isArray(raw)) return [];
+  const out: ExternalProxyEndpoint[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const row = item as Record<string, unknown>;
+    const dest = typeof row.dest === "string" ? row.dest.trim().toLowerCase() : "";
+    if (!dest) continue;
+    const port = Number(row.port);
+    const entry: ExternalProxyEndpoint = {
+      dest,
+      port: Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 443,
+      forceTls: row.forceTls === "tls" || row.forceTls === "none" ? row.forceTls : "same",
+    };
+    if (typeof row.remark === "string" && row.remark.trim()) entry.remark = row.remark.trim().slice(0, 128);
+    if (typeof row.sni === "string" && row.sni.trim()) entry.sni = row.sni.trim().toLowerCase();
+    if (typeof row.fingerprint === "string" && FINGERPRINTS.includes(row.fingerprint)) entry.fingerprint = row.fingerprint;
+    if (Array.isArray(row.alpn)) {
+      const alpn = row.alpn.map((x) => String(x)).filter((x) => ["h3", "h2", "http/1.1"].includes(x)).slice(0, 3);
+      if (alpn.length) entry.alpn = [...new Set(alpn)];
+    }
+    if (Array.isArray(row.pinnedPeerCertSha256)) {
+      const pins = row.pinnedPeerCertSha256.map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean).slice(0, 8);
+      if (pins.length) entry.pinnedPeerCertSha256 = pins;
+    }
+    if (typeof row.verifyPeerCertByName === "string" && row.verifyPeerCertByName.trim()) entry.verifyPeerCertByName = row.verifyPeerCertByName.trim();
+    if (typeof row.echConfigList === "string" && row.echConfigList.trim()) entry.echConfigList = row.echConfigList.trim();
+    if (typeof row.cipherSuites === "string" && row.cipherSuites.trim()) entry.cipherSuites = row.cipherSuites.trim();
+    if (typeof row.vlessRoute === "number" && Number.isInteger(row.vlessRoute) && row.vlessRoute >= 0 && row.vlessRoute <= 65535) entry.vlessRoute = row.vlessRoute;
+    if (typeof row.allowInsecure === "boolean") entry.allowInsecure = row.allowInsecure;
+    out.push(entry);
+  }
+  return out;
+}
+
+function applyVlessRoute(id: string, route: number | undefined): string {
+  if (route === undefined) return id;
+  const hex = id.replaceAll("-", "");
+  if (!/^[0-9a-f]{32}$/i.test(hex)) return id;
+  const bytes = hex.slice(0, 32).split("");
+  const hi = (route >> 8).toString(16).padStart(2, "0");
+  const lo = (route & 0xff).toString(16).padStart(2, "0");
+  bytes[12] = hi[0]; bytes[13] = hi[1]; bytes[14] = lo[0]; bytes[15] = lo[1];
+  const plain = bytes.join("").toLowerCase();
+  return `${plain.slice(0, 8)}-${plain.slice(8, 12)}-${plain.slice(12, 16)}-${plain.slice(16, 20)}-${plain.slice(20)}`;
+}
+
+/** One link per external proxy entry, or the single node link without any. */
+export function buildConfigLinks(
+  c: NodeConfig,
+  a: LinkAccount,
+  rootDomain: string,
+  remark: string,
+  realityPublicKey = "",
+): { link: string; endpoint?: ExternalProxyEndpoint; remark: string }[] {
+  const endpoints = externalProxyEndpoints(c);
+  if (!endpoints.length) return [{ link: buildConfigLink(c, a, rootDomain, remark, realityPublicKey), remark }];
+  return endpoints.map((endpoint) => {
+    const epRemark = endpoint.remark ? `${remark} - ${endpoint.remark}` : remark;
+    return { endpoint, remark: epRemark, link: buildConfigLink(c, a, rootDomain, epRemark, realityPublicKey, endpoint) };
+  });
 }
 
 export function buildConfigLink(
@@ -882,33 +1080,38 @@ export function buildConfigLink(
   rootDomain: string,
   remark: string,
   realityPublicKey = "",
+  endpoint?: ExternalProxyEndpoint,
 ): string {
-  const tls = c.security === "tls";
+  const force = endpoint?.forceTls && endpoint.forceTls !== "same" ? endpoint.forceTls : undefined;
+  const targetSecurity = force ?? c.security;
+  const baseTls = c.security === "tls";
+  const baseReality = c.security === "reality";
+  const tls = targetSecurity === "tls";
+  const reality = targetSecurity === "reality";
   const host = effectiveHost(c, rootDomain);
-  const dial = (c.address || host).trim();
-  const sni = effectiveSni(c, rootDomain);
+  const dial = endpoint ? endpoint.dest : (c.address || host).trim();
+  const port = endpoint ? endpoint.port : c.port;
   const net = c.transport;
   const grpcMode = (advancedGrpcMode(c)) ? "multi" : "gun";
   const advanced = transportObjects(c.advancedTransport ?? {}, net);
   const earlyData = net === "ws" ? cleanOptInt(c.wsEarlyData, 1, 8192)
     : net === "httpupgrade" ? cleanOptInt(advanced.outbound?.earlyData, 1, 8192) : null;
   const path = earlyData ? c.path + "?ed=" + earlyData : c.path;
-  const fp = c.fingerprint || "chrome";
-  const id = c.protocol === "trojan" ? (a.password || a.uuid || "") : (a.uuid || "");
+  let fp = (tls && endpoint?.fingerprint) || c.fingerprint || "chrome";
+  const rawId = c.protocol === "trojan" ? (a.password || a.uuid || "") : (a.uuid || "");
+  const id = !reality && c.protocol === "vless" ? applyVlessRoute(rawId, endpoint?.vlessRoute) : rawId;
   const hh = net === "tcp" ? "" : cleanHeaderHost(c.headerHost);
   const xhttpMode = XHTTP_MODES.includes(c.xhttpMode as ConfigXhttpMode) ? (c.xhttpMode as ConfigXhttpMode) : "auto";
-  const certPin = tls ? cleanCertificatePin(c.tlsCertificatePin) : "";
   const clientVerification = (advanced.outbound?.tlsSettings as { verifyPeerCertByName?: string } | undefined)?.verifyPeerCertByName;
-  const ech = c.echMode === "edge" || c.echMode === "node" ? cleanEchConfig(c.echConfigList) : "";
   const vlessEnc = c.protocol === "vless" ? cleanSecretToken(c.vlessEncryption) || "none" : "none";
   const xhttpExtra = buildXhttpExtra(c);
   const finalmask = buildClientFinalMask(c);
   const rawHeader = advanced.shared?.header as { type?: string; request?: { path?: string[]; headers?: { Host?: string[] } } } | undefined;
-  const rawHttp = rawHeader?.type === "http";
+  const rawHttp = rawHeader?.type === "http" && !reality && !(force === "tls");
   const rawHttpPath = rawHeader?.request?.path?.[0];
   const rawHttpHost = rawHeader?.request?.headers?.Host?.[0];
   const flow = c.vlessDisableFlow ? "" : !rawHttp && (a.flow === "xtls-rprx-vision" || a.flow === "xtls-rprx-vision-udp443") ? a.flow : "";
-  if (c.security === "reality") {
+  if (reality) {
     const names = c.realityServerNames ?? [];
     const q = new URLSearchParams();
     if (c.protocol === "vless") q.set("encryption", vlessEnc);
@@ -937,20 +1140,32 @@ export function buildConfigLink(
     if (c.protocol === "vmess") {
       const { type: _type, security: _security, ...params } = Object.fromEntries(q);
       return "vmess://" + b64(JSON.stringify({
-        ...params, v: "2", ps: remark, add: dial, port: String(c.port), id, aid: "0",
+        ...params, v: "2", ps: remark, add: dial, port: String(port), id, aid: "0",
         scy: c.vmessCipher || "auto", net, tls: "reality", type: net === "grpc" ? grpcMode : "none",
         ...(net === "grpc" ? { path: c.path, host: String(advanced.outbound?.authority || hh || host) } : {}),
       }));
     }
-    return `${c.protocol}://${c.protocol === "trojan" ? encodeURIComponent(id) : id}@${dial}:${c.port}?${q.toString()}#${encodeURIComponent(remark)}`;
+    return `${c.protocol}://${c.protocol === "trojan" ? encodeURIComponent(id) : id}@${dial}:${port}?${q.toString()}#${encodeURIComponent(remark)}`;
   }
+  const sni = tls ? ((endpoint?.sni || "") || effectiveSni(c, rootDomain)) : "";
   const defaultAlpn = net === "grpc" ? "h2" : net === "xhttp" ? "" : "http/1.1";
-  const alpn = c.alpn || defaultAlpn;
+  const cs = tls && endpoint?.cipherSuites ? endpoint.cipherSuites : "";
+  // uTLS fingerprint drops the custom cipher list; an endpoint that pins suites
+  // without naming a fingerprint needs the fingerprint-less implementation.
+  if (tls && cs && !endpoint?.fingerprint) fp = "unsafe";
+  const alpn = (tls && endpoint?.alpn?.length ? endpoint.alpn.join(",") : c.alpn) || defaultAlpn;
+  const epPins = tls && endpoint?.pinnedPeerCertSha256?.length
+    ? cleanCertificatePin(endpoint.pinnedPeerCertSha256.join(",")) : "";
+  const certPin = tls ? (epPins || cleanCertificatePin(c.tlsCertificatePin)) : "";
+  const echBase = c.echMode === "edge" || c.echMode === "node" ? cleanEchConfig(c.echConfigList) : "";
+  const ech = tls ? (echBase || (endpoint?.echConfigList ? cleanEchConfig(endpoint.echConfigList) : "")) : "";
+  const verification = tls ? ((endpoint?.verifyPeerCertByName || "") || clientVerification) : "";
   if (c.protocol === "vmess") {
     const cfg: Record<string, string> = {
-      v: "2", ps: remark, add: dial, port: String(c.port), id, aid: "0", scy: c.vmessCipher || "auto",
-      net, type: net === "grpc" ? grpcMode : rawHttp ? "http" : "none", host: rawHttpHost || hh || host, tls: tls ? "tls" : "", sni: tls ? sni : "",
+      v: "2", ps: remark, add: dial, port: String(port), id, aid: "0", scy: c.vmessCipher || "auto",
+      net, type: net === "grpc" ? grpcMode : rawHttp ? "http" : "none", host: rawHttpHost || hh || host, tls: tls ? "tls" : "",
     };
+    if (tls) cfg.sni = sni;
     if (finalmask) cfg.fm = JSON.stringify(finalmask);
     if (net !== "tcp" && path) cfg.path = path;
     if (net === "tcp" && rawHttp && rawHttpPath) cfg.path = rawHttpPath;
@@ -962,8 +1177,10 @@ export function buildConfigLink(
       cfg.fp = fp;
       if (ech) cfg.ech = ech;
       if (certPin) cfg.pcs = certPin;
-      if (clientVerification) cfg.vcn = clientVerification;
+      if (verification) cfg.vcn = verification;
       if (alpn) cfg.alpn = alpn;
+      if (cs) cfg.cs = cs;
+      if (endpoint?.allowInsecure) cfg.allowInsecure = "1";
     }
     return "vmess://" + b64(JSON.stringify(cfg));
   }
@@ -979,7 +1196,9 @@ export function buildConfigLink(
     q.set("fp", fp);
     if (ech) q.set("ech", ech);
     if (certPin) q.set("pcs", certPin);
-    if (clientVerification) q.set("vcn", clientVerification);
+    if (verification) q.set("vcn", verification);
+    if (cs) q.set("cs", cs);
+    if (endpoint?.allowInsecure) q.set("allowInsecure", "1");
   }
   if (net === "grpc") {
     q.set("serviceName", c.path);
@@ -995,8 +1214,9 @@ export function buildConfigLink(
     if (rawHttpPath) q.set("path", rawHttpPath);
   }
   if (c.protocol === "vless" && tls && net === "tcp" && flow) q.set("flow", flow);
-  return `${c.protocol}://${id}@${dial}:${c.port}?${q.toString()}#${encodeURIComponent(remark)}`;
+  return `${c.protocol}://${id}@${dial}:${port}?${q.toString()}#${encodeURIComponent(remark)}`;
 }
+
 
 export function managedReverse(c: Pick<NodeConfig, "transport" | "advancedTransport">) {
   return transportObjects(c.advancedTransport ?? {}, c.transport).inbound?.reverseProxy as {
@@ -1017,7 +1237,7 @@ export function buildConfigOutbound(
   const options = { ...overrides.shared, ...overrides.outbound };
   const settingsKey = transportSchema[c.transport].settings;
   const security = c.security === "ntls" ? "none" : c.security;
-  const { earlyData, tlsSettings, sockopt, finalmask: _finalmask, ...clientSettings } = options;
+  const { earlyData, tlsSettings, sockopt, finalmask: _finalmask, externalProxy: _externalProxy, ...clientSettings } = options;
   const finalmask = buildClientFinalMask(c);
   const early = c.transport === "ws" ? c.wsEarlyData : c.transport === "httpupgrade" ? earlyData : undefined;
   const path = c.path + (typeof early === "number" && early > 0 ? "?ed=" + early : "");

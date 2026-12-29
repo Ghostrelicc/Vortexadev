@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Megaphone, Send, Server } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { api, type MtprotoSettings } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -40,7 +40,7 @@ export function MtprotoSettingsCard() {
       qc.invalidateQueries({ queryKey: ["accounts"] });
       toast.success("Telegram proxy settings saved", {
         description: "Servers apply them within a few seconds. After a port change, send customers their new links.",
-      });
+       important: true });
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Could not save"),
   });

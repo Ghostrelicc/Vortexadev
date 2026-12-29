@@ -18,7 +18,7 @@ import {
   Shield, ShieldHalf, Send, MoreHorizontal, Loader2,
   CheckCircle2, XCircle, RotateCw, Wrench,
 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
   getAll, setInstalled, setOn, clearLogs, type SvcId, type SvcState,
 } from "@/lib/node-services-store";
@@ -134,7 +134,7 @@ export function NodeServicesCard({ nodeId }: { nodeId: string }) {
       if (r.job.state !== "running" && r.job.state !== "idle" && announced.current && announced.current === key) {
         announced.current = "";
         const label = META[(r.job.service ?? "ssh") as RowId]?.label ?? r.job.service;
-        if (r.job.state === "ok") toast.success(`${label} ${ACTION_DONE[r.job.action as ServiceAction] ?? "done"}`);
+        if (r.job.state === "ok") toast.success(`${label} ${ACTION_DONE[r.job.action as ServiceAction] ?? "done"}`, { important: true });
         else toast.error(`${label}: ${r.job.error || "failed"}`);
         recordResult(r.job);
       }
@@ -172,7 +172,7 @@ export function NodeServicesCard({ nodeId }: { nodeId: string }) {
       if (first.job.state !== "running") {
         // Very quick jobs (on/off) can finish before the first poll.
         announced.current = "";
-        if (first.job.state === "ok") { toast.success(`${META[svc].label} ${ACTION_DONE[action]}`); recordResult(first.job); }
+        if (first.job.state === "ok") { toast.success(`${META[svc].label} ${ACTION_DONE[action]}`, { important: true }); recordResult(first.job); }
         else toast.error(`${META[svc].label}: ${first.job.error || "failed"}`);
         return;
       }
@@ -253,7 +253,7 @@ export function NodeServicesCard({ nodeId }: { nodeId: string }) {
             onRestartNginx={async () => {
               if (!row) return;
               const r = await restartNodeService(row, "nginx");
-              if (r.ok) toast.success("NGINX restarted"); else toast.error(`NGINX: ${r.detail}`);
+              if (r.ok) toast.success("NGINX restarted", { important: true }); else toast.error(`NGINX: ${r.detail}`);
             }}
             onClear={LOCAL_SVC[svc] ? () => { clearLogs(nodeId, LOCAL_SVC[svc]!); setState(getAll(nodeId)); } : undefined}
           />
@@ -444,7 +444,7 @@ function SvcRow({
                     variant="outline"
                     className="border-destructive/40 text-destructive hover:bg-destructive/10"
                     disabled={logLines.length === 0}
-                    onClick={() => { onClear(); toast.success("Logs cleared"); }}
+                    onClick={() => { onClear(); toast.success("Logs cleared", { important: true }); }}
                   >
                     <Trash2 className="mr-1.5 h-3.5 w-3.5" />Clear
                   </Button>

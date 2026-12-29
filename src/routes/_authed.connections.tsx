@@ -7,6 +7,7 @@ import { Activity, Server, X, Users, ArrowDown, ArrowUp } from "lucide-react";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { Card } from "@/components/ui/card";
 import { Badge, StatusChip } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import { Button } from "@/components/ui/button";
 import {
   Table,
@@ -17,13 +18,13 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { api, formatBytes, PROTOCOL_LABELS, type LiveConnection } from "@/lib/api";
+import { api, formatBytes, type LiveConnection } from "@/lib/api";
 const SpeedHistoryCard = lazy(() =>
   import("@/components/speed-history-card").then((m) => ({ default: m.SpeedHistoryCard })),
 );
 import { freshConnections, useFleetSessions, type NodeSessionRow } from "@/lib/node-sessions-store";
 import { countryName, flagFor, listNodes, nodeForKey, type NodeRow } from "@/lib/nodes-store";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { SmoothBytes, SmoothText } from "@/components/smooth-value";
 import { StatCard, StatValue } from "@/components/patterns/stat-card";
 import { CardHeaderRow } from "@/components/patterns/card-header";
@@ -64,7 +65,7 @@ function LivePage() {
       }
       void qc.invalidateQueries({ queryKey: ["connections"] });
       if (result.failedNodes?.length) toast.warning("Disconnected on some nodes. Other nodes could not confirm.");
-      else toast.success("Connection dropped");
+      else toast.success("Connection dropped", { important: true });
     },
   });
 
@@ -242,7 +243,7 @@ function LivePage() {
                             className={cn(
                               "relative ml-auto inline-flex h-2 w-2 rounded-full",
                               online
-                                ? "bg-success"
+                                ? "bg-success online-dot-glow"
                                 : "bg-muted-foreground/40",
                             )}
                           />
@@ -342,9 +343,7 @@ function LivePage() {
                       )}
                     </TableCell>
                     <TableCell>
-                      <Badge variant="outline" className="mono">
-                        {PROTOCOL_LABELS[r.protocol]}
-                      </Badge>
+                      <ProtocolBadge protocol={r.protocol} size="xs" />
                     </TableCell>
                     <TableCell className="mono text-xs">{r.ip}</TableCell>
                     <TableCell className="text-xs">
@@ -432,9 +431,7 @@ function LivePage() {
                     </span>
                   </TableCell>
                   <TableCell>
-                    <Badge variant="outline" className="mono">
-                      {s.protocol || "—"}
-                    </Badge>
+                    <ProtocolBadge protocol={s.protocol} size="xs" />
                   </TableCell>
                   <TableCell className="mono text-xs">{s.ip || "—"}</TableCell>
                   <TableCell className="text-xs">{s.country ?? "—"}</TableCell>

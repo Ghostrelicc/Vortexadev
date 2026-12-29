@@ -2,6 +2,21 @@
 
 Stable releases are available on [GitHub](https://github.com/Ghostrelicc/Vortexadev/releases).
 
+## v1.6.1 - Transport parity, plan-driven account creation, notification inbox
+
+### Panel
+- Account creation: "Create with plan" builds the account from a chosen plan (no limit or expiry prompts; plan protocols, node scope and defaults apply) while "New account" keeps manual overrides. Connection options (custom profiles, flow, client options, routing overrides, CDN endpoints) are flattened inline instead of hidden in collapsed sections.
+- Notification inbox with severity (Critical / Warning / Info) in the header bell, alongside server alerts, pending payments and unread support. Errors and warnings from actions go to the inbox instead of side toasts; success toasts only show for creates, bulk actions, exports and clipboard copies (plus undo actions). Server-side critical alerts toast once after login; alert rule incidents feed the inbox.
+- Online account dots glow across accounts, detail pages, connections, nodes, dashboard, users and badges.
+- Xray connection profiles: full FinalMask editing in shared and outbound directions (client-only masks are projected for links), externalProxy fronting fans out one connection profile per front, QUIC hop parameters, ECH socket/server options, HTTP/2 and xHTTP uplink tuning, additional socket-option strategies and system/network selectors.
+- Xray transport options editor and validator updated to match the new schema.
+- Console fixes: dashboard fleet health spans its full row without squeezing traffic/account-health cards or causing page-level horizontal scroll; the sticky header fully covers scrolled content; the accounts directory protocol column fits single-line badges without overlapping expiry and only the table scrolls on narrow screens; solid color protocol badges (VLESS blue, Telegram Proxy cyan, neutral fallback) are shared across the panel.
+
+### Node update - 3.15.0
+- Nodes accept and validate the extended FinalMask, externalProxy, ECH, HTTP/2, QUIC and socket-option transport objects.
+
+### Updating
+Back up, update the panel with `reignovax update --stable`, then run `reignovax update-nodes`.
 ## v1.6.0 — Xray protocol settings and richer profile options
 
 ### Panel

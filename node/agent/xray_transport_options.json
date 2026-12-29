@@ -63,46 +63,6 @@
             }
           ]
         }
-      ],
-      "finalmask": [
-        "object",
-        {
-          "tcp": [
-            "list",
-            [
-              "object",
-              {
-                "type": [
-                  "enum",
-                  "sudoku"
-                ],
-                "settings": [
-                  "object",
-                  {
-                    "password": [
-                      "text",
-                      128
-                    ],
-                    "ascii": ["text", 32],
-                    "customTable": ["text", 128],
-                    "customTables": ["list", ["text", 128], 8],
-                    "paddingMin": [
-                      "int",
-                      0,
-                      128
-                    ],
-                    "paddingMax": [
-                      "int",
-                      0,
-                      128
-                    ]
-                  }
-                ]
-              }
-            ],
-            1
-          ]
-        }
       ]
     },
     "inbound": {
@@ -111,7 +71,11 @@
         [
           "object",
           {
-            "port": ["int", 1024, 65535],
+            "port": [
+              "int",
+              1024,
+              65535
+            ],
             "profile": [
               "profile",
               64
@@ -132,55 +96,12 @@
           }
         ],
         8
+      ],
+      "acceptProxyProtocol": [
+        "bool"
       ]
     },
-    "outbound": {
-      "finalmask": [
-        "object",
-        {
-          "tcp": [
-            "list",
-            [
-              "object",
-              {
-                "type": [
-                  "enum",
-                  "fragment"
-                ],
-                "settings": [
-                  "object",
-                  {
-                    "packets": [
-                      "enum",
-                      "tlshello",
-                      "1",
-                      "1-2",
-                      "1-3"
-                    ],
-                    "length": [
-                      "range",
-                      1,
-                      4096
-                    ],
-                    "delay": [
-                      "range",
-                      0,
-                      100
-                    ],
-                    "maxSplit": [
-                      "range",
-                      1,
-                      32
-                    ]
-                  }
-                ]
-              }
-            ],
-            1
-          ]
-        }
-      ]
-    }
+    "outbound": {}
   },
   "ws": {
     "settings": "wsSettings",
@@ -292,7 +213,10 @@
         "POST",
         "PUT",
         "PATCH",
-        "GET"
+        "DELETE",
+        "OPTIONS",
+        "GET",
+        "HEAD"
       ],
       "sessionIDPlacement": [
         "enum",
@@ -344,7 +268,7 @@
       "scMaxEachPostBytes": [
         "range",
         1,
-        16777216
+        2147483647
       ]
     },
     "inbound": {
@@ -391,7 +315,7 @@
           "MaxReadFrameSize": [
             "int",
             16384,
-            1048576
+            16777215
           ],
           "MaxReceiveBufferPerConnection": [
             "int",
@@ -549,147 +473,119 @@
             }
           ]
         }
+      ],
+      "h2Params": [
+        "object",
+        {
+          "MaxConcurrentStreams": [
+            "int",
+            1,
+            1024
+          ],
+          "MaxDecoderHeaderTableSize": [
+            "int",
+            0,
+            65536
+          ],
+          "MaxEncoderHeaderTableSize": [
+            "int",
+            0,
+            65536
+          ],
+          "MaxReadFrameSize": [
+            "int",
+            16384,
+            16777215
+          ],
+          "MaxReceiveBufferPerConnection": [
+            "int",
+            65535,
+            16777216
+          ],
+          "MaxReceiveBufferPerStream": [
+            "int",
+            65535,
+            4194304
+          ],
+          "SendPingTimeout": [
+            "int",
+            0,
+            3600000000000
+          ],
+          "PingTimeout": [
+            "int",
+            0,
+            600000000000
+          ],
+          "WriteByteTimeout": [
+            "int",
+            0,
+            600000000000
+          ]
+        }
       ]
     }
   },
   "common": {
     "inbound": {
-      "reverseProxy": ["object", {
-        "listenPort": ["int", 20000, 60000],
-        "targetHost": ["authority", 253],
-        "targetPort": ["int", 1, 65535]
-      }],
-      "sockopt": [
+      "reverseProxy": [
         "object",
         {
-          "acceptProxyProtocol": ["bool"],
-          "tcpMptcp": ["bool"],
-          "tcpNoDelay": ["bool"],
-          "tcpFastOpen": ["bool"],
-          "mark": ["int", 0, 2147483647],
-          "tproxy": ["enum", "off", "redirect", "tproxy"],
-          "penetrate": ["bool"],
-          "V6Only": ["bool"],
-          "interface": ["text", 64],
-          "dialerProxy": ["text", 64],
-          "domainStrategy": [
-            "enum",
-            "AsIs", "UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4",
-            "ForceIP", "ForceIPv4", "ForceIPv6", "ForceIPv4v6", "ForceIPv6v4"
+          "listenPort": [
+            "int",
+            20000,
+            60000
           ],
-          "addressPortStrategy": ["text", 64],
-          "trustedXForwardedFor": ["list", ["authority", 253], 16],
-          "customSockopt": [
-            "list",
-            [
-              "object",
-              {
-                "system": ["bool"],
-                "network": ["enum", "tcp", "udp"],
-                "type": ["enum", "int", "str"],
-                "level": ["int", 0, 65535],
-                "opt": ["int", 0, 65535],
-                "value": ["sockvalue"]
-              }
-            ],
-            16
+          "targetHost": [
+            "authority",
+            253
           ],
-          "tcpKeepAliveIdle": ["int", -1, 86400],
-          "tcpKeepAliveInterval": ["int", -1, 86400],
-          "tcpUserTimeout": ["int", 0, 3600000],
-          "tcpWindowClamp": ["int", 0, 1048576],
-          "tcpMaxSeg": ["int", 536, 8960],
-          "tcpcongestion": [
-            "enum",
-            "bbr", "cubic", "reno", "vegas", "westwood", "htcp",
-            "hybla", "illinois", "lp", "scalable", "veno", "yeah"
+          "targetPort": [
+            "int",
+            1,
+            65535
           ]
         }
       ],
-      "tlsSettings": [
-        "object",
-        {
-          "minVersion": ["enum", "1.2", "1.3"],
-          "maxVersion": ["enum", "1.2", "1.3"],
-          "cipherSuites": ["text", 2048],
-          "masterKeyLog": ["text", 512],
-          "alpn": ["list", ["token", 64], 8],
-          "curvePreferences": [
-            "list",
-            ["enum", "CurveP256", "CurveP384", "CurveP521", "X25519", "X25519MLKEM768"],
-            5
-          ],
-          "enableSessionResumption": ["bool"],
-          "rejectUnknownSni": ["bool"]
-        }
-      ],
-      "realitySettings": [
-        "object",
-        {
-          "xver": ["int", 0, 2],
-          "masterKeyLog": ["text", 512],
-          "limitFallbackUpload": [
-            "object",
-            {
-              "afterBytes": ["int", 0, 1000000000000],
-              "bytesPerSec": ["int", 1, 1000000000000],
-              "burstBytesPerSec": ["int", 1, 1000000000000]
-            }
-          ],
-          "limitFallbackDownload": [
-            "object",
-            {
-              "afterBytes": ["int", 0, 1000000000000],
-              "bytesPerSec": ["int", 1, 1000000000000],
-              "burstBytesPerSec": ["int", 1, 100000000000]
-            }
-          ]
-        }
-      ]
-    },
-    "outbound": {
       "sockopt": [
         "object",
         {
-          "acceptProxyProtocol": ["bool"],
-          "mark": ["int", 0, 2147483647],
-          "tproxy": ["enum", "off", "redirect", "tproxy"],
-          "penetrate": ["bool"],
-          "V6Only": ["bool"],
-          "interface": ["text", 64],
-          "dialerProxy": ["text", 64],
-          "addressPortStrategy": ["text", 64],
-          "trustedXForwardedFor": ["list", ["authority", 253], 16],
-          "customSockopt": [
-            "list",
-            [
-              "object",
-              {
-                "system": ["bool"],
-                "network": ["enum", "tcp", "udp"],
-                "type": ["enum", "int", "str"],
-                "level": ["int", 0, 65535],
-                "opt": ["int", 0, 65535],
-                "value": ["sockvalue"]
-              }
-            ],
-            16
+          "acceptProxyProtocol": [
+            "bool"
           ],
-          "tcpMptcp": ["bool"],
-          "happyEyeballs": [
-            "object",
-            {
-              "tryDelayMs": ["int", 0, 10000],
-              "prioritizeIPv6": ["bool"],
-              "interleave": ["int", 1, 16],
-              "maxConcurrentTry": ["int", 0, 16]
-            }
+          "tcpMptcp": [
+            "bool"
           ],
           "tcpNoDelay": [
             "bool"
           ],
           "tcpFastOpen": [
+            "boolint"
+          ],
+          "mark": [
+            "int",
+            0,
+            2147483647
+          ],
+          "tproxy": [
+            "enum",
+            "off",
+            "redirect",
+            "tproxy"
+          ],
+          "penetrate": [
             "bool"
+          ],
+          "V6Only": [
+            "bool"
+          ],
+          "interface": [
+            "text",
+            64
+          ],
+          "dialerProxy": [
+            "text",
+            64
           ],
           "domainStrategy": [
             "enum",
@@ -705,37 +601,966 @@
             "ForceIPv4v6",
             "ForceIPv6v4"
           ],
-          "tcpKeepAliveIdle": ["int", -1, 86400],
-          "tcpKeepAliveInterval": ["int", -1, 86400],
-          "tcpUserTimeout": ["int", 0, 3600000],
-          "tcpWindowClamp": ["int", 0, 1048576],
-          "tcpMaxSeg": ["int", 536, 8960],
+          "addressPortStrategy": [
+            "enum",
+            "none",
+            "SrvPortOnly",
+            "SrvAddressOnly",
+            "SrvPortAndAddress",
+            "TxtPortOnly",
+            "TxtAddressOnly",
+            "TxtPortAndAddress"
+          ],
+          "trustedXForwardedFor": [
+            "list",
+            [
+              "authority",
+              253
+            ],
+            16
+          ],
+          "customSockopt": [
+            "list",
+            [
+              "object",
+              {
+                "system": [
+                  "enum",
+                  true,
+                  false,
+                  "linux",
+                  "windows",
+                  "darwin"
+                ],
+                "network": [
+                  "enum",
+                  "tcp",
+                  "udp",
+                  "tcp4",
+                  "tcp6",
+                  "udp4",
+                  "udp6"
+                ],
+                "type": [
+                  "enum",
+                  "int",
+                  "str"
+                ],
+                "level": [
+                  "int",
+                  0,
+                  65535
+                ],
+                "opt": [
+                  "int",
+                  0,
+                  65535
+                ],
+                "value": [
+                  "sockvalue"
+                ]
+              }
+            ],
+            16
+          ],
+          "tcpKeepAliveIdle": [
+            "int",
+            -1,
+            86400
+          ],
+          "tcpKeepAliveInterval": [
+            "int",
+            -1,
+            86400
+          ],
+          "tcpUserTimeout": [
+            "int",
+            0,
+            3600000
+          ],
+          "tcpWindowClamp": [
+            "int",
+            0,
+            1048576
+          ],
+          "tcpMaxSeg": [
+            "int",
+            536,
+            8960
+          ],
           "tcpcongestion": [
             "enum",
-            "bbr", "cubic", "reno", "vegas", "westwood", "htcp",
-            "hybla", "illinois", "lp", "scalable", "veno", "yeah"
+            "bbr",
+            "cubic",
+            "reno",
+            "vegas",
+            "westwood",
+            "htcp",
+            "hybla",
+            "illinois",
+            "lp",
+            "scalable",
+            "veno",
+            "yeah"
+          ],
+          "happyEyeballs": [
+            "object",
+            {
+              "tryDelayMs": [
+                "int",
+                0,
+                60000
+              ],
+              "prioritizeIPv6": [
+                "bool"
+              ],
+              "interleave": [
+                "int",
+                0,
+                16
+              ],
+              "maxConcurrentTry": [
+                "int",
+                0,
+                16
+              ]
+            }
           ]
         }
       ],
       "tlsSettings": [
         "object",
         {
-          "minVersion": ["enum", "1.2", "1.3"],
-          "maxVersion": ["enum", "1.2", "1.3"],
-          "cipherSuites": ["text", 2048],
-          "masterKeyLog": ["text", 512],
-          "disableSystemRoot": ["bool"],
-          "alpn": ["list", ["token", 64], 8],
-          "pinnedPeerCertSha256": ["list", ["text", 128], 8],
-          "echConfigList": ["text", 2048],
+          "minVersion": [
+            "enum",
+            "1.2",
+            "1.3"
+          ],
+          "maxVersion": [
+            "enum",
+            "1.2",
+            "1.3"
+          ],
+          "cipherSuites": [
+            "text",
+            2048
+          ],
+          "masterKeyLog": [
+            "text",
+            512
+          ],
+          "alpn": [
+            "list",
+            [
+              "enum",
+              "h3",
+              "h2",
+              "http/1.1"
+            ],
+            3
+          ],
           "curvePreferences": [
             "list",
-            ["enum", "CurveP256", "CurveP384", "CurveP521", "X25519", "X25519MLKEM768"],
+            [
+              "enum",
+              "CurveP256",
+              "CurveP384",
+              "CurveP521",
+              "X25519",
+              "X25519MLKEM768"
+            ],
             5
           ],
-          "enableSessionResumption": ["bool"],
-          "useSystemCA": ["bool"],
-          "verifyPeerCertByName": ["hostname", 253]
+          "enableSessionResumption": [
+            "bool"
+          ],
+          "rejectUnknownSni": [
+            "bool"
+          ],
+          "settings": [
+            "object",
+            {
+              "fingerprint": [
+                "enum",
+                "chrome",
+                "firefox",
+                "safari",
+                "ios",
+                "android",
+                "edge",
+                "360",
+                "qq",
+                "random",
+                "randomized",
+                "randomizednoalpn",
+                "unsafe",
+                "hellofirefox_148",
+                "hellochrome_131",
+                "hellochrome_133",
+                "hellochrome_155",
+                "hellosafari_26_3"
+              ],
+              "echConfigList": [
+                "text",
+                2048
+              ],
+              "pinnedPeerCertSha256": [
+                "list",
+                [
+                  "text",
+                  128
+                ],
+                8
+              ],
+              "verifyPeerCertByName": [
+                "hostname",
+                253
+              ]
+            }
+          ],
+          "echSockopt": [
+            "json"
+          ],
+          "echServerKeys": [
+            "text",
+            4096
+          ]
+        }
+      ],
+      "realitySettings": [
+        "object",
+        {
+          "xver": [
+            "int",
+            0,
+            2
+          ],
+          "masterKeyLog": [
+            "text",
+            512
+          ],
+          "limitFallbackUpload": [
+            "object",
+            {
+              "afterBytes": [
+                "int",
+                0,
+                1000000000000
+              ],
+              "bytesPerSec": [
+                "int",
+                1,
+                1000000000000
+              ],
+              "burstBytesPerSec": [
+                "int",
+                1,
+                1000000000000
+              ]
+            }
+          ],
+          "limitFallbackDownload": [
+            "object",
+            {
+              "afterBytes": [
+                "int",
+                0,
+                1000000000000
+              ],
+              "bytesPerSec": [
+                "int",
+                1,
+                1000000000000
+              ],
+              "burstBytesPerSec": [
+                "int",
+                1,
+                100000000000
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "outbound": {
+      "sockopt": [
+        "object",
+        {
+          "acceptProxyProtocol": [
+            "bool"
+          ],
+          "mark": [
+            "int",
+            0,
+            2147483647
+          ],
+          "tproxy": [
+            "enum",
+            "off",
+            "redirect",
+            "tproxy"
+          ],
+          "penetrate": [
+            "bool"
+          ],
+          "V6Only": [
+            "bool"
+          ],
+          "interface": [
+            "text",
+            64
+          ],
+          "dialerProxy": [
+            "text",
+            64
+          ],
+          "addressPortStrategy": [
+            "enum",
+            "none",
+            "SrvPortOnly",
+            "SrvAddressOnly",
+            "SrvPortAndAddress",
+            "TxtPortOnly",
+            "TxtAddressOnly",
+            "TxtPortAndAddress"
+          ],
+          "trustedXForwardedFor": [
+            "list",
+            [
+              "authority",
+              253
+            ],
+            16
+          ],
+          "customSockopt": [
+            "list",
+            [
+              "object",
+              {
+                "system": [
+                  "enum",
+                  true,
+                  false,
+                  "linux",
+                  "windows",
+                  "darwin"
+                ],
+                "network": [
+                  "enum",
+                  "tcp",
+                  "udp",
+                  "tcp4",
+                  "tcp6",
+                  "udp4",
+                  "udp6"
+                ],
+                "type": [
+                  "enum",
+                  "int",
+                  "str"
+                ],
+                "level": [
+                  "int",
+                  0,
+                  65535
+                ],
+                "opt": [
+                  "int",
+                  0,
+                  65535
+                ],
+                "value": [
+                  "sockvalue"
+                ]
+              }
+            ],
+            16
+          ],
+          "tcpMptcp": [
+            "bool"
+          ],
+          "happyEyeballs": [
+            "object",
+            {
+              "tryDelayMs": [
+                "int",
+                0,
+                60000
+              ],
+              "prioritizeIPv6": [
+                "bool"
+              ],
+              "interleave": [
+                "int",
+                0,
+                16
+              ],
+              "maxConcurrentTry": [
+                "int",
+                0,
+                16
+              ]
+            }
+          ],
+          "tcpNoDelay": [
+            "bool"
+          ],
+          "tcpFastOpen": [
+            "boolint"
+          ],
+          "domainStrategy": [
+            "enum",
+            "AsIs",
+            "UseIP",
+            "UseIPv4",
+            "UseIPv6",
+            "UseIPv4v6",
+            "UseIPv6v4",
+            "ForceIP",
+            "ForceIPv4",
+            "ForceIPv6",
+            "ForceIPv4v6",
+            "ForceIPv6v4"
+          ],
+          "tcpKeepAliveIdle": [
+            "int",
+            -1,
+            86400
+          ],
+          "tcpKeepAliveInterval": [
+            "int",
+            -1,
+            86400
+          ],
+          "tcpUserTimeout": [
+            "int",
+            0,
+            3600000
+          ],
+          "tcpWindowClamp": [
+            "int",
+            0,
+            1048576
+          ],
+          "tcpMaxSeg": [
+            "int",
+            536,
+            8960
+          ],
+          "tcpcongestion": [
+            "enum",
+            "bbr",
+            "cubic",
+            "reno",
+            "vegas",
+            "westwood",
+            "htcp",
+            "hybla",
+            "illinois",
+            "lp",
+            "scalable",
+            "veno",
+            "yeah"
+          ]
+        }
+      ],
+      "tlsSettings": [
+        "object",
+        {
+          "minVersion": [
+            "enum",
+            "1.2",
+            "1.3"
+          ],
+          "maxVersion": [
+            "enum",
+            "1.2",
+            "1.3"
+          ],
+          "cipherSuites": [
+            "text",
+            2048
+          ],
+          "masterKeyLog": [
+            "text",
+            512
+          ],
+          "disableSystemRoot": [
+            "bool"
+          ],
+          "alpn": [
+            "list",
+            [
+              "enum",
+              "h3",
+              "h2",
+              "http/1.1"
+            ],
+            3
+          ],
+          "pinnedPeerCertSha256": [
+            "list",
+            [
+              "text",
+              128
+            ],
+            8
+          ],
+          "echConfigList": [
+            "text",
+            2048
+          ],
+          "curvePreferences": [
+            "list",
+            [
+              "enum",
+              "CurveP256",
+              "CurveP384",
+              "CurveP521",
+              "X25519",
+              "X25519MLKEM768"
+            ],
+            5
+          ],
+          "enableSessionResumption": [
+            "bool"
+          ],
+          "useSystemCA": [
+            "bool"
+          ],
+          "verifyPeerCertByName": [
+            "hostname",
+            253
+          ],
+          "settings": [
+            "object",
+            {
+              "fingerprint": [
+                "enum",
+                "chrome",
+                "firefox",
+                "safari",
+                "ios",
+                "android",
+                "edge",
+                "360",
+                "qq",
+                "random",
+                "randomized",
+                "randomizednoalpn",
+                "unsafe",
+                "hellofirefox_148",
+                "hellochrome_131",
+                "hellochrome_133",
+                "hellochrome_155",
+                "hellosafari_26_3"
+              ],
+              "echConfigList": [
+                "text",
+                2048
+              ],
+              "pinnedPeerCertSha256": [
+                "list",
+                [
+                  "text",
+                  128
+                ],
+                8
+              ],
+              "verifyPeerCertByName": [
+                "hostname",
+                253
+              ]
+            }
+          ]
+        }
+      ],
+      "finalmask": [
+        "object",
+        {
+          "tcp": [
+            "list",
+            [
+              "object",
+              {
+                "type": [
+                  "enum",
+                  "fragment",
+                  "sudoku",
+                  "header-custom",
+                  "xmc",
+                  "filter",
+                  "proxy-protocol"
+                ],
+                "settings": [
+                  "json"
+                ]
+              }
+            ],
+            16
+          ],
+          "udp": [
+            "list",
+            [
+              "object",
+              {
+                "type": [
+                  "enum",
+                  "salamander",
+                  "mkcp-legacy",
+                  "header-custom",
+                  "xdns",
+                  "xicmp",
+                  "noise",
+                  "sudoku",
+                  "realm",
+                  "udphop",
+                  "filter",
+                  "turn"
+                ],
+                "settings": [
+                  "json"
+                ]
+              }
+            ],
+            16
+          ],
+          "quicParams": [
+            "object",
+            {
+              "congestion": [
+                "enum",
+                "",
+                "reno",
+                "bbr",
+                "brutal",
+                "force-brutal"
+              ],
+              "bbrProfile": [
+                "enum",
+                "",
+                "conservative",
+                "standard",
+                "aggressive"
+              ],
+              "debug": [
+                "bool"
+              ],
+              "brutalUp": [
+                "text",
+                32
+              ],
+              "brutalDown": [
+                "text",
+                32
+              ],
+              "brutalDisableLossCompensation": [
+                "bool"
+              ],
+              "udpHop": [
+                "object",
+                {
+                  "ports": [
+                    "range",
+                    1,
+                    65535
+                  ],
+                  "interval": [
+                    "range",
+                    1,
+                    3600
+                  ]
+                }
+              ],
+              "initStreamReceiveWindow": [
+                "int",
+                0,
+                2147483647
+              ],
+              "maxStreamReceiveWindow": [
+                "int",
+                0,
+                2147483647
+              ],
+              "initConnectionReceiveWindow": [
+                "int",
+                0,
+                2147483647
+              ],
+              "maxConnectionReceiveWindow": [
+                "int",
+                0,
+                2147483647
+              ],
+              "maxIdleTimeout": [
+                "int",
+                0,
+                120
+              ],
+              "keepAlivePeriod": [
+                "int",
+                0,
+                60
+              ],
+              "disablePathMTUDiscovery": [
+                "bool"
+              ],
+              "disableChromeParrot": [
+                "bool"
+              ],
+              "disableGSO": [
+                "bool"
+              ],
+              "maxIncomingStreams": [
+                "int",
+                0,
+                2147483647
+              ],
+              "disableStatelessReset": [
+                "bool"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "shared": {
+      "externalProxy": [
+        "list",
+        [
+          "object",
+          {
+            "forceTls": [
+              "enum",
+              "same",
+              "tls",
+              "none"
+            ],
+            "dest": [
+              "text",
+              253
+            ],
+            "port": [
+              "int",
+              1,
+              65535
+            ],
+            "remark": [
+              "text",
+              128
+            ],
+            "sni": [
+              "text",
+              253
+            ],
+            "fingerprint": [
+              "enum",
+              "chrome",
+              "firefox",
+              "safari",
+              "ios",
+              "android",
+              "edge",
+              "360",
+              "qq",
+              "random",
+              "randomized",
+              "randomizednoalpn",
+              "unsafe",
+              "hellofirefox_148",
+              "hellochrome_131",
+              "hellochrome_133",
+              "hellochrome_155",
+              "hellosafari_26_3"
+            ],
+            "alpn": [
+              "list",
+              [
+                "enum",
+                "h3",
+                "h2",
+                "http/1.1"
+              ],
+              3
+            ],
+            "pinnedPeerCertSha256": [
+              "list",
+              [
+                "text",
+                128
+              ],
+              8
+            ],
+            "verifyPeerCertByName": [
+              "hostname",
+              253
+            ],
+            "echConfigList": [
+              "text",
+              2048
+            ],
+            "cipherSuites": [
+              "text",
+              2048
+            ],
+            "vlessRoute": [
+              "int",
+              0,
+              65535
+            ],
+            "allowInsecure": [
+              "bool"
+            ]
+          }
+        ],
+        8
+      ],
+      "finalmask": [
+        "object",
+        {
+          "tcp": [
+            "list",
+            [
+              "object",
+              {
+                "type": [
+                  "enum",
+                  "fragment",
+                  "sudoku",
+                  "header-custom",
+                  "xmc",
+                  "filter",
+                  "proxy-protocol"
+                ],
+                "settings": [
+                  "json"
+                ]
+              }
+            ],
+            16
+          ],
+          "udp": [
+            "list",
+            [
+              "object",
+              {
+                "type": [
+                  "enum",
+                  "salamander",
+                  "mkcp-legacy",
+                  "header-custom",
+                  "xdns",
+                  "xicmp",
+                  "noise",
+                  "sudoku",
+                  "realm",
+                  "udphop",
+                  "filter",
+                  "turn"
+                ],
+                "settings": [
+                  "json"
+                ]
+              }
+            ],
+            16
+          ],
+          "quicParams": [
+            "object",
+            {
+              "congestion": [
+                "enum",
+                "",
+                "reno",
+                "bbr",
+                "brutal",
+                "force-brutal"
+              ],
+              "bbrProfile": [
+                "enum",
+                "",
+                "conservative",
+                "standard",
+                "aggressive"
+              ],
+              "debug": [
+                "bool"
+              ],
+              "brutalUp": [
+                "text",
+                32
+              ],
+              "brutalDown": [
+                "text",
+                32
+              ],
+              "brutalDisableLossCompensation": [
+                "bool"
+              ],
+              "udpHop": [
+                "object",
+                {
+                  "ports": [
+                    "range",
+                    1,
+                    65535
+                  ],
+                  "interval": [
+                    "range",
+                    1,
+                    3600
+                  ]
+                }
+              ],
+              "initStreamReceiveWindow": [
+                "int",
+                0,
+                2147483647
+              ],
+              "maxStreamReceiveWindow": [
+                "int",
+                0,
+                2147483647
+              ],
+              "initConnectionReceiveWindow": [
+                "int",
+                0,
+                2147483647
+              ],
+              "maxConnectionReceiveWindow": [
+                "int",
+                0,
+                2147483647
+              ],
+              "maxIdleTimeout": [
+                "int",
+                0,
+                120
+              ],
+              "keepAlivePeriod": [
+                "int",
+                0,
+                60
+              ],
+              "disablePathMTUDiscovery": [
+                "bool"
+              ],
+              "disableChromeParrot": [
+                "bool"
+              ],
+              "disableGSO": [
+                "bool"
+              ],
+              "maxIncomingStreams": [
+                "int",
+                0,
+                2147483647
+              ],
+              "disableStatelessReset": [
+                "bool"
+              ]
+            }
+          ]
         }
       ]
     }

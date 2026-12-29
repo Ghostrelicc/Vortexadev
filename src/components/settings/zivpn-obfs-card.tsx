@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, EyeOff, Radio } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -29,7 +29,7 @@ export function ZivpnObfsCard() {
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["protocols", "zivpn"] });
       setDraft(undefined);
-      toast.success("Saved for the fleet. Nodes apply it at their next check-in.");
+      toast.success("Saved for the fleet. Nodes apply it at their next check-in.", { important: true });
     },
     onError: (error: Error) => toast.error(error.message),
   });

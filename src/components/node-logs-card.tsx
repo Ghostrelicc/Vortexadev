@@ -4,12 +4,11 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollText, RefreshCw, Trash2, ShieldCheck, AlertTriangle, KeyRound } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { fetchNodeLogs, type NodeRow } from "@/lib/nodes-store";
 import { getBeats } from "@/lib/node-feed";
 import { useQuery } from "@tanstack/react-query";
 import { jitter } from "@/lib/panel-queries";
-
 
 const UNITS = [
   { id: "xray", label: "Xray" },
@@ -42,46 +41,52 @@ export function NodeLogsCard({ row }: { row: NodeRow }) {
   const unitRef = useRef(unit);
   unitRef.current = unit;
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    // Only tail the unit on screen. Asking for the whole stack in one RPC is
-    // what pushed slow nodes past the deadline ("TimeoutError: timed out").
-    const active = unitRef.current;
-    const units = active && active !== "certificate" ? [active] : undefined;
-    const r = await fetchNodeLogs(rowRef.current, { lines: 80, units });
+  const load = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      // Only tail the unit on screen. Asking for the whole stack in one RPC is
+      // what pushed slow nodes past the deadline ("TimeoutError: timed out").
+      const active = unitRef.current;
+      const units = active && active !== "certificate" ? [active] : undefined;
+      const r = await fetchNodeLogs(rowRef.current, { lines: 80, units });
 
-    const beat = (await getBeats())[rowRef.current.id];
-    const pushed = beat?.logs as Record<string, string> | undefined;
-    // Live pinned pull wins; otherwise show whatever the node pushed on its
-    // last connect beat so the card is never empty during a pin mismatch.
-    const applyLogs = (next: Record<string, string>) => {
-      setLogs((prev) => {
-        // Only swap state when text actually changed — identical content must
-        // not re-render (and reset the scroll position) mid-read.
-        const keys = new Set([...Object.keys(prev), ...Object.keys(next)]);
-        let changed = false;
-        const merged: Record<string, string> = { ...prev };
-        for (const k of keys) {
-          const v = next[k];
-          if (v === undefined || v === "") continue;
-          if (prev[k] !== v) { merged[k] = v; changed = true; }
-        }
-        return changed ? merged : prev;
-      });
-    };
-    if (r.ok && Object.keys(r.logs).length) {
-      applyLogs(r.logs);
-      setPushedAt(null);
-    } else if (pushed && Object.keys(pushed).length) {
-      applyLogs(pushed);
-      setPushedAt((p) => p ?? (Number(beat?.lastSeenAt) || Date.now()));
-    } else {
-      applyLogs(r.logs);
-    }
-    setDetail((d) => (d === r.detail ? d : r.detail));
-    setOk((o) => (o === r.ok ? o : r.ok));
-    if (!silent) setLoading(false);
-  }, [row.id]);
+      const beat = (await getBeats())[rowRef.current.id];
+      const pushed = beat?.logs as Record<string, string> | undefined;
+      // Live pinned pull wins; otherwise show whatever the node pushed on its
+      // last connect beat so the card is never empty during a pin mismatch.
+      const applyLogs = (next: Record<string, string>) => {
+        setLogs((prev) => {
+          // Only swap state when text actually changed — identical content must
+          // not re-render (and reset the scroll position) mid-read.
+          const keys = new Set([...Object.keys(prev), ...Object.keys(next)]);
+          let changed = false;
+          const merged: Record<string, string> = { ...prev };
+          for (const k of keys) {
+            const v = next[k];
+            if (v === undefined || v === "") continue;
+            if (prev[k] !== v) {
+              merged[k] = v;
+              changed = true;
+            }
+          }
+          return changed ? merged : prev;
+        });
+      };
+      if (r.ok && Object.keys(r.logs).length) {
+        applyLogs(r.logs);
+        setPushedAt(null);
+      } else if (pushed && Object.keys(pushed).length) {
+        applyLogs(pushed);
+        setPushedAt((p) => p ?? (Number(beat?.lastSeenAt) || Date.now()));
+      } else {
+        applyLogs(r.logs);
+      }
+      setDetail((d) => (d === r.detail ? d : r.detail));
+      setOk((o) => (o === r.ok ? o : r.ok));
+      if (!silent) setLoading(false);
+    },
+    [row.id],
+  );
 
   // Paint whatever the node pushed at connect time immediately, then refresh.
   useEffect(() => {
@@ -94,10 +99,14 @@ export function NodeLogsCard({ row }: { row: NodeRow }) {
         setPushedAt((p) => p ?? (Number(beat?.lastSeenAt) || Date.now()));
       }
     })();
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+    };
   }, [row.id]);
 
-  useEffect(() => { void load(); }, [load, unit]);
+  useEffect(() => {
+    void load();
+  }, [load, unit]);
 
   // Silent tail refresh through Query instead of a bespoke setInterval: the
   // key is per node + unit, so two viewers of the same journal share one RPC,
@@ -105,7 +114,10 @@ export function NodeLogsCard({ row }: { row: NodeRow }) {
   // request in flight through navigation).
   useQuery({
     queryKey: ["node-logs-tail", row.id, unit],
-    queryFn: async () => { await load(true); return Date.now(); },
+    queryFn: async () => {
+      await load(true);
+      return Date.now();
+    },
     refetchInterval: jitter(10_000),
     staleTime: 5_000,
     // The first paint is handled by the effect above; don't double-fire it.
@@ -120,16 +132,23 @@ export function NodeLogsCard({ row }: { row: NodeRow }) {
   const forceRepin = useCallback(async () => {
     setRepinBusy(true);
     try {
-      const r = await fetch(`/api/nodes/${encodeURIComponent(row.id)}/force-repin`, { method: "POST" });
+      const r = await fetch(`/api/nodes/${encodeURIComponent(row.id)}/force-repin`, {
+        method: "POST",
+      });
       const j = await r.json().catch(() => ({}));
       if (r.ok && j?.ok) {
         toast.success(
-          j.unchanged ? "The agent still reports the current certificate. Cleared cached copies." : j?.fingerprint
-            ? `Re-pinned to ${String(j.fingerprint).slice(0, 12)}…`
-            : "Pin cleared — refreshing on next signed heartbeat",
+          j.unchanged
+            ? "The agent still reports the current certificate. Cleared cached copies."
+            : j?.fingerprint
+              ? `Re-pinned to ${String(j.fingerprint).slice(0, 12)}…`
+              : "Pin cleared — refreshing on next signed heartbeat",
+          { important: true },
         );
         // Give the next heartbeat a moment to arrive, then re-pull.
-        setTimeout(() => { void load(); }, 1500);
+        setTimeout(() => {
+          void load();
+        }, 1500);
       } else {
         toast.error(j?.error || `Force re-pin failed (HTTP ${r.status})`);
       }
@@ -172,14 +191,23 @@ export function NodeLogsCard({ row }: { row: NodeRow }) {
               <AlertTriangle className="h-3 w-3" /> {detail || "unreachable"}
             </Badge>
           )}
-          <Button size="sm" variant="outline" onClick={() => void load()} disabled={loading} className="gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void load()}
+            disabled={loading}
+            className="gap-1.5"
+          >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
           </Button>
           <Button
             size="sm"
             variant="outline"
             className="gap-1.5"
-            onClick={() => { setLogs((p) => ({ ...p, [unit]: "" })); toast.success("View cleared"); }}
+            onClick={() => {
+              setLogs((p) => ({ ...p, [unit]: "" }));
+              toast.success("View cleared", { important: true });
+            }}
           >
             <Trash2 className="h-3.5 w-3.5" /> Clear view
           </Button>
@@ -197,7 +225,13 @@ export function NodeLogsCard({ row }: { row: NodeRow }) {
               </div>
             </div>
           </div>
-          <Button size="sm" variant="destructive" className="gap-1.5" disabled={repinBusy} onClick={() => void forceRepin()}>
+          <Button
+            size="sm"
+            variant="destructive"
+            className="gap-1.5"
+            disabled={repinBusy}
+            onClick={() => void forceRepin()}
+          >
             <KeyRound className={`h-3.5 w-3.5 ${repinBusy ? "animate-spin" : ""}`} /> Force re-pin
           </Button>
         </div>
@@ -206,7 +240,9 @@ export function NodeLogsCard({ row }: { row: NodeRow }) {
       <Tabs value={unit} onValueChange={setUnit} className="mt-4">
         <TabsList className="flex-wrap">
           {UNITS.map((u) => (
-            <TabsTrigger key={u.id} value={u.id}>{u.label}</TabsTrigger>
+            <TabsTrigger key={u.id} value={u.id}>
+              {u.label}
+            </TabsTrigger>
           ))}
         </TabsList>
       </Tabs>

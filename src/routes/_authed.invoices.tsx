@@ -11,7 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ResponsiveTable, MobileRow } from "@/components/responsive-table";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { api, formatMoney } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { PageBody, PageHeader, SectionRule } from "@/components/patterns/page";
 
 export const Route = createFileRoute("/_authed/invoices")({
@@ -49,7 +49,7 @@ function InvoicesPage() {
   const [q, setQ] = useState("");
   const send = useMutation({
     mutationFn: (id: string) => api.invoices.send(id, "telegram"),
-    onSuccess: () => toast.success("Invoice PDF sent via Telegram"),
+    onSuccess: () => toast.success("Invoice PDF sent via Telegram", { important: true }),
     onError: (e: Error) => toast.error(e.message),
   });
 

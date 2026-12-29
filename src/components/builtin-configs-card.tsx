@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Layers, Pencil } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { SectionCard } from "@/components/patterns/section-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -151,7 +151,7 @@ function BuiltinDialog({ row, slot, global, onClose }: { row: NodeRow; slot: Slo
     }
     syncPolicyToNodes(global ? undefined : row.id);
     void syncFleetToAgent(undefined, { force: true });
-    toast.success(global ? "Fleet defaults saved" : "Node overrides saved");
+    toast.success(global ? "Fleet defaults saved" : "Node overrides saved", { important: true });
     onClose();
   };
   return (
@@ -310,7 +310,7 @@ function RealityDialog({ row, slot, global, onClose }: { row: NodeRow; slot: Slo
     }
     syncPolicyToNodes(global ? undefined : row.id);
     void syncFleetToAgent(undefined, { force: true });
-    toast.success("REALITY settings saved");
+    toast.success("REALITY settings saved", { important: true });
     onClose();
   };
   return (

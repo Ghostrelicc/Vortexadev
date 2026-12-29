@@ -27,7 +27,7 @@ import {
   KeyRound,
   Radio,
 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { listNodes, upsertNode } from "@/lib/nodes-store";
 import { listAudit, clearAudit, type NodeAuditAction } from "@/lib/node-audit-store";
 import { CardHeaderRow } from "@/components/patterns/card-header";
@@ -118,13 +118,13 @@ export function NodeSecuritySection() {
 
   function doPrune(days: number) {
     clearAudit({ olderThanDays: days });
-    toast.success(`Pruned entries older than ${days}d`);
+    toast.success(`Pruned entries older than ${days}d`, { important: true });
     bump();
   }
   function doClearAll() {
     if (!window.confirm("Clear the entire audit log? This cannot be undone.")) return;
     clearAudit();
-    toast.success("Audit log cleared");
+    toast.success("Audit log cleared", { important: true });
     bump();
   }
   function doExport() {
@@ -503,7 +503,7 @@ function FirewallCard({ nodeId, onSaved }: { nodeId: string; onSaved: () => void
       return;
     }
     upsertNode({ ...node!, allowedPanelIps: parsed, agentPort: port }, { adminEdit: true });
-    toast.success(`Firewall allowlist saved for ${nodeId}`);
+    toast.success(`Firewall allowlist saved for ${nodeId}`, { important: true });
     onSaved();
   }
 

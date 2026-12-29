@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { ArrowDownUp, RefreshCw, Package } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import {
@@ -51,7 +51,7 @@ export function NodeXrayVersionCard({ row }: { row: NodeRow }) {
         const avail = Array.isArray(res?.available) ? (res.available as string[]) : [];
         setReleases(avail.length ? sortXrayVersions(avail) : FALLBACK);
         setDetail(cur ? "ok · panel master" : "master Xray version unknown");
-        if (notify) toast.success(`${row.id} runs Xray ${cur || "unknown"}`);
+        if (notify) toast.success(`${row.id} runs Xray ${cur || "unknown"}`, { important: true });
       } catch (e) {
         setDetail((e as Error).message || "network error");
         if (notify) toast.error((e as Error).message || "failed to read master Xray version");
@@ -65,7 +65,7 @@ export function NodeXrayVersionCard({ row }: { row: NodeRow }) {
     if (res.ok) {
       setCurrent(usableVersion(res.version));
       setReleases(res.releases.length ? sortXrayVersions(res.releases) : FALLBACK);
-      if (notify) toast.success(`${row.id} runs Xray ${res.version || "unknown"}`);
+      if (notify) toast.success(`${row.id} runs Xray ${res.version || "unknown"}`, { important: true });
     } else if (notify) {
       toast.error(res.detail);
     }
@@ -96,7 +96,7 @@ export function NodeXrayVersionCard({ row }: { row: NodeRow }) {
         setCustom("");
         setDetail(`Xray ${res?.before ? `${normalizeXrayVersion(res.before)} → ` : ""}${after}`);
         setLog(String(res?.log ?? ""));
-        toast.success(`${row.id}: Xray ${after}`);
+        toast.success(`${row.id}: Xray ${after}`, { important: true });
       } catch (e) {
         const msg = (e as Error).message || "upgrade failed";
         setDetail(msg);
@@ -112,7 +112,7 @@ export function NodeXrayVersionCard({ row }: { row: NodeRow }) {
     if (res.ok) {
       setCurrent(usableVersion(res.after));
       setCustom("");
-      toast.success(`${row.id}: ${res.detail}`);
+      toast.success(`${row.id}: ${res.detail}`, { important: true });
     } else {
       toast.error(`${row.id}: ${res.detail}`);
     }

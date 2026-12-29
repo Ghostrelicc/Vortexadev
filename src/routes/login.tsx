@@ -8,7 +8,6 @@ import { Label } from "@/components/ui/label";
 import { api } from "@/lib/api";
 import { markSignedIn } from "@/lib/session";
 import brandWordmark from "@/assets/reignovax-wordmark.webp";
-import { toast } from "sonner";
 
 export const Route = createFileRoute("/login")({
   head: () => ({ meta: [
@@ -47,7 +46,6 @@ function LoginPage() {
       // race a fresh /auth/me and bounce back to /login when it is slow.
       markSignedIn();
       await qc.invalidateQueries({ queryKey: ["me"] });
-      toast.success("Welcome back");
       const next = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("next") : "";
       if (next && /^\/(?![\/\\])/u.test(next) && !/[\u0000-\u001f]/u.test(next) && !next.startsWith("/api")) {
         window.location.assign(next);
