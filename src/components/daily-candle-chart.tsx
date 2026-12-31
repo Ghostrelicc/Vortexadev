@@ -104,7 +104,7 @@ export function DailyCandleChart({
   const hasData = data.length >= 2;
 
   return (
-    <Card className="relative overflow-hidden border-border/60 bg-card/70 p-4 backdrop-blur sm:p-5">
+    <Card className="relative overflow-hidden p-4 sm:p-5">
       <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-primary/40" />
       <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0">
@@ -168,7 +168,7 @@ export function DailyCandleChart({
               content={({ active, payload, label }) => {
                 if (!active || !payload?.[0]?.payload) return null;
                 const point = payload[0].payload;
-                return <div className="rounded-lg border border-border bg-popover px-3 py-2 text-xs shadow-lg">
+                return <div className="rounded-lg border border-border bg-popover px-3 py-2 text-xs shadow-[var(--elevation-2)]">
                   <p className="mb-1 font-medium text-foreground">{label}</p>
                   <p>Download <span className="mono">{formatBytes(point.download)}</span></p>
                   <p>Upload <span className="mono">{formatBytes(point.upload)}</span></p>

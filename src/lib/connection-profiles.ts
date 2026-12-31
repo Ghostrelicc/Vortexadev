@@ -456,7 +456,8 @@ export function explainNodeGaps(a: Account): { nodeId: string; reason: string }[
       });
       continue;
     }
-    const group: "ssh" | "xray" = a.protocol === "ssh" ? "ssh" : "xray";
+    const group: "ssh" | "xray" | "zivpn" =
+      a.protocol === "ssh" ? "ssh" : a.protocol === "zivpn" ? "zivpn" : "xray";
     if (!nodeRuns(n, group)) {
       out.push({ nodeId: n.id, reason: `node does not run ${group}` });
       continue;

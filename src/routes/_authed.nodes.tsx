@@ -62,9 +62,9 @@ import {
   Cpu,
   MemoryStick,
   HardDrive,
-  Gauge,
   ArrowDown,
   ArrowUp,
+  AlertTriangle,
   MoreVertical,
   ChevronsUpDown,
   Wifi,
@@ -89,6 +89,7 @@ import { syncFleetToAgent } from "@/lib/fleet-sub-sync";
 import {
   listNodes,
   upsertNode,
+  patchNode,
   deleteNode,
   bulkUpdate,
   saveNodes,
@@ -102,6 +103,8 @@ import {
   isNodeUp,
   downServicesOf,
   COUNTRIES,
+  countryName,
+  cityLabel,
   isReservedPort,
   RESERVED_PORTS,
   type NodeRow,
@@ -155,6 +158,7 @@ import { PageBody, PageHeader } from "@/components/patterns/page";
 import { NodeMonitorCard } from "@/components/nodes/node-monitor-card";
 import { BenchmarkAllNodesPanel } from "@/components/nodes/benchmark-all-nodes";
 import { getBench } from "@/lib/node-bench-store";
+import { fmtAgo } from "@/lib/user-presence-store";
 import {
   markTransient,
   clearTransient,
@@ -286,6 +290,7 @@ type BeatSample = {
   vpnDomain?: string;
   panelDomain?: string;
   services?: Record<string, { installed?: boolean; running?: boolean }>;
+  nics?: Array<{ name?: string; rxBps?: number; txBps?: number }>;
   cores?: number;
   ramTotalBytes?: number;
   ramUsedBytes?: number;
@@ -980,7 +985,12 @@ function NodesPage() {
         <Button
           role="tab"
           aria-selected={!section}
-          variant={!section ? "secondary" : "ghost"}
+          variant="ghost"
+          className={
+            !section
+              ? "sidebar-active text-primary"
+              : "text-muted-foreground"
+          }
           onClick={() => void sectionNavigate({ to: "/nodes", search: {} })}
         >
           <Server className="mr-2 h-4 w-4" />
@@ -989,7 +999,12 @@ function NodesPage() {
         <Button
           role="tab"
           aria-selected={section === "security"}
-          variant={section === "security" ? "secondary" : "ghost"}
+          variant="ghost"
+          className={
+            section === "security"
+              ? "sidebar-active text-primary"
+              : "text-muted-foreground"
+          }
           onClick={() => void sectionNavigate({ to: "/nodes", search: { section: "security" } })}
         >
           <ShieldCheck className="mr-2 h-4 w-4" />
@@ -1335,7 +1350,6 @@ function NodesPage() {
                     totalOnNode={perNode.get(r.id)?.total ?? 0}
                     liveOnNode={perNode.get(r.id)?.sessions ?? []}
                     assignedOnNode={perNode.get(r.id)?.assigned ?? []}
-                    appliedOnNode={applied.byNode.get(r.id)}
                     selected={selected.has(r.id)}
                     onSelect={toggleOne}
                     onEdit={handleEditRow}
@@ -1365,6 +1379,11 @@ function NodesPage() {
           // Explicit admin edit: this dialog owns vpnDomain / trafficLimitGiB,
           // so it may also clear them (blank domain, 0 = unmetered).
           upsertNode(row, { adminEdit: true });
+          // upsertNode drops undefined fields, so an admin clearing the provider
+          // on edit needs an explicit patch (adminEdit allows deliberate blanks).
+          if (!wasNew) {
+            patchNode(row.id, { providerId: row.providerId, providerPlanId: row.providerPlanId }, { adminEdit: true });
+          }
           // Claim the agent port in the global registry. A brand-new node keeps
           // it "reserved" until the installer reports back; an edit re-points
           // the claim so the old port is freed for reuse.
@@ -1612,6 +1631,48 @@ function fmtUptime(ms: number): string {
   const m = Math.floor(ms / 60000);
   return `${Math.max(1, m)}m`;
 }
+/** One cell of the node-card metric strip. Fixed four slots (label / value /
+ *  detail / meter rail) so every cell — and every card — lines up exactly,
+ *  whether or not the node is reporting. */
+function MetricCell({
+  icon: Icon,
+  label,
+  value,
+  detail,
+  bar,
+  title,
+}: {
+  icon: typeof Cpu;
+  label: string;
+  value: React.ReactNode;
+  detail: React.ReactNode;
+  bar?: { pct: number; color: string };
+  title?: string;
+}) {
+  return (
+    <div className="min-w-0 px-3 first:pl-0 last:pr-0" title={title}>
+      <div className="flex items-center gap-1.5 text-micro font-medium uppercase tracking-[0.08em] text-muted-foreground">
+        <Icon className="h-3 w-3 shrink-0" />
+        <span className="truncate">{label}</span>
+      </div>
+      <div className="mono mt-1.5 truncate text-[15px] font-semibold leading-none tabular-nums text-foreground">
+        {value}
+      </div>
+      <div className="mono mt-1.5 truncate text-micro leading-none tabular-nums text-muted-foreground">
+        {detail}
+      </div>
+      <div className={`mt-2 h-[3px] overflow-hidden rounded-full ${bar ? "bg-muted/60" : "bg-transparent"}`}>
+        {bar ? (
+          <div
+            className={`h-full rounded-full ${bar.color} transition-[width] duration-500`}
+            style={{ width: `${Math.max(2, Math.min(100, bar.pct))}%` }}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 const NodeGlanceCard = memo(function NodeGlanceCard({
   row,
   selected,
@@ -1623,7 +1684,6 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
   totalOnNode,
   liveOnNode,
   assignedOnNode = [],
-  appliedOnNode,
   beat,
 }: {
   row: NodeRow;
@@ -1631,8 +1691,6 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
   totalOnNode: number;
   liveOnNode: LiveConnection[];
   assignedOnNode?: Account[];
-  /** Server-durable confirmed-applied record for this node, if any. */
-  appliedOnNode?: AppliedNodeReport;
   beat?: BeatSample;
   onSelect: (id: string, v: boolean) => void;
   onEdit: (id: string) => void;
@@ -1688,9 +1746,23 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
   // User download = what the box sent out (nicOut); upload = what it took in.
   const downBps = hasVpnTraffic ? cleanBps(beat.nicOut) : 0;
   const upBps = hasVpnTraffic ? cleanBps(beat.nicIn) : 0;
+  // Live NIC throughput straight from the agent's per-interface sample when
+  // present (rx = download into the box, tx = upload out of it). Falls back to
+  // the VPN session rates above on older agents that only send nicIn/nicOut.
+  const nicSum = (beat?.nics ?? []).reduce(
+    (acc, n) => ({
+      rx: acc.rx + Math.max(0, Number(n.rxBps) || 0),
+      tx: acc.tx + Math.max(0, Number(n.txBps) || 0),
+    }),
+    { rx: 0, tx: 0 },
+  );
+  const hasNicSample = isReporting && nicSum.rx + nicSum.tx > 0;
+  const liveDown = hasNicSample ? nicSum.tx : downBps;
+  const liveUp = hasNicSample ? nicSum.rx : upBps;
 
   const providers = listProviders();
   const provider = providers.find((p) => p.id === row.providerId) as InfraProvider | undefined;
+  const providerPlan = provider?.plans.find((pl) => pl.id === row.providerPlanId);
 
   // Lifetime usage is cumulative: keep showing the last counters the node
   // reported even when the VPN is idle or the node went offline (Remnawave-style
@@ -1740,9 +1812,9 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
   const ramBar = ramPct >= 90 ? "bg-destructive" : ramPct >= 75 ? "bg-warning" : "bg-success";
   const diskBar = diskPct >= 90 ? "bg-destructive" : diskPct >= 80 ? "bg-warning" : "bg-success";
 
-  // Slim status rail is the card's only chrome — flat Obsidian card, no glow /
-  // ring / colour-wash. The rail colour still encodes state; transient work
-  // (update/restart in flight) reads amber until the node reports back.
+  // Slim status rail + a soft state tint on the card shell. Maintenance reads
+  // blue (info), offline reads red (destructive) with a warning line so the
+  // state is visible at a glance without relying on the badge alone.
   const railColor = transient
     ? "bg-warning"
     : status === "online"
@@ -1751,9 +1823,29 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
         ? "bg-warning"
         : status === "offline"
           ? "bg-destructive"
-          : status === "installing"
-            ? "bg-primary"
-            : "bg-muted-foreground/40";
+          : status === "maintenance"
+            ? "bg-info"
+            : status === "installing"
+              ? "bg-primary"
+              : "bg-muted-foreground/40";
+  const stateShell =
+    status === "offline"
+      ? "border-destructive/40 bg-[color-mix(in_oklab,var(--color-destructive)_9%,var(--color-card))]"
+      : status === "maintenance"
+        ? "border-info/40 bg-[color-mix(in_oklab,var(--color-info)_9%,var(--color-card))]"
+        : "border-border bg-card";
+  const stateHead =
+    status === "offline"
+      ? "bg-[color-mix(in_oklab,var(--color-destructive)_6%,transparent)]"
+      : status === "maintenance"
+        ? "bg-[color-mix(in_oklab,var(--color-info)_6%,transparent)]"
+        : "bg-muted/25";
+  const offlineWarning =
+    status === "offline"
+      ? `Node is offline${beat?.lastSeenAt ? ` — last heartbeat ${fmtAgo(Math.max(0, Date.now() - beat.lastSeenAt))}` : " — no heartbeat yet"}${
+          (row.downServices ?? []).length ? ` · ${(row.downServices ?? []).join(", ")} stopped` : ""
+        }`
+      : null;
   const navigate = useNavigate();
   const neverConnected = !row.isMaster && !row.lastSeenAt;
   const openNode = (e: React.MouseEvent) => {
@@ -1770,18 +1862,6 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
     }
     navigate({ to: "/nodes/$id", params: { id: row.id } });
   };
-
-  // Only credit live sessions to the node when it's actually online — a pending
-  // or offline node cannot be routing traffic.
-  const liveSessions = isNodeUp(status) ? liveOnNode : [];
-  // Confirmed-applied, from the server-durable store. Never the browser-local
-  // push status: that record only ever existed in the tab that pushed.
-  const delivery = deliverySummary(appliedOnNode, assignedOnNode);
-  const pushedCount = delivery.pushed;
-  const pushedGap = delivery.failed;
-  const rankedUsers = liveSessions
-    .slice()
-    .sort((a, b) => (b.downBps || 0) + (b.upBps || 0) - ((a.downBps || 0) + (a.upBps || 0)));
 
   // Explicit status label so state is never conveyed by colour alone. Transient
   // work (updating/restarting) always reads amber until the node reports back.
@@ -1812,13 +1892,15 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
   return (
     <Card
       onClick={openNode}
-      className="group relative isolate cursor-pointer overflow-hidden rounded-lg border border-border bg-card p-0 transition-colors hover:z-10 focus-within:z-10 hover:border-border/80"
+      className={`group relative isolate cursor-pointer overflow-hidden rounded-xl border p-0 shadow-none transition-colors hover:z-10 hover:border-primary/35 focus-within:z-10 ${
+        selected ? "border-primary/50 ring-1 ring-primary/20" : stateShell
+      }`}
     >
       {/* Slim status rail on the left edge — the card's only chrome. */}
-      <div className={`pointer-events-none absolute inset-y-0 left-0 w-0.5 ${railColor}`} />
+      <div className={`pointer-events-none absolute inset-y-0 left-0 w-[3px] ${railColor}`} />
 
-      {/* ─── SECTION 1 — identity strip ─────────────────────────────────── */}
-      <div className="relative flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-border px-5 py-3.5">
+      {/* ─── HEADER — flag tile, identity, state, actions ─────────────────── */}
+      <div className={`relative flex items-center gap-3.5 border-b border-border/70 px-4 py-3.5 sm:px-5 ${stateHead}`}>
         <Checkbox
           checked={selected}
           disabled={row.isMaster}
@@ -1826,89 +1908,75 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
           data-no-row-open
         />
 
-        {/* Flag + node id + master badge */}
-        <div className="flex min-w-0 items-center gap-2">
-          <CountryFlag code={row.country} className="h-[22px] rounded-[2px]" title={row.country} />
-          <Link
-            to="/nodes/$id"
-            params={{ id: row.id }}
-            className="mono truncate text-sm font-semibold text-foreground hover:text-primary"
-            title={row.id}
-          >
-            {row.id}
-          </Link>
-          {row.isMaster && (
-            <span className="shrink-0 rounded border border-primary/25 bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
-              master
+        {/* Flag — fixed 4:3 box so the artwork never squashes. */}
+        <span className="flex h-8 w-11 shrink-0 items-center justify-center overflow-hidden rounded-[4px] bg-background/50 ring-1 ring-border/60">
+          <CountryFlag
+            code={row.country}
+            className="!h-full !w-full rounded-[4px] object-cover"
+            title={countryName(row.country)}
+          />
+        </span>
+
+        {/* Identity: node id + state, then region + provider. */}
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <Link
+              to="/nodes/$id"
+              params={{ id: row.id }}
+              className="mono truncate text-[16px] font-semibold leading-5 text-foreground hover:text-primary"
+              title={row.id}
+            >
+              {row.id}
+            </Link>
+            {row.isMaster && (
+              <span className="shrink-0 rounded border border-primary/25 bg-primary/10 px-1.5 py-0.5 text-micro font-medium leading-none text-primary">
+                master
+              </span>
+            )}
+            <Badge
+              variant={statusBadge.variant}
+              size="xs"
+              dot
+              pulse={statusBadge.pulse}
+              className="shrink-0"
+              title={
+                beat?.lastSeenAt
+                  ? `Last seen ${fmtAgo(Date.now() - beat.lastSeenAt)}`
+                  : statusBadge.label
+              }
+            >
+              {statusBadge.label}
+            </Badge>
+          </div>
+          <div className="mt-1.5 flex min-w-0 items-center gap-2 text-xs leading-4 text-muted-foreground">
+            <span
+              className="truncate"
+              title={row.city ? `${countryName(row.country)} · ${cityLabel(row.city, row.seq)}` : countryName(row.country)}
+            >
+              {countryName(row.country)}
+              {row.city ? ` · ${cityLabel(row.city, row.seq)}` : ""}
             </span>
-          )}
-          <Badge
-            variant={statusBadge.variant}
-            size="xs"
-            dot
-            pulse={statusBadge.pulse}
-            className="shrink-0"
-          >
-            {statusBadge.label}
-          </Badge>
+            {provider && (
+              <span
+                className="shrink-0 rounded border border-border/70 bg-background/60 px-1.5 py-0.5 text-micro font-medium leading-none text-muted-foreground"
+                title={providerPlan ? `${provider.name} · ${providerPlan.name}` : provider.name}
+              >
+                {provider.name}
+                {providerPlan ? ` · ${providerPlan.name}` : ""}
+              </span>
+            )}
+          </div>
         </div>
 
-        {/* Right cluster */}
-        <div className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-2">
+        {/* Actions: version badge + overflow menu. */}
+        <div className="ml-auto flex shrink-0 items-center gap-2.5">
           <span
-            className="mono inline-flex items-center gap-1.5 text-xs text-muted-foreground"
-            title={row.ip || row.panelDomain || ""}
+            className="hidden shrink-0 sm:inline-flex"
+            title={`Agent version v${displayVersion(row)}`}
           >
-            <Globe className="h-3.5 w-3.5 shrink-0" />
-            <span className="max-w-[160px] truncate text-foreground/80">
-              {row.ip || row.panelDomain || "—"}
-            </span>
-          </span>
-
-          {/* Unmetered / traffic cap pill */}
-          {isUnlimited ? (
-            <Badge variant="success" size="xs" className="">
-              <span className="leading-none">∞</span> Unmetered
-            </Badge>
-          ) : (
-            <Badge variant="neutral" size="xs" className="tabular-nums">
-              {fmtBytesShort(usedBytes)} / {fmtBytesShort(capBytes)}
-            </Badge>
-          )}
-
-          <span
-            className="mono inline-flex items-center gap-1 text-xs tabular-nums text-foreground"
-            title="Download"
-          >
-            <ArrowDown className="h-3.5 w-3.5 text-success" />
-            <span className="font-semibold">{fmtBpsShort(downBps)}</span>
-          </span>
-          <span
-            className="mono inline-flex items-center gap-1 text-xs tabular-nums text-foreground"
-            title="Upload"
-          >
-            <ArrowUp className="h-3.5 w-3.5 text-primary" />
-            <span className="font-semibold">{fmtBpsShort(upBps)}</span>
-          </span>
-
-          <span className="hidden shrink-0 md:inline-flex" title="Agent version">
             <Badge variant="info" size="xs" icon={ShieldCheck} className="">
               v{displayVersion(row)}
             </Badge>
-          </span>
-
-          <span
-            className="hidden shrink-0 md:inline-flex mono text-xs tabular-nums text-muted-foreground"
-            title={
-              bench.bench?.ok
-                ? `Last benchmark: ${new Date(bench.bench.measuredAt).toLocaleString()}`
-                : "No successful benchmark yet"
-            }
-          >
-            <Gauge className="mr-1 h-3.5 w-3.5 text-primary" />
-            {bench.bench?.ok
-              ? `${bench.bench.downMbps.toFixed(0)}↓ / ${bench.bench.upMbps.toFixed(0)}↑ Mbps`
-              : "benchmark pending"}
           </span>
 
           <div className="relative" data-no-row-open>
@@ -1933,7 +2001,7 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
                   }}
                 />
                 <div
-                  className="absolute right-0 top-9 z-20 min-w-[180px] overflow-hidden rounded-lg border border-border/70 bg-popover/95 elev-3 backdrop-blur"
+                  className="absolute right-0 top-9 z-20 min-w-[180px] overflow-hidden rounded-lg border border-border/70 bg-popover elev-3"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <button
@@ -2006,166 +2074,151 @@ const NodeGlanceCard = memo(function NodeGlanceCard({
         </div>
       </div>
 
-      {/* ─── SECTION 2 — dense monitor card (NodeMonitorCard) ───────────── */}
-      {/* Display-only stats — clicking here should open the node, so no
-          data-no-row-open guard. */}
-      <div className="border-b border-border px-5 py-4">
-        <NodeMonitorCard
-          row={row}
-          beat={beat}
-          bench={bench}
-          assignedUsers={users}
-          className="border-none bg-transparent p-0 shadow-none"
+      {/* ─── BODY — one metric strip: resources + live usage ──────────────── */}
+      {/* Seven equal cells (CPU / RAM / Disk / Users / Traffic / Live NIC /
+          Uptime) with hairline dividers on wide screens. Every cell has the
+          same four slots so all cards stay exactly the same height. */}
+      <div className="grid grid-cols-2 gap-x-5 gap-y-4 px-4 py-4 sm:grid-cols-4 sm:px-5 xl:grid-cols-7 xl:divide-x xl:divide-border/50">
+        <MetricCell
+          icon={Cpu}
+          label="CPU"
+          value={cpuKnown ? `${cpu}%` : "—"}
+          detail={cpuKnown ? `${cpuUsedCores}/${cap.cores} vCPU` : "not reporting"}
+          bar={cpuKnown ? { pct: cpu, color: cpuBar } : undefined}
+          title={cpuKnown ? `CPU ${cpu}% · ${cpuUsedCores} of ${cap.cores} vCPU` : "CPU not reported yet"}
+        />
+        <MetricCell
+          icon={MemoryStick}
+          label="RAM"
+          value={ramKnown ? `${ramPct}%` : "—"}
+          detail={ramKnown ? `${ramUsedGb}/${cap.ramGb} GiB` : "not reporting"}
+          bar={ramKnown ? { pct: ramPct, color: ramBar } : undefined}
+          title={ramKnown ? `RAM ${ramPct}% · ${ramUsedGb} of ${cap.ramGb} GiB` : "RAM not reported yet"}
+        />
+        <MetricCell
+          icon={HardDrive}
+          label="Disk"
+          value={diskKnown ? `${diskPct}%` : "—"}
+          detail={diskKnown ? `${diskUsedGb}/${cap.diskGb} GB` : "not reporting"}
+          bar={diskKnown ? { pct: diskPct, color: diskBar } : undefined}
+          title={diskKnown ? `Disk ${diskPct}% · ${diskUsedGb} of ${cap.diskGb} GB` : "Disk not reported yet"}
+        />
+        <MetricCell
+          icon={Users}
+          label="Users"
+          value={assignedOnNode.length ? `${activeUsers}/${assignedOnNode.length}` : String(activeUsers)}
+          detail={`${activeUsers} online`}
+          bar={
+            assignedOnNode.length
+              ? { pct: Math.round((activeUsers / Math.max(1, assignedOnNode.length)) * 100), color: "bg-primary" }
+              : undefined
+          }
+          title={
+            assignedOnNode.length
+              ? `${activeUsers} connected of ${assignedOnNode.length} assigned`
+              : `${activeUsers} connected`
+          }
+        />
+        <MetricCell
+          icon={Wifi}
+          label="Traffic"
+          value={fmtBytesShort(usedBytes)}
+          detail={isUnlimited ? "unmetered" : `of ${fmtBytesShort(capBytes)}`}
+          bar={
+            isUnlimited
+              ? undefined
+              : {
+                  pct: capBytes > 0 ? Math.round((usedBytes / capBytes) * 100) : 0,
+                  color:
+                    usedBytes / capBytes >= 0.9
+                      ? "bg-destructive"
+                      : usedBytes / capBytes >= 0.8
+                        ? "bg-warning"
+                        : "bg-primary",
+                }
+          }
+          title={
+            isUnlimited
+              ? `Unmetered traffic · ${fmtBytesShort(usedBytes)} used`
+              : `${fmtBytesShort(usedBytes)} of ${fmtBytesShort(capBytes)} used`
+          }
+        />
+        <MetricCell
+          icon={Activity}
+          label="Live NIC"
+          value={
+            <span className="inline-flex items-center gap-1">
+              <ArrowDown className="h-3 w-3 shrink-0 text-success" />
+              {fmtBpsShort(liveDown)}
+            </span>
+          }
+          detail={
+            hasNicSample || hasVpnTraffic || isReporting ? (
+              <span className="inline-flex items-center gap-1">
+                <ArrowUp className="h-2.5 w-2.5 shrink-0 text-primary" />
+                {fmtBpsShort(liveUp)}
+                <span className="text-muted-foreground/70">up</span>
+              </span>
+            ) : (
+              "not reporting"
+            )
+          }
+          title={`Live NIC throughput — ↓ ${fmtBpsShort(liveDown)} ↑ ${fmtBpsShort(liveUp)}`}
+        />
+        <MetricCell
+          icon={Clock}
+          label="Uptime"
+          value={isReporting && uptimeMs > 0 ? fmtUptime(uptimeMs) : "—"}
+          detail={
+            beat?.lastSeenAt
+              ? `seen ${fmtAgo(Math.max(0, Date.now() - beat.lastSeenAt))}`
+              : isNodeUp(status)
+                ? "online"
+                : "offline"
+          }
+          title={beat?.lastSeenAt ? `Last heartbeat ${fmtAgo(Math.max(0, Date.now() - beat.lastSeenAt))}` : undefined}
         />
       </div>
 
-      {/* ─── SECTION 3 — online users / assigned users ───────────────────── */}
-      <div className="grid grid-cols-12 items-start gap-x-4 gap-y-4 px-5 py-4">
-        {/* Online users list — scrollable, thin scrollbar, all users visible */}
-        <div className="col-span-12 min-w-0 sm:col-span-6">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <Users className="h-3.5 w-3.5 text-primary" />
-              <span className="stat-label">Online users</span>
-            </div>
-            <Badge variant="neutral" size="xs" className="mono tabular-nums">
-              {rankedUsers.length}
-            </Badge>
-          </div>
-          <div className="scrollbar-thin mt-1.5 max-h-[96px] overflow-y-auto overflow-x-hidden pr-1">
-            {rankedUsers.length === 0 ? (
-              <div className="stat-label flex items-center justify-center rounded-md border border-dashed border-border py-3 text-muted-foreground/70">
-                idle
-              </div>
-            ) : (
-              <ul className="space-y-0.5">
-                {rankedUsers.map((u) => (
-                  <li
-                    key={u.id}
-                    className="grid grid-cols-[14px_minmax(0,1fr)_auto_auto] items-center gap-1.5 rounded px-1 py-[3px] hover:bg-background/50"
-                  >
-                    <span className="shrink-0 text-xs leading-none">
-                      <CountryFlag code={u.country} />
-                    </span>
-                    <span
-                      className="mono truncate text-xs font-medium text-foreground"
-                      title={u.username}
-                    >
-                      {u.username}
-                    </span>
-                    <Badge
-                      variant={u.username === "admin" ? "success" : "neutral"}
-                      size="xs"
-                      className="shrink-0"
-                    >
-                      {u.username === "admin" ? "adm" : "usr"}
-                    </Badge>
-                    <span className="mono shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
-                      <ArrowDown className="mr-0.5 inline h-2.5 w-2.5 text-success" />
-                      {fmtBpsShort(u.downBps || 0)}
-                      <span className="mx-0.5 text-muted-foreground/40">·</span>
-                      <ArrowUp className="mr-0.5 inline h-2.5 w-2.5 text-primary" />
-                      {fmtBpsShort(u.upBps || 0)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
-
-        {/* Assigned (admin intent) vs pushed (node-confirmed) + country.
-            Showing both makes a silent delivery failure visible: "3 · 2 ⚠". */}
-        <div className="col-span-12 flex flex-wrap items-start justify-between gap-3 sm:col-span-6">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <Users2 className="h-3.5 w-3.5 text-chart-5" />
-                <span className="stat-label">Assigned · pushed</span>
-              </div>
-              <Badge
-                variant={pushedGap > 0 ? "warning" : pushedCount > 0 ? "success" : "neutral"}
-                size="xs"
-                className="mono tabular-nums"
-                title={
-                  appliedOnNode?.confirmedAt
-                    ? `${pushedCount} of ${assignedOnNode.length} assigned account(s) confirmed on this node · last confirmed ${new Date(appliedOnNode.confirmedAt).toLocaleString()}`
-                    : "this node has never confirmed a push"
-                }
-              >
-                {pushedCount}/{assignedOnNode.length} pushed
-                {pushedGap > 0
-                  ? " ⚠"
-                  : delivery.pending > 0
-                    ? ` · ${deliveryPendingLabel(appliedOnNode)}`
-                    : ""}
-              </Badge>
-            </div>
-            {pushedGap > 0 ? (
-              <p className="mt-1 text-micro leading-tight text-warning">
-                {pushedGap} assigned account{pushedGap === 1 ? "" : "s"} not delivered
-                {appliedOnNode?.last?.detail ? ` — ${appliedOnNode.last.detail}` : ""}
-              </p>
-            ) : null}
-            <div className="scrollbar-thin mt-1.5 max-h-[64px] overflow-y-auto pr-1">
-              {assignedOnNode.length === 0 ? (
-                <div className="stat-label rounded-md border border-dashed border-border py-2 text-center text-muted-foreground/70">
-                  none
-                </div>
-              ) : (
-                <ul className="flex flex-wrap gap-1">
-                  {assignedOnNode.map((account) => {
-                    const u = account.username;
-                    const state = accountDelivery(appliedOnNode, account);
-                    const isOnline = liveSessions.some((s) => s.username === u);
-                    const isPushed = state === "pushed";
-                    return (
-                      <li key={`${account.protocol}:${account.id}`} className="max-w-full">
-                        <Badge
-                          variant={
-                            isOnline || isPushed
-                              ? "success"
-                              : state === "failed"
-                                ? "warning"
-                                : "neutral"
-                          }
-                          size="xs"
-                          dot
-                          pulse={isOnline}
-                          className="mono max-w-full"
-                          title={
-                            isOnline
-                              ? `${u} — online now`
-                              : isPushed
-                                ? `${u} — pushed to this node, offline`
-                                : state === "failed"
-                                  ? `${u} — delivery failed`
-                                  : `${u} — awaiting delivery confirmation`
-                          }
-                        >
-                          <span className="truncate">{u}</span>
-                        </Badge>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          </div>
-          <Button asChild size="sm" variant="outline" className="shrink-0 gap-1" data-no-row-open>
-            <Link to="/nodes/$id" params={{ id: row.id }}>
-              <Users className="h-3 w-3" /> View all <ChevronRight className="h-3 w-3" />
-            </Link>
-          </Button>
-        </div>
+      {/* ─── FOOTER — IP, live NIC speed, last seen ───────────────────────── */}
+      <div className="mono flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/70 bg-background/30 px-4 py-2 text-micro tabular-nums text-muted-foreground sm:px-5">
+        <span className="inline-flex min-w-0 items-center gap-1.5" title={row.ip || row.panelDomain || ""}>
+          <Globe className="h-3 w-3 shrink-0" />
+          <span className="max-w-[150px] truncate text-foreground/80">{row.ip || row.panelDomain || "no ip"}</span>
+        </span>
+        <span
+          className={`inline-flex items-center gap-1.5 ${hasNicSample ? "text-foreground/75" : ""}`}
+          title={`Live NIC throughput${hasNicSample || hasVpnTraffic ? "" : " (idle)"} — ↓ ${fmtBpsShort(liveDown)} ↑ ${fmtBpsShort(liveUp)}`}
+        >
+          <Activity className="h-3 w-3 shrink-0" />
+          <ArrowDown className="h-2.5 w-2.5 text-success" />
+          {fmtBpsShort(liveDown)}
+          <ArrowUp className="ml-1 h-2.5 w-2.5 text-primary" />
+          {fmtBpsShort(liveUp)}
+        </span>
+        <span className="ml-auto inline-flex items-center gap-1.5">
+          <Clock className="h-3 w-3 shrink-0" />
+          {beat?.lastSeenAt ? `last seen ${fmtAgo(Math.max(0, Date.now() - beat.lastSeenAt))}` : "no heartbeat yet"}
+        </span>
       </div>
+
+      {offlineWarning && (
+        <div
+          className="flex items-center gap-2 border-t border-destructive/25 bg-destructive/8 px-4 py-1.5 text-caption text-destructive sm:px-5"
+          title={offlineWarning}
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate font-medium">{offlineWarning}</span>
+        </div>
+      )}
 
       {row.lastError && (
         <div
-          className="border-t border-destructive/30 bg-destructive/5 px-4 py-1.5 text-xs text-destructive"
+          className="flex items-center gap-2 border-t border-destructive/25 bg-destructive/8 px-4 py-1.5 text-caption text-destructive sm:px-5"
           title={row.lastError}
         >
-          {row.lastError}
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{row.lastError}</span>
         </div>
       )}
     </Card>
@@ -3000,10 +3053,18 @@ function NodeDialog({
               </div>
             )}
 
-            {!isEdit && (
+            {(
               <div className="rounded-md border border-border/60 bg-muted/30 p-3 space-y-2">
-                <div className="stat-label">
-                  Infrastructure provider (optional — powers cost tracking)
+                <div className="flex items-center justify-between gap-2">
+                  <div className="stat-label">
+                    Infrastructure provider (optional — powers cost tracking)
+                  </div>
+                  <Link
+                    to="/providers"
+                    className="text-caption text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                  >
+                    Manage providers
+                  </Link>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="Provider">

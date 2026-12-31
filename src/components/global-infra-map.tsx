@@ -67,12 +67,12 @@ function project(lat: number, lon: number): [number, number] {
 type MapStatus = "online" | "warning" | "offline" | "maintenance" | "disabled" | "pending";
 
 const STATUS_META: Record<MapStatus, { label: string; dot: string; text: string; ring: string; canvasHex: string }> = {
-  online:      { label: "Online",      dot: "bg-success",  text: "text-success",  ring: "border-success/40", canvasHex: "#4cc38a" },
-  warning:     { label: "Warning",     dot: "bg-warning", text: "text-warning", ring: "border-warning/40", canvasHex: "#e6b450" },
-  offline:     { label: "Offline",     dot: "bg-destructive", text: "text-destructive", ring: "border-destructive/40", canvasHex: "#f07178" },
-  maintenance: { label: "Maintenance", dot: "bg-primary", text: "text-primary", ring: "border-primary/40", canvasHex: "#6b9eff" },
-  disabled:    { label: "Disabled",    dot: "bg-muted-foreground", text: "text-muted-foreground", ring: "border-border/60", canvasHex: "#8f97a6" },
-  pending:     { label: "Pending",     dot: "bg-muted-foreground", text: "text-muted-foreground", ring: "border-border/60", canvasHex: "#8f97a6" },
+  online:      { label: "Online",      dot: "bg-success",  text: "text-success",  ring: "border-success/40", canvasHex: "#6fdda2" },
+  warning:     { label: "Warning",     dot: "bg-warning", text: "text-warning", ring: "border-warning/40", canvasHex: "#ffc170" },
+  offline:     { label: "Offline",     dot: "bg-destructive", text: "text-destructive", ring: "border-destructive/40", canvasHex: "#ff758c" },
+  maintenance: { label: "Maintenance", dot: "bg-primary", text: "text-primary", ring: "border-primary/40", canvasHex: "#b49bff" },
+  disabled:    { label: "Disabled",    dot: "bg-muted-foreground", text: "text-muted-foreground", ring: "border-border/60", canvasHex: "#a8afca" },
+  pending:     { label: "Pending",     dot: "bg-muted-foreground", text: "text-muted-foreground", ring: "border-border/60", canvasHex: "#a8afca" },
 };
 
 function mapStatus(live: LiveStatus, cpu: number, ram: number, disk: number): MapStatus {
@@ -408,7 +408,7 @@ export function GlobalInfraMap() {
           </Suspense>
 
           {/* Floating map controls */}
-          <div className="absolute right-3 top-3 z-20 flex flex-col overflow-hidden rounded-xl border border-border/60 bg-background/80 elev-2 backdrop-blur">
+          <div className="absolute right-3 top-3 z-20 flex flex-col overflow-hidden rounded-xl border border-border/60 bg-background elev-2">
             <button
               onClick={() => mapRef.current?.zoomBy(1.5)}
               aria-label="Zoom in"
@@ -438,7 +438,7 @@ export function GlobalInfraMap() {
           {/* Hover card — what this node is and how far away it is from you */}
           {hovered && hover && !selection && (
             <div
-              className="pointer-events-none absolute z-20 w-60 rounded-xl border border-border/70 bg-background/95 p-3 elev-3 backdrop-blur"
+              className="pointer-events-none absolute z-20 w-60 rounded-xl border border-border/70 bg-background p-3 elev-3"
               style={{
                 left: Math.min(Math.max(8, hover.x + 14), Math.max(8, (wrapRef.current?.clientWidth ?? 600) - 252)),
                 top: Math.max(8, hover.y - 12),
@@ -471,7 +471,7 @@ export function GlobalInfraMap() {
 
           {/* Node info panel — opens over the map on click, closable */}
           {selection && selectedNodes.length > 0 && (
-            <aside className="absolute inset-y-3 left-3 z-30 flex w-[min(340px,calc(100%-1.5rem))] animate-in flex-col overflow-hidden rounded-2xl border border-border/60 bg-background/90 elev-3 backdrop-blur-md slide-in-from-left-2 fade-in duration-200">
+            <aside className="absolute inset-y-3 left-3 z-30 flex w-[min(340px,calc(100%-1.5rem))] animate-in flex-col overflow-hidden rounded-2xl border border-border/60 bg-background elev-3 slide-in-from-left-2 fade-in duration-200">
               <div className="flex items-start justify-between gap-2 border-b border-border/60 px-4 py-3">
                 <div className="min-w-0">
                   <div className="truncate font-display text-sm text-foreground">{selection.label}</div>
@@ -538,7 +538,7 @@ export function GlobalInfraMap() {
             </aside>
           )}
 
-          <div className="pointer-events-none absolute bottom-3 right-3 flex flex-wrap justify-end gap-2 rounded-lg border border-border/50 bg-background/70 px-2.5 py-1.5 backdrop-blur">
+          <div className="pointer-events-none absolute bottom-3 right-3 flex flex-wrap justify-end gap-2 rounded-lg border border-border/50 bg-background/90 px-2.5 py-1.5">
             {(Object.keys(STATUS_META) as MapStatus[]).map((s) => (
               <span key={s} className="flex items-center gap-1.5 text-micro font-medium text-foreground/70">
                 <span className={`h-1.5 w-1.5 rounded-full ${STATUS_META[s].dot}`} /> {STATUS_META[s].label}

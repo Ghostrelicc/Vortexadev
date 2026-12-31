@@ -28,14 +28,21 @@ export function CardHeaderRow({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-border/70 px-5 py-4",
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-b border-border/70 px-4 py-3",
         className,
       )}
     >
       <div className="flex min-w-0 items-center gap-2.5">
-        {Icon && <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />}
+        {Icon && (
+          <span
+            aria-hidden
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-primary/10"
+          >
+            <Icon className="h-3.5 w-3.5 shrink-0 text-primary" />
+          </span>
+        )}
         <div className="min-w-0">
-          <h3 className="font-display text-body font-semibold leading-snug break-words text-foreground">
+          <h3 className="font-display text-body-sm font-semibold leading-snug break-words text-foreground">
             {title}
           </h3>
           {subtitle && <div className="mt-0.5 flex flex-wrap items-center gap-2">{subtitle}</div>}

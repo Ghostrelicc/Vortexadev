@@ -24,7 +24,7 @@ export function AddressProfileCard({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <Card className="relative flex flex-col overflow-hidden border-border/60 bg-card/70 backdrop-blur">
+    <Card className="relative flex flex-col overflow-hidden">
       <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-primary/40" />
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 p-3 sm:flex">
         <div className="min-w-0">

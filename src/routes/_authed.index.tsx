@@ -940,36 +940,36 @@ function DashboardPage() {
       {/* Command-center status ribbon – live fleet state at a glance. */}
       <div className="grid min-w-0 grid-cols-1 gap-5 [&>*]:min-w-0 xl:grid-cols-12">
       {showWidget("status") && (
-      <section aria-label="Live status" style={widgetStyle("status")} className="panel grid grid-cols-2 gap-px overflow-hidden !bg-border sm:grid-cols-3 xl:col-span-12 xl:grid-cols-5">
+      <section aria-label="Live status" style={widgetStyle("status")} className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:col-span-12 xl:grid-cols-5">
         <RibbonStat
           to="/nodes" icon={Server} label="Nodes online"
           value={`${fleetStats.online}/${fleetStats.total}`}
           note={!fleetStats.total ? "No servers yet" : fleetStats.offline > 0 ? `${fleetStats.offline} offline` : "All reporting"}
-          status={!fleetStats.total ? "neutral" : fleetStats.offline > 0 ? "warning" : "success"}
+          tone={!fleetStats.total ? "primary" : fleetStats.offline > 0 ? "warning" : "success"}
         />
         <RibbonStat
           to="/connections" icon={Wifi} label="Active sessions"
           value={<SmoothNumber value={Math.max(onlineSessions, liveUserCount)} format={(n) => String(Math.round(n))} />}
           note={`${(live ?? []).length} connection${(live ?? []).length === 1 ? "" : "s"}`}
-          status={(live ?? []).length > 0 ? "success" : "neutral"}
+          tone={(live ?? []).length > 0 ? "success" : "primary"}
         />
         <RibbonStat
           to="/connections" icon={Activity} label="Throughput now"
-          value={<span className="inline-flex items-baseline gap-2"><span>↓ {fmtBpsShort(downNow)}</span><span className="text-sm font-medium text-muted-foreground">↑ {fmtBpsShort(upNow)}</span></span>}
+          value={fmtBpsShort(downNow)}
           note="Across active sessions"
-          status="neutral"
+          tone={downNow + upNow > 0 ? "success" : "primary"}
         />
         <RibbonStat
           to="/accounts" icon={CalendarClock} label="Expiring in 7 days"
           value={userStats.expiringSoon}
           note={userStats.expiringSoon > 0 ? "Renewals due this week" : "Nothing due"}
-          status={userStats.expiringSoon > 0 ? "warning" : "neutral"}
+          tone={userStats.expiringSoon > 0 ? "warning" : "primary"}
         />
         <RibbonStat
           to="/payments" icon={CreditCard} label="Pending payments"
-          value={pendingPayments ? pendingCount : "—"}
+          value={pendingPayments ? pendingCount : "–"}
           note={pendingFailed ? "Refresh failed" : !pendingPayments ? "Checking…" : pendingCount > 0 ? "Waiting for review" : "Nothing to review"}
-          status={pendingCount > 0 ? "warning" : "neutral"}
+          tone={pendingCount > 0 ? "destructive" : "primary"}
         />
       </section>
       )}
@@ -979,7 +979,7 @@ function DashboardPage() {
         {nodes.slice(0, 8).map(node => {
           const up = isNodeUp(liveStatus(node));
           return <Link key={node.id} to="/nodes/$id" params={{ id: node.id }}
-            className="flex shrink-0 items-center gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs font-medium transition-colors hover:border-muted-foreground/40 hover:bg-muted/50">
+            className="flex shrink-0 items-center gap-2 rounded-lg border border-border bg-card/60 px-2.5 py-1.5 text-caption font-medium transition-colors hover:border-muted-foreground/40 hover:bg-muted/50">
             <CountryFlag code={node.country} className="h-3.5" />
             <span className="max-w-36 truncate">{node.tag || node.id}</span>
             <span className={cn("inline-flex items-center gap-1 text-caption font-normal", up ? "text-muted-foreground" : "text-warning")}>
@@ -1033,11 +1033,11 @@ function DashboardPage() {
               <AreaChart data={chartData} margin={{ top: 4, right: 4, left: -16, bottom: 0 }}>
                 <defs>
                   <linearGradient id="dl" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--color-primary)" stopOpacity={0.28} />
+                    <stop offset="0%" stopColor="var(--color-primary)" stopOpacity={0.22} />
                     <stop offset="100%" stopColor="var(--color-primary)" stopOpacity={0} />
                   </linearGradient>
                   <linearGradient id="ul" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--color-info)" stopOpacity={0.3} />
+                    <stop offset="0%" stopColor="var(--color-info)" stopOpacity={0.16} />
                     <stop offset="100%" stopColor="var(--color-info)" stopOpacity={0} />
                   </linearGradient>
                 </defs>
@@ -1068,10 +1068,11 @@ function DashboardPage() {
             <div className="my-4 flex h-2 gap-0.5 overflow-hidden rounded bg-muted">
               {protoAccountMix.map(p => <span key={p.key} title={p.label + " · " + p.count} style={{ flex: p.count, background: p.color }} />)}
             </div>
-            <div className="grid grid-cols-2 gap-x-5 gap-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-x-5 gap-y-2.5 text-caption">
               {protoAccountMix.map(p => <div key={p.key} className="flex items-center gap-2 text-muted-foreground">
-                <span className="size-2 shrink-0 rounded-sm" style={{ background: p.color }} />
-                {p.label}<span className="ml-auto font-medium tabular-nums text-foreground">{p.count}</span>
+                <span className="size-1.5 shrink-0 rounded-full" style={{ background: p.color }} />
+                <span className="truncate">{p.label}</span>
+                <span className="ml-auto font-medium tabular-nums text-foreground">{p.count}</span>
               </div>)}
               {!protoAccountMix.length && <span className="col-span-2 text-muted-foreground">{accounts ? "No accounts yet" : "Loading accounts…"}</span>}
             </div>
@@ -1086,16 +1087,22 @@ function DashboardPage() {
           <h2 className="card-title text-subtitle">Usage by period</h2>
           <span className="inline-flex items-center gap-3 text-caption text-muted-foreground"><span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-primary" />Download</span><span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-info" />Upload</span></span>
         </div>
-        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {usagePeriods.map((u) => {
             const dlPct = u.total > 0 ? (u.dl / (u.dl + u.ul || 1)) * 100 : 0;
             return (
-              <div key={u.label} className={cn("bg-card p-4", u.hero && "sm:col-span-2 xl:col-span-1")}>
+              <div
+                key={u.label}
+                className={cn(
+                  "stat-tile p-4",
+                  u.hero ? "tone-primary sm:col-span-2 xl:col-span-1" : "tone-muted",
+                )}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <span className="stat-label">{u.label}</span>
                   {u.hero && <span className="rounded border border-border px-1.5 py-0.5 text-micro font-medium text-muted-foreground">Lifetime</span>}
                 </div>
-                <div className={cn("mt-1.5 font-mono font-semibold tabular-nums text-foreground", u.hero ? "text-2xl" : "text-xl")}>
+                <div className={cn("mt-1.5 font-mono font-semibold tabular-nums text-foreground", u.hero ? "text-[1.5rem]" : "text-[1.25rem]")}>
                   {usageLoading ? (
                     <span className="inline-block h-6 w-20 animate-pulse rounded bg-muted" aria-label="Loading" />
                   ) : (
@@ -1179,12 +1186,12 @@ function DashboardPage() {
                   <AreaChart data={chartData} margin={{ top: 2, right: 2, left: -18, bottom: 0 }}>
                     <defs>
                       <linearGradient id="protoXray" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="var(--color-primary)" stopOpacity={0.35} />
-                        <stop offset="100%" stopColor="var(--color-primary)" stopOpacity={0.02} />
+                        <stop offset="0%" stopColor="var(--color-primary)" stopOpacity={0.24} />
+                        <stop offset="100%" stopColor="var(--color-primary)" stopOpacity={0} />
                       </linearGradient>
                       <linearGradient id="protoSsh" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="var(--color-success)" stopOpacity={0.35} />
-                        <stop offset="100%" stopColor="var(--color-success)" stopOpacity={0.02} />
+                        <stop offset="0%" stopColor="var(--color-success)" stopOpacity={0.22} />
+                        <stop offset="100%" stopColor="var(--color-success)" stopOpacity={0} />
                       </linearGradient>
                     </defs>
                     <CartesianGrid stroke="var(--color-border)" strokeDasharray="3 3" vertical={false} />
@@ -1197,7 +1204,7 @@ function DashboardPage() {
                         const xr = Number(payload.find((p) => p.dataKey === "xray")?.value ?? 0);
                         const sh = Number(payload.find((p) => p.dataKey === "ssh")?.value ?? 0);
                         return (
-                          <div className="rounded-lg border border-border bg-popover/95 p-2.5 text-xs backdrop-blur">
+                          <div className="rounded-lg border border-border bg-popover p-2.5 text-caption shadow-[var(--elevation-2)]">
                             <div className="mono mb-1.5 text-micro font-medium text-muted-foreground">{String(label ?? "")}</div>
                             <div className="flex items-center gap-2">
                               <span className="h-2 w-2 rounded-full bg-primary" />
@@ -1234,7 +1241,7 @@ function DashboardPage() {
               Payments <ArrowUpRight className="h-3 w-3" />
             </Link>
           </div>
-          <div className="font-mono text-[1.85rem] font-semibold leading-none tracking-tight tabular-nums text-foreground">{revenue.data ? formatMoney(revenueMonth) : revenue.isError ? "Unavailable" : "…"}</div>
+          <div className="font-mono text-[1.25rem] font-semibold leading-none tracking-tight tabular-nums text-foreground">{revenue.data ? formatMoney(revenueMonth) : revenue.isError ? "Unavailable" : "…"}</div>
           <div className="mt-0.5 text-caption text-muted-foreground">this month</div>
           {revenueForecast && (
             <div className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-muted/30 px-2 py-1 text-caption text-muted-foreground">
@@ -1248,7 +1255,7 @@ function DashboardPage() {
               <AreaChart data={revenueSeries} margin={{ top: 4, right: 0, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="rev" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--color-info)" stopOpacity={0.2} />
+                    <stop offset="0%" stopColor="var(--color-info)" stopOpacity={0.16} />
                     <stop offset="100%" stopColor="var(--color-info)" stopOpacity={0} />
                   </linearGradient>
                 </defs>
@@ -1266,7 +1273,7 @@ function DashboardPage() {
               { l: "Orders", v: String(approvedMonth) },
               { l: "Avg order", v: formatMoney(approvedMonth ? Math.round(revenueMonth / approvedMonth) : 0) },
             ].map((x) => (
-              <div key={x.l} className="bg-card px-3 py-2">
+              <div key={x.l} className="card-cell px-3 py-2">
                 <div className="stat-label">{x.l}</div>
                 <div className="mono mt-0.5 text-sm font-semibold">{x.v}</div>
                 {x.sub && <div className={cn("text-micro", revenueTodayDelta != null && revenueTodayDelta >= 0 ? "text-success" : "text-destructive")}>{x.sub}</div>}
@@ -1296,7 +1303,7 @@ function DashboardPage() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-xs font-medium">{a.username}</span>
-                      {presence[a.id] && <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-success online-dot-glow" />}
+                      {presence[a.id] && <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-success" />}
                     </div>
                     <div className="mt-1 h-1 overflow-hidden rounded-full bg-muted">
                       <div className="h-full rounded-full bg-primary" style={{ width: `${a.pct}%` }} />
@@ -1585,24 +1592,44 @@ function ActivityPanel({ title, to, extra, empty, children }: {
   );
 }
 
-function RibbonStat({ icon: Icon, label, value, note, to, status }: {
+function RibbonStat({ icon: Icon, label, value, note, to, tone }: {
   icon: typeof Users; label: string; value: ReactNode; note: string; to: string;
-  status: "success" | "warning" | "neutral";
+  tone: "primary" | "success" | "warning" | "destructive";
 }) {
-  const dot = status === "success" ? "bg-success" : status === "warning" ? "bg-warning" : "bg-muted-foreground/45";
+  const toneClass = {
+    primary: "tone-primary",
+    success: "tone-success",
+    warning: "tone-warning",
+    destructive: "tone-destructive",
+  }[tone];
+  const dot = tone === "success" ? "bg-success" : tone === "warning" ? "bg-warning" : tone === "destructive" ? "bg-destructive" : "bg-muted-foreground/45";
+  const iconTone = {
+    primary: "text-primary",
+    success: "text-success",
+    warning: "text-warning",
+    destructive: "text-destructive",
+  }[tone];
   return (
     <Link
       to={to}
-      className="group flex min-w-0 items-start gap-3 bg-card px-4 py-3.5 transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring first:pl-4"
+      className={cn(
+        "group flex min-w-0 items-start gap-3 stat-tile-tinted px-4 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        toneClass,
+      )}
     >
-      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+      <span
+        aria-hidden
+        className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-md bg-[color-mix(in_oklab,var(--tile-tone)_11%,transparent)]"
+      >
+        <Icon className={cn("h-3.5 w-3.5", iconTone)} />
+      </span>
       <div className="min-w-0">
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span aria-hidden className={cn("h-1.5 w-1.5 shrink-0 rounded-full", dot)} />
+        <div className="stat-label flex items-center gap-1.5">
+          <span aria-hidden className={cn("h-1 w-1 shrink-0 rounded-full", dot)} />
           <span className="truncate">{label}</span>
         </div>
-        <div className="mt-1 truncate font-mono text-lg font-semibold leading-none tabular-nums text-foreground">{value}</div>
-        <div className="mt-1.5 truncate text-caption text-muted-foreground">{note}</div>
+        <div className="mt-1 min-w-0 font-mono text-[1.15rem] font-semibold leading-tight tracking-tight tabular-nums text-foreground">{value}</div>
+        <div className="mt-1 truncate text-caption text-muted-foreground">{note}</div>
       </div>
     </Link>
   );
@@ -1612,9 +1639,21 @@ function HealthRow({ icon: Icon, label, value, tone }: {
   icon: typeof Users; label: string; value: number; tone: "success" | "warning" | "destructive" | "muted";
 }) {
   const color = { success: "text-success", warning: "text-warning", destructive: "text-destructive", muted: "text-muted-foreground" }[tone];
+  const wash = {
+    success: "border-success/20 bg-success/[0.06]",
+    warning: "border-warning/20 bg-warning/[0.06]",
+    destructive: "border-destructive/20 bg-destructive/[0.06]",
+    muted: "border-border/60 bg-muted/25",
+  }[tone];
   return (
     <li>
-      <Link to="/accounts" className="group flex items-center gap-2.5 rounded-md px-2 py-1.5 transition-colors hover:bg-muted/50">
+      <Link
+        to="/accounts"
+        className={cn(
+          "group flex items-center gap-2.5 rounded-lg border px-2.5 py-2 transition-colors hover:bg-muted/50",
+          wash,
+        )}
+      >
         <Icon className={cn("h-3.5 w-3.5 shrink-0", color)} />
         <span className="flex-1 text-body-sm text-muted-foreground group-hover:text-foreground">{label}</span>
         <span className={cn("font-mono text-sm font-semibold tabular-nums", value > 0 ? "text-foreground" : "text-muted-foreground/60")}>{value}</span>
@@ -1715,7 +1754,7 @@ function TrafficTooltip({ active, payload, label, unit }: any) {
   const rx = payload.find((p: any) => p.dataKey === "rx")?.value ?? 0;
   const tx = payload.find((p: any) => p.dataKey === "tx")?.value ?? 0;
   return (
-    <div className="rounded-lg border border-border bg-popover/95 p-3 text-xs backdrop-blur">
+    <div className="rounded-lg border border-border bg-popover p-3 text-xs">
       <div className="mono mb-2 text-micro font-medium text-muted-foreground">{label}</div>
       <div className="space-y-1.5">
         <div className="flex items-center gap-2">

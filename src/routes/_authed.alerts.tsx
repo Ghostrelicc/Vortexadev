@@ -283,7 +283,7 @@ function AlertRulesDialog({ open, onOpenChange, settings, onSave }: {
               {draft.rules.map((rule) => {
                 const meta = ALERT_METRIC_META[rule.metric];
                 return (
-                  <li key={rule.id} className="grid gap-2 rounded-lg border border-border bg-card/60 p-3 sm:grid-cols-[minmax(0,1fr)_96px_100px_minmax(0,1fr)_auto] sm:items-center">
+                  <li key={rule.id} className="grid gap-2 rounded-lg border border-border bg-muted/25 p-3 sm:grid-cols-[minmax(0,1fr)_96px_100px_minmax(0,1fr)_auto] sm:items-center">
                     <Select value={rule.metric} onValueChange={(v) => {
                       const nextMeta = ALERT_METRIC_META[v as AlertMetric];
                       patchRule(rule.id, { metric: v as AlertMetric, threshold: nextMeta.defaultThresholds[rule.severity === "critical" ? 1 : 0] });
@@ -327,7 +327,7 @@ function AlertRulesDialog({ open, onOpenChange, settings, onSave }: {
             </ul>
           )}
 
-          <div className="rounded-lg border border-border bg-card/60 p-3">
+          <div className="rounded-lg border border-border bg-muted/25 p-3">
             <div className="flex items-center gap-2">
               <Clock className="h-4 w-4 text-muted-foreground" />
               <p className="text-xs font-semibold">Quiet hours</p>
@@ -351,7 +351,7 @@ function AlertRulesDialog({ open, onOpenChange, settings, onSave }: {
             )}
           </div>
 
-          <div className="space-y-2 rounded-lg border border-border bg-card/60 p-3">
+          <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3">
             <label className="flex items-center gap-2 text-xs">
               <span className="min-w-0 flex-1"><strong className="block">Telegram delivery</strong>
                 <span className="text-caption text-muted-foreground">Relays new incidents to admins via the admin-notify relay</span></span>

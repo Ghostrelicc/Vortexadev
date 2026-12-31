@@ -296,7 +296,7 @@ export function ExpandedUser({
         <div className="relative overflow-hidden rounded-xl border border-border bg-card p-5">
           <div className="relative flex flex-wrap items-start gap-4">
             <div className="relative">
-              <span className="relative grid h-16 w-16 place-items-center rounded-xl bg-muted font-display text-xl font-semibold text-foreground ring-1 ring-border elev-2">
+              <span className="relative grid h-12 w-12 place-items-center rounded-lg bg-muted font-display text-[1.1rem] font-semibold text-foreground ring-1 ring-border elev-2">
                 {initials(u.telegramName || u.telegramId || "?")}
               </span>
               <span
@@ -309,7 +309,7 @@ export function ExpandedUser({
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate font-display text-2xl font-semibold">
+                <h2 className="truncate font-display text-[1.3rem] font-semibold">
                   {username
                     ? `@${username}`
                     : u.telegramName || (u.telegramId ? `User ${u.telegramId}` : "Unlinked user")}
@@ -498,7 +498,7 @@ export function ExpandedUser({
         </div>
 
         {/* ============ SECTION NAV ============ */}
-        <div className="sticky top-14 z-10 -mx-1 flex flex-wrap gap-1 rounded-full border border-border/60 bg-background/85 p-1 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+        <div className="sticky top-14 z-10 -mx-1 flex flex-wrap gap-1 rounded-full border border-border/60 bg-background p-1">
           {(
             [
               { id: "overview", label: "Overview" },
@@ -1240,7 +1240,7 @@ export function Kpi({
         {icon}
         {label}
       </div>
-      <div className={`mt-1 font-display text-xl font-semibold tabular-nums ${t}`}>{value}</div>
+      <div className={`mt-1 font-display text-[1.1rem] font-semibold tabular-nums ${t}`}>{value}</div>
       {sub && <div className="mt-0.5 text-xs text-muted-foreground">{sub}</div>}
     </div>
   );
@@ -1398,7 +1398,7 @@ function DrilldownDialog({
             </div>
           ) : (
             <table className="w-full text-xs">
-              <thead className="sticky top-0 z-10 bg-muted/40 backdrop-blur">
+              <thead className="sticky top-0 z-10 bg-muted/40">
                 <tr className="text-micro text-muted-foreground">
                   <th className="px-3 py-2 text-left">When</th>
                   <th className="px-3 py-2 text-left">Track</th>
@@ -2100,7 +2100,7 @@ function DashCard({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className="rounded-2xl border border-border/60 bg-card/50 p-4 elev-1 backdrop-blur-sm">
+    <section className="rounded-2xl border border-border/60 bg-card/50 p-4 elev-1">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -2163,7 +2163,7 @@ function BigStat({
       <span className="text-micro text-foreground/60">
         {label}
       </span>
-      <span className={`mono text-2xl font-bold tabular-nums leading-none ${valueColor}`}>
+      <span className={`mono text-[1.35rem] font-bold tabular-nums leading-none ${valueColor}`}>
         {value}
       </span>
       {sub && <span className="mono text-micro text-foreground/70">{sub}</span>}
@@ -2510,7 +2510,7 @@ function AccountsTableDialog({
         </DialogHeader>
         <div className="max-h-[65vh] overflow-y-auto rounded-md border border-border/40 bg-background/40">
           <table className="w-full text-xs">
-            <thead className="sticky top-0 z-10 bg-muted/40 backdrop-blur">
+            <thead className="sticky top-0 z-10 bg-muted/40">
               <tr className="text-micro text-muted-foreground">
                 <th className="px-3 py-2 text-left">Account</th>
                 <th className="px-3 py-2 text-left">Plan</th>

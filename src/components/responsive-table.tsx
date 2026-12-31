@@ -327,7 +327,7 @@ function DataDrivenTable<T>({
           </div>
 
           {/* Desktop table */}
-          <Card className="hidden overflow-hidden border-border/60 bg-card/70 backdrop-blur md:block">
+          <Card className="hidden overflow-hidden md:block">
             <div
               ref={scrollRef}
               onScroll={(e) => shouldWindow && setScrollTop(e.currentTarget.scrollTop)}
@@ -337,7 +337,7 @@ function DataDrivenTable<T>({
               <table className="w-full caption-bottom text-sm" role="table">
                 <thead
                   className={cn(
-                    "[&_tr]:border-b [&_tr]:border-border/60 [&_th]:bg-muted/25 [&_th]:backdrop-blur-md",
+                    "[&_tr]:border-b [&_tr]:border-border/60 [&_th]:bg-muted/25",
                     stickyHeader && "sticky top-0 z-10",
                   )}
                 >

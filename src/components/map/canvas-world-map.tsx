@@ -259,16 +259,12 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      // ---- ocean: deep vertical gradient + soft equatorial light -----------
-      const ocean = ctx.createLinearGradient(0, 0, 0, h);
-      ocean.addColorStop(0, "#12161c");
-      ocean.addColorStop(0.5, "#0e1217");
-      ocean.addColorStop(1, "#0a0d11");
-      ctx.fillStyle = ocean;
+      // ---- ocean: flat matte base + soft equatorial wash -------------------
+      ctx.fillStyle = "#0c0e18";
       ctx.fillRect(0, 0, w, h);
-      const halo = ctx.createRadialGradient(w * 0.5, h * 0.5, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.6);
-      halo.addColorStop(0, "rgba(107, 158, 255, 0.16)");
-      halo.addColorStop(1, "rgba(107, 158, 255, 0)");
+      const halo = ctx.createRadialGradient(w * 0.5, h * 0.5, 0, w * 0.5, h * 0.5, Math.max(w, h) * 0.55);
+      halo.addColorStop(0, "rgba(180, 155, 255, 0.07)");
+      halo.addColorStop(1, "rgba(180, 155, 255, 0)");
       ctx.fillStyle = halo;
       ctx.fillRect(0, 0, w, h);
 
@@ -307,27 +303,25 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
         }
       };
 
-      const landFill = ctx.createLinearGradient(0, oy, 0, oy + mh);
-      landFill.addColorStop(0, "#2a303a");
-      landFill.addColorStop(1, "#222830");
+      // flat landmass fill — one tone, soft drop for separation, no gradient
       ctx.save();
-      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
-      ctx.shadowBlur = 10 / v.k;
-      ctx.shadowOffsetY = 2 / v.k;
-      ctx.fillStyle = landFill;
+      ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
+      ctx.shadowBlur = 8 / v.k;
+      ctx.shadowOffsetY = 1 / v.k;
+      ctx.fillStyle = "#24263a";
       tracePaths(outlineUnit, true);
       ctx.fill();
       ctx.restore();
 
       // internal country borders — faint hairlines, so China/India/EU read as
       // distinct territories rather than one landmass
-      ctx.strokeStyle = "rgba(160, 170, 186, 0.28)";
+      ctx.strokeStyle = "rgba(168, 175, 202, 0.28)";
       ctx.lineWidth = 0.5 / v.k;
       tracePaths(borderUnit, false);
       ctx.stroke();
 
       // coastlines — brighter land/ocean edge
-      ctx.strokeStyle = "rgba(107, 158, 255, 0.45)";
+      ctx.strokeStyle = "rgba(180, 155, 255, 0.45)";
       ctx.lineWidth = 0.7 / v.k;
       tracePaths(coastUnit, false);
       ctx.stroke();
@@ -354,7 +348,7 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
         const isSel = c.ids.some((id) => selected.has(id));
         const r = (many ? 9 + Math.min(6, Math.log2(c.count) * 2.2) : 6) * (isHover ? 1.15 : 1);
 
-        // ---- premium marker: pulse → halo → glass pin → specular -----------
+        // ---- flat marker: pulse rings → soft live halo → matte pin ----------
         // live pulse — two staggered expanding rings on markers with an
         // online node, so the beacon reads as "live" rather than blinking
         if (c.glow) {
@@ -385,7 +379,7 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
         if (isSel) {
           ctx.beginPath();
           ctx.arc(cx, cy, r + 6.5, 0, Math.PI * 2);
-          ctx.strokeStyle = "#f1f5f9";
+          ctx.strokeStyle = "#f2f3ff";
           ctx.globalAlpha = 0.9;
           ctx.lineWidth = 1.5;
           ctx.setLineDash([3, 3]);
@@ -396,47 +390,30 @@ const CanvasWorldMap = forwardRef<CanvasWorldMapHandle, {
 
         // dark seat under the pin so it lifts off the landmass
         ctx.save();
-        ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
-        ctx.shadowBlur = 8;
-        ctx.shadowOffsetY = 2;
+        ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
+        ctx.shadowBlur = 5;
+        ctx.shadowOffsetY = 1;
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fillStyle = "#0e1217";
+        ctx.fillStyle = "#0c0e18";
         ctx.fill();
         ctx.restore();
 
-        // glass body: vertical gradient from a lifted tint to the base colour
-        const body = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.45, r * 0.1, cx, cy, r);
-        body.addColorStop(0, "rgba(231, 233, 237, 0.85)");
-        body.addColorStop(0.32, `${c.hex}`);
-        body.addColorStop(1, `${c.hex}`);
+        // flat matte body — one solid fill, no gradient, no gloss, no specular
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fillStyle = body;
+        ctx.fillStyle = c.hex;
         ctx.fill();
 
-        // crisp rim + inner hairline for that machined, premium edge
+        // plain rim — no inner highlight, no machined bevel
         ctx.lineWidth = isHover || isSel ? 2 : 1.3;
-        ctx.strokeStyle = isHover || isSel ? "#f1f5f9" : "rgba(10, 11, 13, 0.9)";
+        ctx.strokeStyle = isHover || isSel ? "#f2f3ff" : "rgba(8, 9, 13, 0.9)";
         ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(cx, cy, Math.max(1, r - 1.6), 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(241, 245, 249, 0.25)";
-        ctx.lineWidth = 0.8;
-        ctx.stroke();
-
-        // specular highlight — tiny gloss dot, top-left
-        if (!many) {
-          ctx.beginPath();
-          ctx.ellipse(cx - r * 0.3, cy - r * 0.38, r * 0.34, r * 0.24, -0.5, 0, Math.PI * 2);
-          ctx.fillStyle = "rgba(241, 245, 249, 0.70)";
-          ctx.fill();
-        }
 
 
         // count inside a cluster bubble
         if (many) {
-          ctx.fillStyle = "#141a22";
+          ctx.fillStyle = "#141624";
           ctx.font = "700 10px ui-sans-serif, system-ui, sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";

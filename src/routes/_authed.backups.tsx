@@ -87,7 +87,7 @@ function BackupsPage() {
         />
       </div>
 
-      <Card className="overflow-hidden border-border/60 bg-card/70 p-0 backdrop-blur">
+      <Card className="overflow-hidden p-0">
         <CardHeaderRow title="Backup history" />
         <Table>
           <TableHeader>

@@ -124,7 +124,7 @@ export function MultiLoginEnforcementCard() {
   const appealOf = (user: string) => appeals.find((a) => a.user === user && a.status === "open");
 
   return (
-    <Card className="border-border/60 bg-card/70 p-5 backdrop-blur">
+    <Card className="p-5">
       <div className="mb-3 flex items-center gap-2">
         <ShieldAlert className="h-4 w-4 text-warning" />
         <div className="font-display text-sm font-semibold">Multi-login enforcement</div>

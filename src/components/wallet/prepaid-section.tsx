@@ -309,7 +309,7 @@ function PrepaidPurchasesTable({
   onOpenInvoice: (i: Invoice) => void;
 }) {
   return (
-    <Card className="overflow-hidden border-border/60 bg-card/60 backdrop-blur">
+    <Card className="overflow-hidden">
       <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
         <div>
           <div className="font-display text-sm font-semibold">Every prepaid purchase</div>
@@ -322,7 +322,7 @@ function PrepaidPurchasesTable({
           <EmptyState inset icon={ShoppingBag} title="No purchases" description="No plan was bought in the selected window." />
         ) : (
           <Table>
-            <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+            <TableHeader className="sticky top-0 bg-card">
               <TableRow>
                 <TableHead>User</TableHead>
                 <TableHead>Plan</TableHead>

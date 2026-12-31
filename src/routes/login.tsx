@@ -63,13 +63,10 @@ function LoginPage() {
   return (
     <div className="relative min-h-screen overflow-hidden bg-background">
       <div aria-hidden className="pointer-events-none absolute inset-0 app-canvas" />
-      <div aria-hidden className="pointer-events-none absolute inset-0 grid-lines opacity-60" />
-      <div aria-hidden className="pointer-events-none absolute left-1/2 top-[-20rem] h-[36rem] w-[56rem] -translate-x-1/2 rounded-full bg-primary/[0.11] blur-[120px]" />
-      <div aria-hidden className="pointer-events-none absolute bottom-[-14rem] right-[-10rem] h-[28rem] w-[28rem] rounded-full bg-info/[0.05] blur-[110px]" />
 
       <div className="relative grid min-h-dvh place-items-center px-5 py-10">
         <section className="w-full max-w-[420px]">
-          <div className="relative overflow-hidden rounded-2xl border border-border bg-card p-6 sm:p-8">
+          <div className="relative overflow-hidden rounded-xl border border-border bg-card card-surface p-5 sm:p-7">
             <div className="relative flex items-center justify-between gap-3">
               <div className="inline-flex items-center rounded-lg border border-border bg-black p-1.5">
                 <img src={brandWordmark} alt="ReignovaX VPN" className="h-8 w-auto" fetchPriority="high" />
@@ -79,9 +76,9 @@ function LoginPage() {
               </span>
             </div>
 
-            <div className="relative mt-7">
-              <h1 className="font-display text-[1.7rem] font-semibold leading-tight tracking-[-0.03em]">Sign in</h1>
-              <p className="mt-1.5 text-sm text-muted-foreground">Access your operator console.</p>
+            <div className="relative mt-6">
+              <h1 className="font-display text-[1.35rem] font-semibold leading-tight tracking-[-0.03em]">Sign in</h1>
+              <p className="mt-1 text-meta text-muted-foreground">Access your operator console.</p>
             </div>
 
             <form
@@ -100,7 +97,7 @@ function LoginPage() {
                     onChange={(e) => setU(e.target.value)}
                     required
                     placeholder="Enter your username"
-                    className="h-11 border-border/70 bg-background/55 pl-9"
+                    className="h-9 border-border/70 bg-background/55 pl-9"
                   />
                 </div>
               </div>
@@ -116,7 +113,7 @@ function LoginPage() {
                     onChange={(e) => setP(e.target.value)}
                     required
                     placeholder="Enter your password"
-                    className="h-11 border-border/70 bg-background/55 pl-9 pr-11"
+                    className="h-9 border-border/70 bg-background/55 pl-9 pr-11"
                   />
                   <Button
                     type="button"
@@ -134,7 +131,7 @@ function LoginPage() {
               <Button
                 type="submit"
                 size="lg"
-                className="mt-1 h-11 w-full font-semibold"
+                className="mt-1 h-9 w-full font-semibold"
                 loading={login.isPending}
               >
                 {login.isPending ? "Signing in…" : (

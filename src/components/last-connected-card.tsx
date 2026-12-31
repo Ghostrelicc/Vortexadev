@@ -1,6 +1,7 @@
 import { SectionCard } from "@/components/patterns/section-card";
-import { Badge } from "@/components/ui/badge";
-import { Server, Wifi, WifiOff, Clock, MapPin } from "lucide-react";
+import { Badge, StatusChip } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
+import { Server, Clock, MapPin } from "lucide-react";
 import {
   usePresence,
   sessionsForUser,
@@ -60,21 +61,22 @@ export function LastConnectedCard({
       compact
       bodyClassName="space-y-2"
       meta={
-        <Badge
-          variant="outline"
-          className={
-            online
-              ? "gap-1 rounded-md border-success/30 bg-success/5 px-1.5 py-0.5 text-micro font-medium text-success"
-              : "gap-1 rounded-md px-1.5 py-0.5 text-micro font-medium text-muted-foreground"
-          }
-        >
-          {online ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-          {online ? "connected" : "no active connection"}
-        </Badge>
+        online ? (
+          <StatusChip status="online" size="sm" label={`${liveRows.length || onlineNow || 1} live`} />
+        ) : (
+          <Badge
+            variant="outline"
+            size="sm"
+            dot
+            className="border-muted-foreground/20 text-muted-foreground [&>span:first-child]:bg-muted-foreground/50"
+          >
+            No active connection
+          </Badge>
+        )
       }
     >
       {!shown.length ? (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           No connection recorded yet — this account has never established a tunnel.
         </p>
       ) : (
@@ -93,36 +95,51 @@ function SessionRow({ row }: { row: PresenceRow }) {
   const live = !!row.onlineNodeId;
 
   return (
-    <div className="rounded-lg border border-border/70 bg-muted/10 p-2.5">
+    <div className="rounded-lg border border-border/70 bg-background/40 p-2.5 transition-colors duration-200 hover:border-border">
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <Server className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          <span className="mono truncate text-body-sm font-semibold">
+          <span className="mono truncate text-body-sm font-semibold text-foreground">
             {row.onlineNodeId ?? row.nodeId}
           </span>
           {row.estimated ? (
-            <Badge
-              variant="outline"
-              className="shrink-0 border-warning/40 px-1 py-0 text-micro text-warning"
-            >
+            <Badge variant="outline" size="xs" className="shrink-0 border-warning/40 text-warning">
               est.
             </Badge>
           ) : null}
         </div>
         <span
-          className={`mono shrink-0 text-caption font-medium tabular-nums ${
-            live ? "text-success" : "text-muted-foreground"
+          className={`mono inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-caption font-medium tabular-nums ${
+            live
+              ? "border-success/25 bg-success/10 text-success"
+              : "border-border/70 bg-muted/30 text-muted-foreground"
           }`}
         >
+          {live && <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-success online-dot-glow" />}
           {live
             ? `up ${fmtDuration(now - (row.connectedAt ?? row.lastSeenAt))}`
             : `${fmtAgo(now - row.lastSeenAt)} ago`}
         </span>
       </div>
 
-      <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 sm:grid-cols-3">
+      <dl className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-3">
         <Detail icon={MapPin} label={live ? "IP" : "Last IP"} value={row.ip || "—"} />
-        <Detail label="Protocol" value={row.protocol || "—"} />
+        <div className="min-w-0">
+          <dt className="flex items-center gap-1 text-micro font-semibold uppercase tracking-wide text-muted-foreground">
+            <span className="truncate">Protocol</span>
+          </dt>
+          <dd className="mt-1">
+            {row.protocol ? (
+              <ProtocolBadge
+                protocol={row.protocol}
+                label={row.protocol.toLowerCase() === "xray" ? "Xray" : undefined}
+                size="xs"
+              />
+            ) : (
+              <span className="mono text-caption text-muted-foreground">—</span>
+            )}
+          </dd>
+        </div>
         <Detail
           icon={Clock}
           label="Last seen"
@@ -147,14 +164,13 @@ function Detail({
 }) {
   return (
     <div className={`min-w-0 ${className ?? ""}`}>
-      <dt className="flex items-center gap-1 text-micro font-medium uppercase tracking-wide text-muted-foreground">
+      <dt className="flex items-center gap-1 text-micro font-semibold uppercase tracking-wide text-muted-foreground">
         {Icon && <Icon className="h-3 w-3 shrink-0" />}
         <span className="truncate">{label}</span>
       </dt>
-      <dd className="mono mt-0.5 truncate text-meta text-foreground" title={value}>
+      <dd className="mono mt-0.5 truncate text-caption text-foreground" title={value}>
         {value}
       </dd>
     </div>
   );
 }
-

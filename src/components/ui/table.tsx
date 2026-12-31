@@ -6,8 +6,8 @@ const Table = React.forwardRef<
   HTMLTableElement,
   React.HTMLAttributes<HTMLTableElement> & { containerClassName?: string }
 >(({ className, containerClassName, ...props }, ref) => (
-  <div className={cn("relative w-full overflow-auto scrollbar-thin", containerClassName)}>
-    <table ref={ref} className={cn("w-full caption-bottom text-xs border-collapse", className)} {...props} />
+  <div className={cn("relative w-full overflow-auto scrollbar-thin rounded-b-[inherit]", containerClassName)}>
+    <table ref={ref} className={cn("w-full caption-bottom text-caption border-collapse", className)} {...props} />
   </div>
 ));
 Table.displayName = "Table";
@@ -19,7 +19,7 @@ const TableHeader = React.forwardRef<
   <thead
     ref={ref}
     className={cn(
-      "[&_tr]:border-b [&_tr]:border-border [&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-muted/40 [&_th]:backdrop-blur-sm",
+      "[&_tr]:border-b [&_tr]:border-border [&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-muted/40",
       className,
     )}
     {...props}
@@ -68,7 +68,7 @@ const TableHead = React.forwardRef<
   <th
     ref={ref}
     className={cn(
-      "h-11 px-5 text-left align-middle text-micro font-semibold uppercase tracking-[0.09em] text-muted-foreground whitespace-nowrap",
+      "h-9 px-4 text-left align-middle text-micro font-semibold uppercase tracking-[0.09em] text-muted-foreground whitespace-nowrap",
       "[&:has([role=checkbox])]:pr-0",
       className,
     )}
@@ -84,7 +84,7 @@ const TableCell = React.forwardRef<
   <td
     ref={ref}
     className={cn(
-      "px-5 py-3.5 align-middle [&:has([role=checkbox])]:pr-0",
+      "px-4 py-2.5 align-middle [&:has([role=checkbox])]:pr-0",
       className,
     )}
     {...props}

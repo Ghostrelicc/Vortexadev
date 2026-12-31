@@ -493,7 +493,7 @@ function PortsPanel({ node }: { node: NodeRow | null }) {
       <TorrentBlockCard node={node} />
 
       {/* Presets */}
-      <div className="rounded-xl border border-border/60 bg-card/60 p-4">
+      <div className="surface rounded-xl p-4">
         <div className="mb-3 flex items-center gap-2 text-sm font-medium">
           <Sparkles className="h-4 w-4 text-warning" /> Quick presets
         </div>
@@ -516,7 +516,7 @@ function PortsPanel({ node }: { node: NodeRow | null }) {
       </div>
 
       {/* Custom */}
-      <div className="rounded-xl border border-border/60 bg-card/60 p-4">
+      <div className="surface rounded-xl p-4">
         <div className="mb-3 flex items-center gap-2 text-sm font-medium">
           <Ban className="h-4 w-4 text-destructive" /> Custom port list
         </div>
@@ -581,7 +581,7 @@ function ActivePortChips({
   onRemove: (p: string) => void;
 }) {
   return (
-    <div className="rounded-xl border border-border/60 bg-card/60 p-4">
+    <div className="surface rounded-xl p-4">
       <div className="mb-2 text-sm font-medium">
         {title} <span className="text-muted-foreground">({ports.length})</span>
       </div>
@@ -687,7 +687,7 @@ function DnsPanel({ node }: { node: NodeRow | null }) {
     <div className="space-y-5">
       <ScopeBanner node={node} hasOverride={!!override} onReset={resetToGlobal} />
 
-      <div className="rounded-xl border border-border/60 bg-card/60 p-4">
+      <div className="surface rounded-xl p-4">
         <div className="mb-3 flex items-center gap-2 text-sm font-medium">
           <Sparkles className="h-4 w-4 text-warning" /> Presets
         </div>
@@ -713,7 +713,7 @@ function DnsPanel({ node }: { node: NodeRow | null }) {
         </div>
       </div>
 
-      <div className="rounded-xl border border-border/60 bg-card/60 p-4">
+      <div className="surface rounded-xl p-4">
         <div className="mb-3 flex items-center gap-2 text-sm font-medium">
           <Globe2 className="h-4 w-4 text-primary" /> Custom resolvers
         </div>
@@ -891,7 +891,7 @@ function OutboundsPanel({ node }: { node: NodeRow | null }) {
       <ScopeBanner node={node} hasOverride={!!override} onReset={resetPolicy} />
 
       {/* Add strip */}
-      <div className="rounded-xl border border-border/60 bg-card/60 p-4">
+      <div className="surface rounded-xl p-4">
         <div className="mb-3 flex items-center gap-2 text-sm font-medium">
           <Plus className="h-4 w-4 text-primary" /> Add outbound
         </div>
@@ -938,7 +938,7 @@ function OutboundsPanel({ node }: { node: NodeRow | null }) {
       <PerUserAssignments outbounds={visibleOuts} node={node} />
 
       {/* List */}
-      <div className="rounded-xl border border-border/60 bg-card/60">
+      <div className="surface overflow-hidden rounded-xl">
         <div className="flex items-center justify-between border-b border-border/60 p-3">
           <div className="text-sm font-medium">Configured outbounds</div>
           <Badge variant="outline" className="text-muted-foreground">
@@ -1159,7 +1159,7 @@ function OutboundPolicyCard({ outbounds, node }: { outbounds: Outbound[]; node: 
   ];
 
   return (
-    <div className="rounded-xl border border-border/60 bg-card/60 p-4">
+    <div className="surface rounded-xl p-4">
       <div className="mb-3 flex items-center gap-2 text-sm font-medium">
         <RouteIcon className="h-4 w-4 text-primary" /> Routing policy
         <span className="text-xs font-normal text-muted-foreground">
@@ -1319,7 +1319,7 @@ function AddOutboundDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-background/85 p-4"
       onClick={onClose}
     >
       <div
@@ -1446,7 +1446,7 @@ function TorrentBlockCard({ node }: { node: NodeRow | null }) {
   };
 
   return (
-    <div className="rounded-xl border border-border/60 bg-card/60 p-4">
+    <div className="surface rounded-xl p-4">
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
@@ -1556,7 +1556,7 @@ function PerUserAssignments({ outbounds, node }: { outbounds: Outbound[]; node: 
   );
 
   return (
-    <section aria-labelledby="account-routes-title" className="rounded-xl border border-border/60 bg-card/60">
+    <section aria-labelledby="account-routes-title" className="surface overflow-hidden rounded-xl">
       <div className="flex flex-wrap items-center gap-3 border-b border-border/60 p-4">
         <div className="min-w-0 flex-1">
           <h3 id="account-routes-title" className="flex items-center gap-2 text-sm font-medium">

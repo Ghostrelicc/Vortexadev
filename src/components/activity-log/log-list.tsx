@@ -124,30 +124,30 @@ export function LogList({
         <table className="operator-table w-full text-xs">
           <thead>
             <tr className="text-left text-muted-foreground">
-              <th className="w-[76px] pl-4 pr-2 font-medium">Time</th>
-              <th className="px-2 font-medium">Event</th>
-              <th className="w-[130px] pr-4 text-right font-medium">Details</th>
+              <th className="w-[92px] py-2 pl-4 pr-2 font-medium">Time</th>
+              <th className="px-2 py-2 font-medium">Event</th>
+              <th className="w-[120px] py-2 pr-4 text-right font-medium">Details</th>
             </tr>
           </thead>
           <tbody>
             {[...groups].map(([day, list]) => [
-              <tr key={`day-${day}`} className="border-t border-border bg-muted/40 hover:bg-muted/40">
+              <tr key={`day-${day}`} className="border-t border-border bg-muted/30">
                 <td colSpan={3} className="px-4 py-1.5 text-caption font-medium text-muted-foreground">
                   {day}
                 </td>
               </tr>,
               ...list.map((r) => (
                 <tr key={r.id} className="border-t border-border/70">
-                  <td className="pl-4 pr-2 align-top font-mono text-micro text-muted-foreground">
+                  <td className="whitespace-nowrap py-2 pl-4 pr-2 align-top font-mono text-micro leading-5 tabular-nums text-muted-foreground">
                     {new Date(r.ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
                   </td>
                   <td className="px-2 py-2 align-top">
                     <div className="flex items-start gap-2.5">
-                      <span className="mt-0.5 shrink-0">{r.icon}</span>
-                      <div className="min-w-0">
-                        <div className="text-xs text-foreground">{r.title}</div>
+                      <span className="mt-0.5 flex h-5 shrink-0 items-center">{r.icon}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs leading-5 text-foreground">{r.title}</div>
                         {r.meta && (
-                          <div className="mt-0.5 truncate font-mono text-micro text-muted-foreground">{r.meta}</div>
+                          <div className="mt-0.5 truncate font-mono text-micro leading-4 text-muted-foreground">{r.meta}</div>
                         )}
                         {r.changes && r.changes.length > 0 && (
                           <details className="mt-1.5 text-caption">
@@ -175,7 +175,7 @@ export function LogList({
                       </div>
                     </div>
                   </td>
-                  <td className="py-2 pr-4 text-right align-top">{r.right}</td>
+                  <td className="whitespace-nowrap py-2 pr-4 text-right align-top leading-5">{r.right}</td>
                 </tr>
               )),
             ])}

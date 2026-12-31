@@ -336,7 +336,7 @@ function PlanBreakdownDialog({
         ) : (
           <div className="max-h-[420px] overflow-auto">
             <Table>
-              <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+              <TableHeader className="sticky top-0 bg-card">
                 <TableRow>
                   <TableHead>Plan</TableHead>
                   <TableHead className="text-right">Qty</TableHead>
@@ -376,7 +376,7 @@ function GiftedPurchasesTable({
   onOpenInvoice: (i: Invoice) => void;
 }) {
   return (
-    <Card className="overflow-hidden border-border/60 bg-card/60 backdrop-blur">
+    <Card className="overflow-hidden">
       <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
         <div>
           <div className="font-display text-sm font-semibold">Every prepaid gift</div>
@@ -389,7 +389,7 @@ function GiftedPurchasesTable({
           <EmptyState inset icon={Gift} title="No gifts sent" description="No prepaid gift was issued in the selected window." />
         ) : (
           <Table>
-            <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+            <TableHeader className="sticky top-0 bg-card">
               <TableRow>
                 <TableHead>Recipient</TableHead>
                 <TableHead>Source</TableHead>

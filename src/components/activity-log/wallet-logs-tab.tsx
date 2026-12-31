@@ -31,10 +31,10 @@ export function WalletLogsTab() {
             meta: [`TG ${t.telegram_id}`, t.track, t.admin_actor && `by ${t.admin_actor}`].filter(Boolean).join(" · "),
             right: (
               <div className="text-right">
-                <div className={cn("mono text-xs font-semibold", t.delta >= 0 ? "text-success" : "text-destructive")}>
+                <div className={cn("mono text-xs font-semibold leading-5", t.delta >= 0 ? "text-success" : "text-destructive")}>
                   {t.delta >= 0 ? "+" : "−"}{formatMoney(Math.abs(t.delta))}
                 </div>
-                <div className="mono text-micro text-muted-foreground">bal {formatMoney(t.balance_after)}</div>
+                <div className="mono text-micro leading-4 text-muted-foreground">bal {formatMoney(t.balance_after)}</div>
               </div>
             ),
           };

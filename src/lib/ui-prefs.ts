@@ -47,7 +47,7 @@ export function applyUiPrefs(prefs: UiPrefs = readUiPrefs()) {
   root.classList.toggle("dark", prefs.theme === "dark");
   root.classList.toggle("density-compact", prefs.density === "compact");
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", prefs.theme === "light" ? "#f5f6f8" : "#0a0b0d");
+  if (meta) meta.setAttribute("content", prefs.theme === "light" ? "#f4f3fb" : "#08090d");
 }
 
 function announce() {

@@ -13,7 +13,7 @@ export function PanelStatusOverlay() {
   if (!restarting) return null;
   return (
     <div className="fixed inset-x-0 top-0 z-[100] flex justify-center px-4 pt-3 pointer-events-none">
-      <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-4 py-2.5 text-sm font-medium text-warning elev-2 backdrop-blur-md">
+      <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-4 py-2.5 text-sm font-medium text-warning elev-2">
         <Loader2 className="h-4 w-4 animate-spin shrink-0" />
         <span>Reconnecting…</span>
         {offerReload && (

@@ -40,12 +40,12 @@ const Toaster = ({ ...props }: ToasterProps) => {
         classNames: {
           toast:
             "group toast pointer-events-auto relative isolate flex w-full items-start gap-2.5 overflow-hidden rounded-xl border p-3 pl-4 pr-8 " +
-            "shadow-[0_20px_50px_-20px_rgba(0,0,0,0.9)] ring-1 ring-inset ring-white/5 backdrop-blur-xl transition-colors " +
-            "group-[.toaster]:bg-card/95 group-[.toaster]:text-foreground group-[.toaster]:border-border/60 " +
+            "transition-colors " +
+            "group-[.toaster]:bg-card group-[.toaster]:text-foreground group-[.toaster]:border-border " +
             "hover:group-[.toaster]:border-border " +
-            // hairline accent rail + a very soft tint wash behind the content
+            // hairline accent rail only — flat card, no tint wash, no inner ring
             "before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:rounded-full before:content-[''] " +
-            "after:pointer-events-none after:absolute after:inset-0 after:content-[''] after:-z-10",
+            "after:hidden",
           title: "text-meta font-semibold leading-tight tracking-[-0.01em] text-foreground",
           description:
             "group-[.toast]:text-muted-foreground text-xs mt-1 leading-[1.45] [font-variant-numeric:tabular-nums]",
@@ -56,12 +56,12 @@ const Toaster = ({ ...props }: ToasterProps) => {
             "group-[.toast]:bg-primary group-[.toast]:text-primary-foreground group-[.toast]:rounded-md group-[.toast]:px-2.5 group-[.toast]:h-7 group-[.toast]:text-xs group-[.toast]:font-semibold",
           cancelButton:
             "group-[.toast]:bg-muted group-[.toast]:text-muted-foreground group-[.toast]:rounded-md group-[.toast]:px-2.5 group-[.toast]:h-7 group-[.toast]:text-xs",
-          success: "group-[.toaster]:before:!bg-success group-[.toaster]:after:bg-gradient-to-r group-[.toaster]:after:from-success/[0.07] group-[.toaster]:after:to-transparent",
-          error: "group-[.toaster]:before:!bg-destructive group-[.toaster]:after:bg-gradient-to-r group-[.toaster]:after:from-destructive/[0.08] group-[.toaster]:after:to-transparent",
-          warning: "group-[.toaster]:before:!bg-warning group-[.toaster]:after:bg-gradient-to-r group-[.toaster]:after:from-warning/[0.07] group-[.toaster]:after:to-transparent",
-          info: "group-[.toaster]:before:!bg-info group-[.toaster]:after:bg-gradient-to-r group-[.toaster]:after:from-info/[0.07] group-[.toaster]:after:to-transparent",
-          loading: "group-[.toaster]:before:!bg-primary group-[.toaster]:after:bg-gradient-to-r group-[.toaster]:after:from-primary/[0.07] group-[.toaster]:after:to-transparent",
-          default: "group-[.toaster]:before:bg-primary/50 group-[.toaster]:after:bg-gradient-to-r group-[.toaster]:after:from-primary/[0.05] group-[.toaster]:after:to-transparent",
+          success: "group-[.toaster]:before:!bg-success",
+          error: "group-[.toaster]:before:!bg-destructive",
+          warning: "group-[.toaster]:before:!bg-warning",
+          info: "group-[.toaster]:before:!bg-info",
+          loading: "group-[.toaster]:before:!bg-primary",
+          default: "group-[.toaster]:before:bg-primary/50",
         },
       }}
       {...props}

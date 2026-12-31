@@ -325,7 +325,7 @@ function PlansPurchasedTable({
   onOpenInvoice: (i: Invoice) => void;
 }) {
   return (
-    <Card className="overflow-hidden border-border/60 bg-card/60 backdrop-blur">
+    <Card className="overflow-hidden">
       <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
         <div>
           <div className="font-display text-sm font-semibold">Plans purchased using top-up</div>
@@ -338,7 +338,7 @@ function PlansPurchasedTable({
           <EmptyState inset icon={ShoppingBag} title="No plan purchases" description="No plan was bought in the selected window." />
         ) : (
           <Table>
-            <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+            <TableHeader className="sticky top-0 bg-card">
               <TableRow>
                 <TableHead>User</TableHead>
                 <TableHead>Plan</TableHead>
@@ -403,7 +403,7 @@ function MonthlyCarryForward({ pool, userMap }: { pool: Tx[]; userMap: Map<strin
   }, [pool]);
   void userMap;
   return (
-    <Card className="overflow-hidden border-border/60 bg-card/60 backdrop-blur">
+    <Card className="overflow-hidden">
       <div className="border-b border-border/60 px-4 py-3">
         <div className="font-display text-sm font-semibold">Monthly carry-forward</div>
         <div className="text-xs text-muted-foreground">Top-up never expires — closing balance rolls into next month for every user</div>
@@ -468,7 +468,7 @@ export function MixedFundingCard({
     setOpen(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   };
   return (
-    <Card className="overflow-hidden border-border/60 bg-card/60 backdrop-blur">
+    <Card className="overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-4 py-3">
         <div>
           <div className="font-display text-sm font-semibold flex items-center gap-1.5">
@@ -497,7 +497,7 @@ export function MixedFundingCard({
       ) : (
         <div className="max-h-[520px] overflow-auto">
           <Table>
-            <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+            <TableHeader className="sticky top-0 bg-card">
               <TableRow>
                 <TableHead className="w-8" />
                 <TableHead>User</TableHead>

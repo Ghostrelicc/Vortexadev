@@ -845,7 +845,7 @@ function UsersPage() {
                         </Badge>
                       )}
                     </div>
-                    <div className="mono mt-0.5 truncate text-micro text-muted-foreground">
+                    <div className="mono mt-1 truncate text-caption text-muted-foreground">
                       {u.telegramId} · Ref {u.referralCode || "—"} · {formatDate(u.joinedAt)}
                       {u.referredBy &&
                         (() => {
@@ -1125,7 +1125,7 @@ function UsersPage() {
                   <div className="mono text-muted-foreground">
                     Current {grant.track === "prepaid" ? "prepaid plans" : `${grant.track} balance`}
                   </div>
-                  <div className="font-display text-xl font-semibold tabular-nums text-primary">
+                  <div className="font-display text-[1.1rem] font-semibold tabular-nums text-primary">
                     {bal}
                   </div>
                 </div>
@@ -1489,7 +1489,7 @@ function RowMetric({
       >
         {value}
       </div>
-      <div className="stat-label mt-0.5">{label}</div>
+      <div className="mt-0.5 text-micro font-medium uppercase tracking-[0.08em] text-muted-foreground">{label}</div>
     </div>
   );
 }

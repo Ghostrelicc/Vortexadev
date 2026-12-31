@@ -14,25 +14,25 @@ import { cn } from "@/lib/utils";
  * sites keep working unchanged.
  */
 const badgeVariants = cva(
-  "inline-flex items-center gap-1.5 rounded-md border font-medium tracking-normal whitespace-nowrap transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+  "inline-flex items-center gap-1 rounded-full border font-semibold tracking-tight whitespace-nowrap transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
   {
     variants: {
       variant: {
-        default: "border-primary/25 bg-primary/10 text-primary",
-        secondary: "border-border bg-muted/60 text-muted-foreground",
-        destructive: "border-destructive/25 bg-destructive/10 text-destructive",
-        outline: "border-border bg-transparent text-foreground hover:bg-muted/50",
-        success: "border-success/25 bg-success/10 text-success",
-        warning: "border-warning/25 bg-warning/10 text-warning",
-        info: "border-info/25 bg-info/10 text-info",
-        neutral: "border-border bg-muted/50 text-muted-foreground",
+        default: "border-primary/25 bg-primary/12 text-primary hover:bg-primary/18 hover:border-primary/40",
+        secondary: "border-border/60 bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground",
+        destructive: "border-destructive/25 bg-destructive/12 text-destructive hover:bg-destructive/18 hover:border-destructive/40",
+        outline: "border-border bg-transparent text-foreground hover:bg-muted/50 hover:border-border",
+        success: "border-success/25 bg-success/12 text-success hover:bg-success/18 hover:border-success/40",
+        warning: "border-warning/25 bg-warning/12 text-warning hover:bg-warning/18 hover:border-warning/40",
+        info: "border-info/25 bg-info/12 text-info hover:bg-info/18 hover:border-info/40",
+        neutral: "border-muted-foreground/15 bg-muted-foreground/10 text-muted-foreground hover:bg-muted-foreground/16 hover:text-foreground",
         solid: "border-transparent bg-primary text-primary-foreground",
       },
       size: {
-        xs: "h-4.5 px-1.5 text-micro",
-        sm: "h-5 px-1.5 text-micro",
-        default: "h-6 px-2 py-0.5 text-caption",
-        lg: "h-7 gap-1.5 px-2.5 text-xs",
+        xs: "h-4 px-1.5 text-micro",
+        sm: "h-[18px] px-1.5 text-micro",
+        default: "h-[22px] px-2 py-0.5 text-caption",
+        lg: "h-6 gap-1 px-2 text-caption",
       },
     },
     defaultVariants: {
@@ -142,11 +142,14 @@ function StatusLabel({
   status,
   label,
   pulse,
+  glow,
   className,
 }: {
   status: ChipStatus;
   label?: React.ReactNode;
   pulse?: boolean;
+  /** Opt-in slow heartbeat — reserved for live account presence. */
+  glow?: boolean;
   className?: string;
 }) {
   return (
@@ -156,7 +159,7 @@ function StatusLabel({
         className={cn(
           "h-1.5 w-1.5 shrink-0 rounded-full",
           STATUS_DOT[status],
-          status === "online" && "online-dot-glow",
+          glow && status === "online" && "online-dot-glow",
           pulse && "motion-safe:dot-pulse",
         )}
       />

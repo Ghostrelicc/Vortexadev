@@ -65,6 +65,8 @@ import {
   upsertNode,
   patchNode,
   flagFor,
+  countryName,
+  cityLabel,
   liveStatus,
   withLiveFacts,
   noteLiveBeats,
@@ -1235,13 +1237,25 @@ function NodeDetailPage() {
         description={
           <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span>{row.tag || "node"}</span>
-            <span aria-hidden className="text-border/80">
-              ·
+            <span aria-hidden className="text-border/80">·</span>
+            <span>
+              {countryName(row.country)}
+              {row.city ? ` · ${cityLabel(row.city, row.seq)}` : ""}
             </span>
+            {(() => {
+              const prov = listProviders().find((p) => p.id === row.providerId);
+              if (!prov) return null;
+              const plan = prov.plans.find((pl) => pl.id === row.providerPlanId);
+              return (
+                <>
+                  <span aria-hidden className="text-border/80">·</span>
+                  <span>{prov.name}{plan ? ` ${plan.name}` : ""}</span>
+                </>
+              );
+            })()}
+            <span aria-hidden className="text-border/80">·</span>
             <span className="mono">{row.ip || "no ip"}</span>
-            <span aria-hidden className="text-border/80">
-              ·
-            </span>
+            <span aria-hidden className="text-border/80">·</span>
             <span className="mono">agent :{row.agentPort || "—"}</span>
           </span>
         }
@@ -1309,7 +1323,7 @@ function NodeDetailPage() {
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold tracking-tight transition-colors",
                   active
-                    ? "bg-primary text-primary-foreground shadow-sm"
+                    ? "bg-primary text-primary-foreground"
                     : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
                 )}
               >
@@ -1410,7 +1424,7 @@ function NodeDetailPage() {
                           <StatLabel className="truncate">VPN traffic</StatLabel>
                         </div>
                         <div className="flex flex-col gap-1">
-                          <StatValue className="truncate text-xl text-primary sm:text-2xl">
+                          <StatValue className="truncate text-[1.2rem] text-primary sm:text-[1.5rem]">
                             {fmtBytes(totalLife)}
                           </StatValue>
                           <div className="mono flex flex-wrap items-center gap-x-3 gap-y-0.5 text-micro font-semibold tabular-nums">
@@ -2093,7 +2107,7 @@ function StatCard({
       ) : (
         <div className="flex min-w-0 flex-col gap-0.5">
           <div title={value}>
-            <StatValue className={cn("truncate text-xl sm:text-2xl", accent)}>{value}</StatValue>
+            <StatValue className={cn("truncate text-[1.2rem] sm:text-[1.5rem]", accent)}>{value}</StatValue>
           </div>
           {sub && (
             <div

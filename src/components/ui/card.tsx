@@ -2,22 +2,34 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-export type CardTone = "primary" | "success" | "warning" | "destructive" | "info";
+export type CardTone = "primary" | "success" | "warning" | "destructive" | "info" | "muted";
+
+const CARD_TONE: Record<CardTone, string> = {
+  primary: "tone-primary",
+  success: "tone-success",
+  warning: "tone-warning",
+  destructive: "tone-destructive",
+  info: "tone-info",
+  muted: "tone-muted",
+};
 
 export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
-  /** Kept for API compatibility; cards stay neutral surfaces. */
+  /** Optional semantic tint wash on the card surface. Omit for a neutral card. */
   tone?: CardTone;
   /** Subtle border/background hover for clickable cards. */
   interactive?: boolean;
 }
 
 const Card = React.forwardRef<HTMLDivElement, CardProps>(
-  ({ className, tone: _tone, interactive, ...props }, ref) => (
+  ({ className, tone, interactive, ...props }, ref) => (
     <div
       ref={ref}
       className={cn(
-        "group/card relative rounded-lg border border-border bg-card text-card-foreground",
-        "transition-colors duration-150 ease-out",
+        "group/card relative rounded-lg border text-card-foreground",
+        "transition-[border-color,box-shadow,transform] duration-200 ease-out",
+        tone
+          ? cn("card-tinted", CARD_TONE[tone])
+          : "surface-premium bg-card",
         interactive && "card-interactive",
         className,
       )}

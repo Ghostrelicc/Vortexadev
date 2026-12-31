@@ -33,7 +33,7 @@ function NotFoundComponent() {
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="font-display text-7xl font-bold tracking-tight text-foreground">404</h1>
-        <h2 className="mt-4 font-display text-xl font-semibold tracking-tight text-foreground">Page not found</h2>
+        <h2 className="mt-4 font-display text-[1.15rem] font-semibold tracking-tight text-foreground">Page not found</h2>
         <p className="mt-2 text-sm text-muted-foreground">
           The page you're looking for doesn't exist or has been moved.
         </p>
@@ -97,7 +97,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { title: "ReignovaX VPN" },
       { name: "description", content: "Modern management console for your VPN fleet." },
       { name: "robots", content: "noindex" },
-      { name: "theme-color", content: "#0a0b0d" },
+      { name: "theme-color", content: "#08090d" },
       { name: "mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" },
@@ -130,7 +130,7 @@ function RootShell({ children }: { children: ReactNode }) {
         <script
           dangerouslySetInnerHTML={{
             __html:
-              "(function(){try{var e=document.documentElement;var t=localStorage.getItem('ui:theme')==='light'?'light':'dark';e.classList.toggle('light',t==='light');e.classList.toggle('dark',t==='dark');if(localStorage.getItem('ui:density')==='compact')e.classList.add('density-compact');var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content',t==='light'?'#f5f6f8':'#0a0b0d');}catch(_){document.documentElement.classList.add('dark');}})();",
+              "(function(){try{var e=document.documentElement;var t=localStorage.getItem('ui:theme')==='light'?'light':'dark';e.classList.toggle('light',t==='light');e.classList.toggle('dark',t==='dark');if(localStorage.getItem('ui:density')==='compact')e.classList.add('density-compact');var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content',t==='light'?'#f4f3fb':'#08090d');}catch(_){document.documentElement.classList.add('dark');}})();",
           }}
         />
         <HeadContent />

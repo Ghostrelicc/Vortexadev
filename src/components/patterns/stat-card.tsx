@@ -11,7 +11,7 @@ export function StatLabel({ children, className }: { children: ReactNode; classN
 /** The big tabular number inside a metric cell. */
 export function StatValue({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn("mono text-[1.5rem] font-semibold leading-none tracking-tight tabular-nums text-foreground", className)}>
+    <div className={cn("mono text-[1.25rem] font-semibold leading-none tracking-tight tabular-nums text-foreground", className)}>
       {children}
     </div>
   );
@@ -92,50 +92,62 @@ export interface StatCardProps {
 export function StatCard({ label, value, icon: Icon, hint, trend = "flat", action, tone, accentVar, className, onClick }: StatCardProps) {
   const Comp = onClick ? "button" : "div";
   const categorical = !tone && !!accentVar;
+  // Neutral cards still carry the primary tile identity (like the dashboard's
+  // lead tile) so no card in the panel reads flat/grey.
+  const effectiveTone = tone ?? (categorical ? undefined : "primary");
   const toneStyle = categorical ? ({ "--tile-tone": accentVar } as CSSProperties) : undefined;
-  const accentText = tone ? TEXT_TONE[tone] : categorical ? "text-[color:var(--tile-tone)]" : undefined;
+  const toneClass = effectiveTone ? TILE_TONE[effectiveTone] : undefined;
 
   return (
     <Comp
       {...(onClick ? { type: "button" as const, onClick } : {})}
       style={toneStyle}
       className={cn(
-        "group relative flex min-w-0 w-full flex-col gap-2.5 p-4 text-left stat-tile",
+        "group relative flex min-w-0 w-full items-start gap-2.5 p-4 text-left stat-tile",
+        toneClass,
         onClick &&
           "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
         className,
       )}
     >
-      <div className="flex items-center gap-2">
-        {Icon && (
-          <Icon className={cn("h-3.5 w-3.5 shrink-0", accentText ?? "text-muted-foreground")} />
-        )}
-        <StatLabel className="min-w-0 break-words">{label}</StatLabel>
-        <div className="ml-auto flex items-center gap-1">
-          {action}
-          {onClick && !action && (
-            <ArrowUpRight
-              className="h-3.5 w-3.5 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-            />
-          )}
-        </div>
-      </div>
-
-      <div className="min-w-0 break-words font-mono text-[1.65rem] font-semibold leading-tight tabular-nums text-foreground">
-        {value}
-      </div>
-      {hint && (
-        <div
-          className={cn(
-            "text-xs font-medium leading-snug break-words",
-            trend === "up" && "text-success",
-            trend === "down" && "text-destructive",
-            trend === "flat" && "text-muted-foreground",
-          )}
+      {Icon && (
+        <span
+          aria-hidden
+          className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-md bg-[color-mix(in_oklab,var(--tile-tone)_11%,transparent)]"
         >
-          {hint}
-        </div>
+          <Icon className="h-3.5 w-3.5 text-[color:var(--tile-tone)]" />
+        </span>
       )}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span aria-hidden className="h-1 w-1 shrink-0 rounded-full bg-[color:var(--tile-tone)]" />
+          <StatLabel className="min-w-0 truncate">{label}</StatLabel>
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {action}
+            {onClick && !action && (
+              <ArrowUpRight
+                className="h-3 w-3 text-[color:var(--tile-tone)] opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+              />
+            )}
+          </div>
+        </div>
+
+        <div className="mt-1 min-w-0 truncate font-mono text-[1.25rem] font-semibold leading-none tracking-tight tabular-nums text-foreground">
+          {value}
+        </div>
+        {hint && (
+          <div
+            className={cn(
+              "mt-1 text-caption leading-snug break-words",
+              trend === "up" && "text-success",
+              trend === "down" && "text-destructive",
+              trend === "flat" && "text-muted-foreground",
+            )}
+          >
+            {hint}
+          </div>
+        )}
+      </div>
     </Comp>
   );
 }
@@ -148,17 +160,22 @@ export function StatCell({
   label,
   value,
   hint,
+  tone,
   className,
 }: {
   label: ReactNode;
   value: ReactNode;
   hint?: ReactNode;
+  tone?: Tone;
   className?: string;
 }) {
   return (
-    <div className={cn("stat-tile flex flex-col gap-1 p-3.5", className)}>
-      <StatLabel className="truncate">{label}</StatLabel>
-      <div className="mono text-lg font-semibold leading-none tracking-tight tabular-nums text-foreground">{value}</div>
+    <div className={cn("stat-tile flex flex-col gap-1 p-3.5", TILE_TONE[tone ?? "primary"], className)}>
+      <div className="flex items-center gap-1.5">
+        <span aria-hidden className="h-1 w-1 shrink-0 rounded-full bg-[color:var(--tile-tone)]" />
+        <StatLabel className="truncate">{label}</StatLabel>
+      </div>
+      <div className="mono text-[1.1rem] font-semibold leading-none tracking-tight tabular-nums text-foreground">{value}</div>
       {hint && <div className="text-caption leading-snug text-muted-foreground">{hint}</div>}
     </div>
   );
@@ -238,67 +255,69 @@ export function MetricCard({
 }: MetricCardProps) {
   const compact = size === "compact";
   const Comp = onClick ? "button" : "div";
-  // The effective tone: explicit `tone` wins; `accent` implies cyan; else none.
+  // The effective tone: explicit `tone` wins; `accent` implies primary; a
+  // neutral card still takes the primary tile identity so the strip stays
+  // cohesive with the dashboard status tiles.
   const activeTone: Tone | undefined = tone ?? (accent ? "primary" : undefined);
   // A categorical accent only applies when no semantic tone claimed the card.
   const categorical = !activeTone && !!accentVar;
   const toneStyle = categorical ? ({ "--tile-tone": accentVar } as CSSProperties) : undefined;
+  const toneClass = categorical ? undefined : TILE_TONE[activeTone ?? "primary"];
 
   return (
     <Comp
       {...(onClick ? { type: "button" as const, onClick } : {})}
       style={toneStyle}
       className={cn(
-        "group relative flex min-w-0 w-full flex-col text-left stat-tile",
-        featured ? "p-5" : compact ? "p-3.5" : "p-4",
+        "group relative flex min-w-0 w-full flex-col text-left",
+        featured
+          ? "card-raised p-4"
+          : activeTone || categorical
+            ? cn("stat-tile-tinted", toneClass)
+            : "stat-tile tone-primary",
+        compact && "p-3",
         onClick &&
           "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
         className,
       )}
     >
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5">
         {Icon && (
-          <Icon
-            className={cn(
-              "shrink-0",
-              activeTone
-                ? TEXT_TONE[activeTone]
-                : categorical
-                  ? "text-[color:var(--tile-tone)]"
-                  : "text-muted-foreground",
-              featured ? "h-[18px] w-[18px]" : "h-3.5 w-3.5",
-            )}
-          />
-        )}
-        {live && (
           <span
             aria-hidden
             className={cn(
-              "h-1.5 w-1.5 shrink-0 rounded-full dot-pulse",
-              activeTone === "primary" && "bg-primary text-primary",
-              activeTone === "success" && "bg-success text-success",
-              activeTone === "warning" && "bg-warning text-warning",
-              activeTone === "destructive" && "bg-destructive text-destructive",
-              activeTone === "info" && "bg-info text-info",
-              !activeTone && (categorical ? "bg-[color:var(--tile-tone)] text-[color:var(--tile-tone)]" : "bg-success text-success"),
+              "grid shrink-0 place-items-center rounded-md bg-[color-mix(in_oklab,var(--tile-tone)_11%,transparent)]",
+              featured ? "h-7 w-7" : compact ? "h-6 w-6" : "h-7 w-7",
             )}
-          />
+          >
+            <Icon
+              className={cn(
+                "text-[color:var(--tile-tone)]",
+                featured ? "h-4 w-4" : compact ? "h-3 w-3" : "h-3.5 w-3.5",
+              )}
+            />
+          </span>
         )}
-        <StatLabel className={compact ? "line-clamp-2 min-w-0 leading-tight" : "min-w-0 truncate"}>{label}</StatLabel>
-        {onClick && (
-          <ArrowUpRight
-            className={cn(
-              "pointer-events-none ml-auto h-3.5 w-3.5 shrink-0 opacity-0 transition-opacity duration-200 group-hover:opacity-100",
-              activeTone ? TEXT_TONE[activeTone] : categorical ? "text-[color:var(--tile-tone)]" : "text-primary",
-            )}
-          />
-        )}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {live && (
+            <span
+              aria-hidden
+              className="h-1 w-1 shrink-0 rounded-full bg-[color:var(--tile-tone)] dot-pulse"
+            />
+          )}
+          <StatLabel className={compact ? "line-clamp-2 min-w-0 leading-tight" : "min-w-0 truncate"}>{label}</StatLabel>
+          {onClick && (
+            <ArrowUpRight
+              className="pointer-events-none ml-auto h-3 w-3 shrink-0 text-[color:var(--tile-tone)] opacity-0 transition-opacity duration-200 group-hover:opacity-100"
+            />
+          )}
+        </div>
       </div>
 
       <div
         className={cn(
-          "mt-2.5 min-w-0 truncate font-mono font-semibold leading-none tracking-tight tabular-nums text-foreground",
-          featured ? "text-[1.85rem]" : compact ? "text-[1.45rem]" : "text-[1.55rem]",
+          "mt-2 min-w-0 truncate font-mono font-semibold leading-none tracking-tight tabular-nums text-foreground",
+          featured ? "text-[1.55rem]" : compact ? "text-[1.2rem]" : "text-[1.4rem]",
         )}
       title={typeof value === "string" || typeof value === "number" ? String(value) : undefined}
       >
@@ -308,7 +327,7 @@ export function MetricCard({
       {hint && (
         <div
           className={cn(
-            "metric-hint mt-1 flex items-center gap-1 text-xs font-medium leading-snug break-words",
+            "metric-hint mt-1 flex items-center gap-1 text-caption leading-snug break-words",
             trend === "up" && "text-success",
             trend === "down" && "text-destructive",
             trend === "flat" && "text-muted-foreground",

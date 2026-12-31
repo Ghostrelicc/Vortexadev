@@ -107,21 +107,21 @@ export function FleetDevicesCard({
   if (!groups.length) return null;
 
   return (
-    <Card className="overflow-hidden border border-border/60">
+    <Card className="overflow-hidden border border-border/70">
       <Button
         variant="ghost"
         aria-expanded={open}
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex h-auto w-full items-center gap-3 whitespace-normal rounded-none p-4 text-left transition hover:bg-muted/40"
+        className="flex h-auto w-full items-center gap-3 whitespace-normal rounded-none p-4 text-left transition-colors duration-200 hover:bg-muted/30"
       >
-        <div className="grid h-10 w-10 place-items-center rounded-lg bg-primary/15 text-primary">
-          <Router className="h-5 w-5" />
+        <div className="grid h-8 w-8 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">
+          <Router className="h-4 w-4" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <div className="text-sm font-semibold">Devices by node</div>
-            <Badge variant="outline" className="border-primary/30 bg-primary/10 text-primary">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-display text-body font-semibold tracking-tight">Devices by node</h3>
+            <Badge variant="outline" size="sm" className="border-primary/30 bg-primary/10 text-primary tabular-nums">
               {total} {total === 1 ? "device" : "devices"} · {totalIps} {totalIps === 1 ? "IP" : "IPs"} · {groups.length} {groups.length === 1 ? "node" : "nodes"}
             </Badge>
           </div>
@@ -130,28 +130,28 @@ export function FleetDevicesCard({
       </Button>
 
       {open && (
-        <div className="space-y-2 border-t bg-muted/10 p-3">
+        <div className="space-y-2.5 border-t border-border/70 bg-background/40 p-3">
           {groups.map((g) => (
-            <div key={g.nodeId} className="rounded-md border bg-background/70 p-2.5">
+            <div key={g.nodeId} className="rounded-lg border border-border/70 bg-card/60 p-3">
               <div className="mb-2 flex items-center gap-2">
-                <span className="text-sm leading-none">{flagFor(g.node?.country)}</span>
+                <span className="text-caption leading-none">{flagFor(g.node?.country)}</span>
                 {g.node ? (
                   <Link
                     to="/nodes/$id"
                     params={{ id: g.node.id }}
-                    className="mono text-xs font-medium text-primary hover:underline"
+                    className="mono inline-flex items-center rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-micro font-medium text-primary transition-colors hover:bg-primary/16"
                   >
                     {g.node.id}
                   </Link>
                 ) : (
-                  <span className="mono text-xs text-muted-foreground">{g.nodeId}</span>
+                  <span className="mono text-micro text-muted-foreground">{g.nodeId}</span>
                 )}
                 {g.node && cityLabel(g.node.city, g.node.seq) && (
                   <span className="text-micro font-medium text-muted-foreground">
                     {g.node.country} · {cityLabel(g.node.city, g.node.seq)}
                   </span>
                 )}
-                <span className="ml-auto text-xs tabular-nums text-muted-foreground">
+                <span className="ml-auto text-caption tabular-nums text-muted-foreground">
                   {g.conns} {g.conns === 1 ? "device" : "devices"}
                 </span>
               </div>
@@ -159,12 +159,13 @@ export function FleetDevicesCard({
                 {g.ips.map((r) => (
                   <div
                     key={`${g.nodeId}-${r.ip}`}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/60 bg-muted/20 px-2 py-1"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-background/50 px-2 py-1.5 transition-colors duration-200 hover:border-border"
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="mono truncate text-xs">{r.ip}</span>
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-success" />
+                      <span className="mono truncate text-caption text-foreground">{r.ip}</span>
                       {r.conns > 1 && (
-                        <Badge variant="outline" className="shrink-0 px-1 py-0 text-micro tabular-nums">
+                        <Badge variant="outline" size="xs" className="shrink-0 tabular-nums">
                           ×{r.conns}
                         </Badge>
                       )}
@@ -177,7 +178,7 @@ export function FleetDevicesCard({
                           <span className="text-success">↑{formatBytes(r.up ?? 0, 1)}</span>
                         </span>
                       )}
-                      <span className="text-xs tabular-nums text-muted-foreground">{ago(r.at)}</span>
+                      <span className="text-caption tabular-nums text-muted-foreground">{ago(r.at)}</span>
                       <CopyButton variant="ghost" size="icon" iconOnly title="Copy IP" text={r.ip} />
                     </span>
                   </div>

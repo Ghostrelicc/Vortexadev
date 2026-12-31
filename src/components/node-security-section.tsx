@@ -424,7 +424,7 @@ function StatMetric({
         </span>
         <span className="stat-label truncate">{label}</span>
       </div>
-      <div className="mono font-display text-2xl font-bold leading-none tracking-tight text-foreground">
+      <div className="mono font-display text-[1.4rem] font-bold leading-none tracking-tight text-foreground">
         {typeof value === "number" ? value.toLocaleString() : value}
       </div>
       {hint && (

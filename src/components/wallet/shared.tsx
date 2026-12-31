@@ -286,33 +286,51 @@ export function PeriodPicker({ value, onChange, presets }: {
 }
 
 // ─── Big stat card (clickable) ─────────────────────────────────────────────
+/** Map the wallet's tone utility class onto a tile tone so every wallet card
+ *  carries the same tinted identity as the dashboard stat tiles. */
+function tileToneFromClass(tone: string): "primary" | "success" | "warning" | "destructive" | "info" | "muted" {
+  if (tone.includes("success")) return "success";
+  if (tone.includes("warning")) return "warning";
+  if (tone.includes("destructive")) return "destructive";
+  if (tone.includes("info")) return "info";
+  if (tone.includes("muted")) return "muted";
+  return "primary";
+}
+
 export function BigStatCard({
   Icon, tone, label, value, sub, trend, onClick, badge,
 }: {
   Icon: any; tone: string; label: string; value: string; sub?: string;
   trend?: number; onClick?: () => void; badge?: string;
 }) {
+  const tileTone = tileToneFromClass(tone);
   return (
     <button
       onClick={onClick}
-      className="group relative overflow-hidden rounded-2xl border border-border/50 bg-card/60 p-4 text-left backdrop-blur transition-colors hover:border-primary/40 hover:bg-muted/20"
+      className={`tone-${tileTone} group relative flex min-w-0 flex-col overflow-hidden rounded-xl p-4 text-left stat-tile`}
     >
-      <div className="flex items-start justify-between">
-        <div className={`flex items-center gap-1.5 text-micro font-medium ${tone}`}>
-          <Icon className="h-3 w-3" /> {label}
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            aria-hidden
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-[color-mix(in_oklab,var(--tile-tone)_11%,transparent)]"
+          >
+            <Icon className="h-3.5 w-3.5 text-[color:var(--tile-tone)]" />
+          </span>
+          <span className="truncate text-caption font-medium text-muted-foreground">{label}</span>
         </div>
-        {badge && <Badge variant="outline" className="text-micro">{badge}</Badge>}
+        {badge && <Badge variant="outline" className="shrink-0 text-micro">{badge}</Badge>}
         {typeof trend === "number" && trend !== 0 && (
-          <span className={`mono flex items-center gap-0.5 text-xs ${trend > 0 ? "text-success" : "text-destructive"}`}>
+          <span className={`mono flex shrink-0 items-center gap-0.5 text-xs ${trend > 0 ? "text-success" : "text-destructive"}`}>
             {trend > 0 ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />}
             {Math.abs(trend)}%
           </span>
         )}
       </div>
-      <div className="mt-3 font-display text-2xl font-semibold tabular-nums">{value}</div>
-      <div className="mt-1 flex items-center justify-between text-micro text-muted-foreground">
-        <span>{sub || " "}</span>
-        <ChevronRight className="h-3.5 w-3.5 opacity-40 transition group-hover:translate-x-0.5 group-hover:opacity-80" />
+      <div className="mt-2.5 truncate font-mono text-[1.4rem] font-semibold leading-none tabular-nums text-foreground">{value}</div>
+      <div className="mt-1.5 flex items-center justify-between gap-2 text-caption text-muted-foreground">
+        <span className="truncate">{sub || " "}</span>
+        <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-40 transition group-hover:translate-x-0.5 group-hover:opacity-80" />
       </div>
     </button>
   );
@@ -335,7 +353,7 @@ export function CollapsibleStatGrid({
   const arr = Array.isArray(children) ? children : [children];
   const total = arr.length;
   return (
-    <Card className="border-border/60 bg-card/40 p-3 backdrop-blur">
+    <Card className="p-4">
       <button
         type="button"
         onClick={() => setOpen(v => !v)}
@@ -377,7 +395,7 @@ export function LedgerTable({
   }
   return (
     <Table>
-      <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+      <TableHeader className="sticky top-0 bg-card">
         <TableRow>
           <TableHead>When</TableHead>
           <TableHead>User</TableHead>
@@ -537,7 +555,7 @@ export function RankingsDialog({
           className="mb-2 h-9 w-full rounded-md border border-border/60 bg-background/40 px-3 text-xs" />
         <div className="max-h-[62vh] overflow-auto rounded border border-border/60">
           <Table>
-            <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+            <TableHeader className="sticky top-0 bg-card">
               <TableRow>
                 <TableHead>#</TableHead>
                 <TableHead>User</TableHead>
@@ -600,7 +618,7 @@ export function TopUsersCard({
 }) {
   const top5 = rows.slice(0, 5);
   return (
-    <Card className="border-border/60 bg-card/60 p-4 backdrop-blur">
+    <Card className="p-5">
       <div className="mb-3 flex items-center justify-between">
         <div className="font-display text-sm font-semibold flex items-center gap-2">
           <Trophy className="h-4 w-4 text-warning" /> {title}
@@ -713,15 +731,18 @@ export function SectionHeader({
   presets?: PresetKey[];
   exportRows?: { rows: Tx[]; track: Track; userMap: Map<string, WalletUser> };
 }) {
+  const headTone = tileToneFromClass(tone);
   return (
-    <Card className="border-border/60 bg-card/60 p-4 backdrop-blur">
+    <Card className="p-5">
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 sm:flex sm:flex-wrap">
         <div className="flex min-w-0 items-center gap-3">
-          <div className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-border/60 ${tone}`}>
-            <Icon className="h-5 w-5" />
-          </div>
+          <span
+            className={`tone-${headTone} grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-[color-mix(in_oklab,var(--tile-tone)_24%,transparent)] bg-[color-mix(in_oklab,var(--tile-tone)_12%,transparent)]`}
+          >
+            <Icon className="h-5 w-5 text-[color:var(--tile-tone)]" />
+          </span>
           <div className="min-w-0">
-            <div className="truncate font-display text-xl font-semibold tracking-tight">{title}</div>
+            <div className="truncate font-display text-[1.1rem] font-semibold tracking-tight">{title}</div>
             <div className="truncate text-xs text-muted-foreground">
               {sub} · <span className="text-foreground/80">{periodTitle(period)}</span>
             </div>
@@ -738,13 +759,19 @@ export function SectionHeader({
         </div>
       </div>
       {stats && stats.length > 0 && (
-        <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
-          {stats.map((s) => (
-            <div key={s.label} className="rounded-lg border border-border/50 bg-background/40 px-3 py-2">
-              <div className={`text-micro font-medium ${s.tone || "text-muted-foreground"}`}>{s.label}</div>
-              <div className="mono mt-0.5 truncate text-base font-semibold tabular-nums">{s.value}</div>
-            </div>
-          ))}
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
+          {stats.map((s) => {
+            const st = tileToneFromClass(s.tone || "muted");
+            return (
+              <div key={s.label} className={`tone-${st} stat-tile px-3.5 py-3`}>
+                <div className="flex items-center gap-1.5">
+                  <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-[color:var(--tile-tone)]" />
+                  <div className="truncate text-caption font-medium text-muted-foreground">{s.label}</div>
+                </div>
+                <div className="mono mt-1.5 truncate text-lg font-semibold leading-none tabular-nums text-foreground">{s.value}</div>
+              </div>
+            );
+          })}
         </div>
       )}
     </Card>
@@ -949,7 +976,7 @@ export function TrendChart({
   const startLabel = new Date(start).toLocaleString(undefined, { month: "short", day: "numeric" });
   const endLabel   = new Date(end).toLocaleString(undefined, { month: "short", day: "numeric" });
   return (
-    <Card className="border-border/60 bg-card/60 p-4 backdrop-blur">
+    <Card className="p-5">
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <div className="font-display text-sm font-semibold">{title}</div>
@@ -1000,7 +1027,7 @@ export function LedgerCard({
   onOpenInvoice: (i: Invoice) => void;
 }) {
   return (
-    <Card className="overflow-hidden border-border/60 bg-card/60 backdrop-blur">
+    <Card className="overflow-hidden">
       <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
         <div>
           <div className="font-display text-sm font-semibold">{title}</div>
@@ -1056,7 +1083,7 @@ export function PlanExpiryCard({
   const rows = tab === "active" ? active : tab === "expiring" ? expiring : expired;
 
   return (
-    <Card id={id} className="overflow-hidden border-border/60 bg-card/60 backdrop-blur scroll-mt-24">
+    <Card id={id} className="overflow-hidden scroll-mt-24">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-4 py-3">
         <div>
           <div className="font-display text-sm font-semibold">{title}</div>
@@ -1086,7 +1113,7 @@ export function PlanExpiryCard({
           <EmptyState inset icon={Inbox} title="Nothing in this window" description="Widen the date range to see earlier activity." />
         ) : (
           <Table>
-            <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+            <TableHeader className="sticky top-0 bg-card">
               <TableRow>
                 <TableHead>User</TableHead>
                 <TableHead>Plan</TableHead>
@@ -1194,7 +1221,7 @@ export function PerPlanEarningsCard({
   const totPaid  = list.reduce((s, r) => s + r.paid, 0);
   const totDisc  = Math.max(0, totGross - totPaid);
   return (
-    <Card className="overflow-hidden border-border/60 bg-card/60 backdrop-blur">
+    <Card className="overflow-hidden">
       <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
         <div>
           <div className="font-display text-sm font-semibold">{title}</div>
@@ -1214,7 +1241,7 @@ export function PerPlanEarningsCard({
           <EmptyState inset icon={Package} title="No plan activity" description="No plan was created, renewed or cancelled in this scope." />
         ) : (
           <Table>
-            <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+            <TableHeader className="sticky top-0 bg-card">
               <TableRow>
                 <TableHead>Plan</TableHead>
                 <TableHead className="text-right">Qty</TableHead>

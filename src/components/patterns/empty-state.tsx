@@ -44,13 +44,12 @@ export function EmptyState({
       )}
     >
       {Icon && (
-        <span className="relative mb-2 grid size-14 place-items-center overflow-hidden rounded-2xl border border-primary/20 bg-primary/8 text-primary shadow-[0_14px_34px_-24px_var(--color-primary)]">
-          <span aria-hidden className="absolute inset-0 bg-gradient-to-b from-white/[0.09] to-transparent" />
-          <Icon className="relative h-6 w-6" strokeWidth={1.5} />
+        <span className="mb-2 grid size-11 place-items-center rounded-xl bg-primary/10 text-primary">
+          <Icon className="h-5 w-5" strokeWidth={1.5} />
         </span>
       )}
-      <div className="space-y-1.5">
-        <p className="font-display text-subtitle font-semibold tracking-tight text-foreground">{title}</p>
+      <div className="space-y-1">
+        <p className="font-display text-body font-semibold tracking-tight text-foreground">{title}</p>
         {description && (
           <p className="mx-auto max-w-sm text-meta leading-relaxed text-muted-foreground">{description}</p>
         )}

@@ -136,19 +136,32 @@ function PlansPage() {
       <SectionRule label="Plan catalog" hint={`${data.length} plans`} />
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {data.map(p => (
-          <Card key={p.id} className="flex min-w-0 flex-col overflow-hidden">
-            <div className="flex items-start justify-between gap-3 p-5">
-              <div className="flex min-w-0 items-start gap-2.5">
-              <Package className="mt-1 size-4 shrink-0 text-muted-foreground" />
+          <Card key={p.id} tone={p.active && p.nodeIds?.length ? "success" : "muted"} className="flex min-w-0 flex-col overflow-hidden">
+            <div className="flex items-start justify-between gap-3 p-4">
+              <div className="flex min-w-0 items-start gap-3">
+              <span aria-hidden className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-md bg-[color-mix(in_oklab,var(--tile-tone)_12%,transparent)]">
+                <Package className="h-3.5 w-3.5 text-[color:var(--tile-tone)]" />
+              </span>
               <div className="min-w-0 space-y-1.5">
-                <h2 className="break-words text-lg font-semibold">{p.name}</h2>
-                <div className="flex flex-wrap gap-1.5"><Badge variant="outline">{p.cdnOnly ? "CDN only" : p.protocol || "All protocols"}</Badge><TierBadge tier={(p as Plan & { tier?: string }).tier} /></div>
+                <h2 className="break-words text-title font-semibold tracking-tight">{p.name}</h2>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {p.cdnOnly ? (
+                    <Badge variant="outline" size="xs">CDN only</Badge>
+                  ) : p.protocol ? (
+                    <ProtocolBadge protocol={p.protocol} size="xs" />
+                  ) : (
+                    <Badge variant="outline" size="xs">All protocols</Badge>
+                  )}
+                  <TierBadge tier={(p as Plan & { tier?: string }).tier} />
+                </div>
               </div>
               </div>
-              <Badge variant={p.active && p.nodeIds?.length ? "success" : "outline"}>{!p.active ? "Hidden" : p.nodeIds?.length ? "On sale" : "Needs nodes"}</Badge>
+              <Badge variant={p.active && p.nodeIds?.length ? "success" : "outline"} size="xs">
+                {!p.active ? "Hidden" : p.nodeIds?.length ? "On sale" : "Needs nodes"}
+              </Badge>
             </div>
-            <div className="px-5 pb-5"><div className="mono text-3xl font-semibold">${((p.priceUsdCents ?? p.priceCents ?? 0) / 100).toFixed(2)}</div>{p.pricePkrCents ? <div className="mt-1 text-xs text-muted-foreground">₨{(p.pricePkrCents / 100).toFixed(0)}</div> : null}</div>
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-4 border-y border-border bg-muted/15 p-5 text-xs">
+            <div className="px-4 pb-4"><div className="mono text-[1.45rem] font-semibold leading-none tracking-tight tabular-nums">${((p.priceUsdCents ?? p.priceCents ?? 0) / 100).toFixed(2)}</div>{p.pricePkrCents ? <div className="mt-1.5 text-xs text-muted-foreground">₨ {(p.pricePkrCents / 100).toFixed(0)}</div> : null}</div>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-3.5 border-y border-border bg-background/25 p-4 text-caption">
               <div><dt className="flex items-center gap-1.5 text-muted-foreground"><Calendar className="size-3.5" />Duration</dt><dd className="mt-1.5 font-medium">{p.durationDays ? `${p.durationDays} days` : "—"}</dd></div>
               <div><dt className="text-muted-foreground">Data allowance</dt><dd className="mt-1.5 font-medium">{isZivpnOnlyPlan(p) ? "—" : p.quotaGb ? `${p.quotaGb} GB` : "Unlimited"}</dd></div>
               <div><dt className="flex items-center gap-1.5 text-muted-foreground"><Gauge className="size-3.5" />Download / upload</dt><dd className="mt-1.5 break-words font-medium">{isZivpnOnlyPlan(p) ? "—" : `${p.speedDnKbps ? (p.speedDnKbps / 1000).toLocaleString() : "∞"} / ${p.speedUpKbps ? (p.speedUpKbps / 1000).toLocaleString() : "∞"} Mbps`}</dd></div>
@@ -369,7 +382,7 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
                     const active = mode === opt.id;
                     return (
                       <button key={opt.id} type="button" onClick={() => setMode(opt.id)}
-                        className={`text-left rounded-lg border p-2.5 transition-all ${active ? "border-primary bg-primary/10 shadow-[0_0_0_1px_hsl(var(--primary)/0.35)]" : "border-border/60 bg-background hover:border-border hover:bg-muted/40"}`}>
+                        className={`text-left rounded-lg border p-2.5 transition-colors ${active ? "border-primary bg-primary/10" : "border-border/60 bg-background hover:border-border hover:bg-muted/40"}`}>
                         <div className="text-sm font-bold">{opt.title}</div>
                         <div className="text-xs text-muted-foreground mt-0.5">{opt.desc}</div>
                       </button>
@@ -440,12 +453,12 @@ function PlanDialog({ open, onOpenChange, initial }: { open: boolean; onOpenChan
                           <Label className="text-xs font-medium text-muted-foreground">Selection mode</Label>
                           <div className="grid grid-cols-2 gap-2">
                             <button type="button" onClick={() => setF({ ...f, maxProtocols: 1 })}
-                              className={`text-left rounded-lg border p-2.5 transition-all ${!isMulti ? "border-primary bg-primary/10 shadow-[0_0_0_1px_hsl(var(--primary)/0.35)]" : "border-border/60 bg-background hover:border-border hover:bg-muted/40"}`}>
+                              className={`text-left rounded-lg border p-2.5 transition-colors ${!isMulti ? "border-primary bg-primary/10" : "border-border/60 bg-background hover:border-border hover:bg-muted/40"}`}>
                               <div className="text-sm font-bold">Single</div>
                               <div className="text-xs text-muted-foreground mt-0.5">User picks exactly one combo from the allowed set.</div>
                             </button>
                             <button type="button" onClick={() => setF({ ...f, maxProtocols: Math.max(2, f.maxProtocols || 2) })}
-                              className={`text-left rounded-lg border p-2.5 transition-all ${isMulti ? "border-primary bg-primary/10 shadow-[0_0_0_1px_hsl(var(--primary)/0.35)]" : "border-border/60 bg-background hover:border-border hover:bg-muted/40"}`}>
+                              className={`text-left rounded-lg border p-2.5 transition-colors ${isMulti ? "border-primary bg-primary/10" : "border-border/60 bg-background hover:border-border hover:bg-muted/40"}`}>
                               <div className="text-sm font-bold">Multi</div>
                               <div className="text-xs text-muted-foreground mt-0.5">User picks up to N combos — all are added to the account.</div>
                             </button>
@@ -605,20 +618,20 @@ function PlanDetailDialog({ plan, onOpenChange, onEdit }: { plan: Plan | null; o
           </DialogTitle>
         </DialogHeader>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 text-sm">
-          <div className="rounded-lg border border-primary/30 bg-primary/[0.06] p-3"><div className="stat-label text-primary/90">Price</div><div className="mt-0.5 font-display font-semibold tabular-nums text-primary">${usd}{plan.pricePkrCents ? ` · ₨${(plan.pricePkrCents/100).toFixed(0)}` : ""}</div></div>
-          <div className="rounded-lg border border-border/60 bg-card/60 p-3 transition-colors hover:border-border"><div className="stat-label">Duration</div><div className="mt-0.5 font-semibold tabular-nums">{plan.durationDays ? `${plan.durationDays} days` : "—"}</div></div>
+        <div className="grid grid-cols-2 gap-2.5 text-sm md:grid-cols-4">
+          <div className="tone-primary stat-tile p-3.5"><div className="flex items-center gap-1.5"><span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[color:var(--tile-tone)]" /><div className="stat-label">Price</div></div><div className="mt-1.5 font-mono text-lg font-semibold tabular-nums text-foreground">${usd}{plan.pricePkrCents ? ` · ₨ ${(plan.pricePkrCents/100).toFixed(0)}` : ""}</div></div>
+          <div className="tone-info stat-tile p-3.5"><div className="flex items-center gap-1.5"><span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[color:var(--tile-tone)]" /><div className="stat-label">Duration</div></div><div className="mt-1.5 font-mono text-lg font-semibold tabular-nums text-foreground">{plan.durationDays ? `${plan.durationDays} days` : "—"}</div></div>
           {!isZivpnOnlyPlan(plan) && (
             <>
-              <div className="rounded-lg border border-border/60 bg-card/60 p-3 transition-colors hover:border-border"><div className="stat-label">Quota</div><div className="mt-0.5 font-semibold tabular-nums">{plan.quotaGb ? `${plan.quotaGb} GB` : "Unlimited"}</div></div>
-              <div className="rounded-lg border border-border/60 bg-card/60 p-3 transition-colors hover:border-border"><div className="stat-label">IP limit</div><div className="mt-0.5 font-semibold tabular-nums">{plan.ipLimit}</div></div>
-              <div className="rounded-lg border border-border/60 bg-card/60 p-3 transition-colors hover:border-border"><div className="stat-label">Speed ↓/↑</div><div className="mt-0.5 font-semibold tabular-nums">{plan.speedDnKbps ? `${(plan.speedDnKbps/1000).toFixed(0)}` : "∞"} / {plan.speedUpKbps ? `${(plan.speedUpKbps/1000).toFixed(0)}` : "∞"} Mbps</div></div>
+              <div className="tone-warning stat-tile p-3.5"><div className="flex items-center gap-1.5"><span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[color:var(--tile-tone)]" /><div className="stat-label">Quota</div></div><div className="mt-1.5 font-mono text-lg font-semibold tabular-nums text-foreground">{plan.quotaGb ? `${plan.quotaGb} GB` : "Unlimited"}</div></div>
+              <div className="tone-success stat-tile p-3.5"><div className="flex items-center gap-1.5"><span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[color:var(--tile-tone)]" /><div className="stat-label">IP limit</div></div><div className="mt-1.5 font-mono text-lg font-semibold tabular-nums text-foreground">{plan.ipLimit}</div></div>
+              <div className="tone-primary stat-tile p-3.5"><div className="flex items-center gap-1.5"><span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[color:var(--tile-tone)]" /><div className="stat-label">Speed ↓/↑</div></div><div className="mt-1.5 font-mono text-lg font-semibold tabular-nums text-foreground">{plan.speedDnKbps ? `${(plan.speedDnKbps/1000).toFixed(0)}` : "∞"} / {plan.speedUpKbps ? `${(plan.speedUpKbps/1000).toFixed(0)}` : "∞"} Mbps</div></div>
             </>
           )}
 
-          <div className="rounded-lg border border-border/60 bg-card/60 p-3 transition-colors hover:border-border"><div className="stat-label">Mode</div><div className="mt-0.5 font-semibold">{MODE_LABEL[plan.mode] ?? plan.mode}</div></div>
-          <div className="rounded-lg border border-border/60 bg-card/60 p-3 transition-colors hover:border-border"><div className="stat-label">Linked accounts</div><div className="mt-0.5 font-semibold tabular-nums">{linked.length}</div></div>
-          <div className="rounded-lg border border-border/60 bg-card/60 p-3 transition-colors hover:border-border"><div className="stat-label">Active / Expired / Suspended</div><div className="mt-0.5 font-semibold tabular-nums"><span className="text-success">{active}</span> / <span className="text-warning">{expired}</span> / <span className="text-destructive">{suspended}</span></div></div>
+          <div className="tone-info stat-tile p-3.5"><div className="flex items-center gap-1.5"><span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[color:var(--tile-tone)]" /><div className="stat-label">Mode</div></div><div className="mt-1.5 font-mono text-lg font-semibold tabular-nums text-foreground">{MODE_LABEL[plan.mode] ?? plan.mode}</div></div>
+          <div className="tone-primary stat-tile p-3.5"><div className="flex items-center gap-1.5"><span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[color:var(--tile-tone)]" /><div className="stat-label">Linked accounts</div></div><div className="mt-1.5 font-mono text-lg font-semibold tabular-nums text-foreground">{linked.length}</div></div>
+          <div className="tone-success stat-tile p-3.5"><div className="flex items-center gap-1.5"><span aria-hidden className="h-1.5 w-1.5 rounded-full bg-[color:var(--tile-tone)]" /><div className="stat-label">Active / Expired / Suspended</div></div><div className="mt-1.5 font-mono text-lg font-semibold tabular-nums text-foreground"><span className="text-success">{active}</span> / <span className="text-warning">{expired}</span> / <span className="text-destructive">{suspended}</span></div></div>
         </div>
 
         <div className="space-y-2">

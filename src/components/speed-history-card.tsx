@@ -129,7 +129,7 @@ export function SpeedHistoryCard({
                         <TabsTrigger 
                             key={r.value} 
                             value={r.value} 
-                            className="px-3 text-micro font-medium data-[state=active]:bg-background data-[state=active]:shadow-sm"
+                            className="px-3 text-micro font-medium"
                         >
                             {r.label}
                         </TabsTrigger>

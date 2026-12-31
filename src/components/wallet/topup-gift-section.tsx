@@ -266,7 +266,7 @@ function MergedSpendTable({
   onOpenInvoice: (i: Invoice) => void;
 }) {
   return (
-    <Card className="overflow-hidden border-border/60 bg-card/60 backdrop-blur">
+    <Card className="overflow-hidden">
       <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
         <div>
           <div className="font-display text-sm font-semibold">Spend from gifted top-up</div>
@@ -281,7 +281,7 @@ function MergedSpendTable({
           <EmptyState inset icon={Gift} title="No gift funds used" description="No gifted balance was spent in the selected window." />
         ) : (
           <Table>
-            <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+            <TableHeader className="sticky top-0 bg-card">
               <TableRow>
                 <TableHead>When</TableHead>
                 <TableHead>User</TableHead>

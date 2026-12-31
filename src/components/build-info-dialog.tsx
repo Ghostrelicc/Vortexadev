@@ -72,7 +72,7 @@ export function BuildInfoDialog() {
         </button>
       </DialogTrigger>
 
-      <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto border-border/60 bg-background/95 p-0 backdrop-blur-xl">
+      <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto border-border/60 bg-background p-0">
         {/* header */}
         <div className="flex items-center justify-between border-b border-border/60 bg-card px-5 py-4">
           <div className="flex items-center gap-3">

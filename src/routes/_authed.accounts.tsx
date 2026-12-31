@@ -86,7 +86,7 @@ import { Input } from "@/components/ui/input";
 import { NumberField } from "@/components/ui/number-field";
 import { Label } from "@/components/ui/label";
 import { Badge, StatusLabel } from "@/components/ui/badge";
-import { ProtocolBadge } from "@/components/ui/protocol-badge";
+import { ProtocolBadge, PROTOCOL_TAGS } from "@/components/ui/protocol-badge";
 import { IpStrikeBadge } from "@/components/ip-strike-badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
@@ -714,20 +714,30 @@ function AccountsPage() {
         ))}
       </div>
 
-      <nav aria-label="Account views" className="flex flex-wrap gap-2">
-        <Button asChild size="sm" variant={trialsOnly ? "outline" : "secondary"}>
-          <Link to="/accounts" search={{ proto: search.proto }} onClick={() => { setProto("all"); setQ(""); setPageIndex(0); setSelected({}); setFunding("any"); }}>All accounts</Link>
+      <nav aria-label="Account views" className="inline-flex w-fit items-center gap-0.5 rounded-lg border border-border bg-muted/30 p-1">
+        <Button asChild size="sm" variant={trialsOnly ? "ghost" : "secondary"}>
+          <Link
+            to="/accounts"
+            search={{ proto: search.proto }}
+            onClick={() => { setProto("all"); setQ(""); setPageIndex(0); setSelected({}); setFunding("any"); }}
+            className={cn("rounded-md", !trialsOnly && "bg-background text-foreground")}
+          >All accounts</Link>
         </Button>
-        <Button asChild size="sm" variant={trialsOnly ? "secondary" : "outline"}>
-          <Link to="/accounts" search={{ view: "trials" }} onClick={() => { setProto("all"); setQ(""); setPageIndex(0); setSelected({}); setFunding("any"); }}>Trial accounts</Link>
+        <Button asChild size="sm" variant={trialsOnly ? "secondary" : "ghost"}>
+          <Link
+            to="/accounts"
+            search={{ view: "trials" }}
+            onClick={() => { setProto("all"); setQ(""); setPageIndex(0); setSelected({}); setFunding("any"); }}
+            className={cn("rounded-md", trialsOnly && "bg-background text-foreground")}
+          >Trial accounts</Link>
         </Button>
       </nav>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Tabs value={proto} onValueChange={(v) => { setProto(v as Protocol | "all"); setPageIndex(0); setSelected({}); }}>
           <TabsList className="max-sm:flex-wrap">
             {PROTOCOLS.map((p) => (
-              <TabsTrigger key={p} value={p} className="text-xs">
-                {p === "all" ? "All" : p === "wireguard" ? "WireGuard" : p === "amneziawg" ? "AmneziaWG" : p.toUpperCase()}
+              <TabsTrigger key={p} value={p} className="text-caption">
+                {p === "all" ? "All" : PROTOCOL_TAGS[p]}
               </TabsTrigger>
             ))}
           </TabsList>
@@ -816,6 +826,7 @@ function AccountsPage() {
             <div className="flex flex-wrap items-center gap-2">
             <StatusLabel
               status={onlineCount > 0 ? "online" : "offline"}
+              glow={onlineCount > 0}
               label={onlineCount > 0 ? `${onlineCount} online` : "None online"}
             />
             <ExportMenu
@@ -1114,7 +1125,7 @@ function AccountsPage() {
         </div> : <div className="directory-table min-w-0">
           <Table containerClassName="operator-table-scroll" className={cn("operator-table table-fixed w-full", allColumns ? "min-w-[1700px]" : "compact-directory")}>
             <TableHeader>
-              <TableRow className="hover:bg-transparent border-border/50 [&>th]:h-12 [&>th]:px-4 [&>th]:align-middle [&>th]:text-micro [&>th]:font-semibold [&>th]:text-muted-foreground/70 [&>th:first-child]:pl-6 [&>th:last-child]:pr-6">
+              <TableRow className="hover:bg-transparent border-border/60 [&>th]:h-11 [&>th]:px-4 [&>th]:align-middle [&>th]:text-micro [&>th]:font-semibold [&>th]:uppercase [&>th]:tracking-[0.08em] [&>th]:text-muted-foreground/70 [&>th:first-child]:pl-6 [&>th:last-child]:pr-6">
                 <TableHead className="w-[52px]">
                   <Checkbox aria-label="Select this page"
                     disabled={!pageRows.length}
@@ -1197,10 +1208,10 @@ function AccountsPage() {
                   <TableRow
                     key={a.id}
                     className={cn(
-                      "rail cursor-pointer border-border/40 transition-colors [&>td]:h-16 [&>td]:px-4 [&>td]:py-3 [&>td]:align-middle [&>td:first-child]:pl-6 [&>td:last-child]:pr-6",
+                      "group/row cursor-pointer border-border/40 transition-colors [&>td]:h-[3.5rem] [&>td]:px-3.5 [&>td]:py-2.5 [&>td]:align-middle [&>td:first-child]:pl-5 [&>td:last-child]:pr-5",
                       selected[a.id]
-                        ? "rail-primary bg-primary/[0.06]"
-                        : "hover:bg-muted/30",
+                        ? "bg-primary/8"
+                        : "hover:bg-muted/25",
                       isDisabled && "opacity-70",
                     )}
                     onClick={() =>
@@ -1262,7 +1273,7 @@ function AccountsPage() {
                         <Link
                           to="/accounts/$id"
                           params={{ id: a.accountUuid || a.uuid || a.id }}
-                          className={`font-medium tracking-tight hover:underline ${isDisabled ? "line-through text-muted-foreground" : "text-foreground"}`}
+                          className={`font-semibold tracking-tight transition-colors hover:text-primary hover:underline ${isDisabled ? "line-through text-muted-foreground" : "text-foreground"}`}
                         >
                           {a.username}
                         </Link>
@@ -1300,8 +1311,12 @@ function AccountsPage() {
                               <ProtocolBadge
                                 key={p}
                                 protocol={p}
-                                size="xs"
-                                className={p === a.protocol ? undefined : "opacity-55"}
+                                size="sm"
+                                dot={false}
+                                className={cn(
+                                  "rounded-md",
+                                  p !== a.protocol && "opacity-50 saturate-50",
+                                )}
                               />
                             ))}
                           </div>
@@ -1426,10 +1441,10 @@ function AccountsPage() {
                     <TableCell className="text-center">
                       {a.protocol === "zivpn" ? (
                         <span
-                          className="mono inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-xs font-medium text-muted-foreground whitespace-nowrap"
+                          className="mono inline-flex h-[22px] items-center gap-1.5 rounded-full border border-border bg-muted/40 px-2 text-caption font-medium text-muted-foreground whitespace-nowrap"
                           title="UDP tunnel — per-session tracking not available"
                         >
-                          <span className="inline-block h-1.5 w-1.5 rounded-full bg-muted-foreground shrink-0" />
+                          <span className="inline-block h-1.5 w-1.5 rounded-full bg-muted-foreground/70 shrink-0" />
                           UDP
                         </span>
                       ) : online ? (
@@ -1438,9 +1453,9 @@ function AccountsPage() {
                         // pres.onlineNodeId is the live claimer; fall back to pres.nodeId
                         // for the brief window where liveIps say online but the
                         // presence poll hasn't landed the onlineNodeId yet.
-                        <span className="mono inline-flex flex-col items-center leading-tight text-xs">
+                        <span className="mono inline-flex flex-col items-center leading-tight text-caption">
                           <span
-                            className="inline-flex items-center gap-1.5 whitespace-nowrap font-semibold text-foreground"
+                            className="inline-flex h-[22px] items-center gap-1.5 whitespace-nowrap rounded-full border border-success/25 bg-success/10 px-2 text-caption font-semibold text-success"
                             title={pres?.onlineNodeId ? `On ${pres.onlineNodeId}` : "Online"}
                           >
                             <span className="inline-block h-1.5 w-1.5 rounded-full bg-success online-dot-glow shrink-0" />
@@ -1477,7 +1492,7 @@ function AccountsPage() {
                             if (!ip) return null;
                             if (allIps.length === 1) {
                               return (
-                                <span className="mt-0.5 truncate max-w-[140px] text-micro text-muted-foreground/80 font-normal normal-case">
+                                <span className="mt-1 inline-flex max-w-[140px] items-center gap-1 truncate rounded-md border border-border/60 bg-background/60 px-1.5 py-[1px] text-caption font-normal normal-case tracking-tight text-muted-foreground">
                                   {ip}
                                 </span>
                               );
@@ -1489,10 +1504,13 @@ function AccountsPage() {
                                     type="button"
                                     data-no-row-open
                                     onClick={(e) => e.stopPropagation()}
-                                    className="mt-0.5 truncate max-w-[140px] text-micro text-muted-foreground/80 font-normal normal-case underline decoration-dotted underline-offset-2 hover:text-foreground"
+                                    className="mt-1 inline-flex max-w-[140px] items-center gap-1 truncate rounded-md border border-border/60 bg-background/60 px-1.5 py-[1px] text-caption font-medium normal-case tracking-tight text-muted-foreground transition-colors duration-200 hover:border-primary/40 hover:text-foreground"
                                     aria-label={`Show all ${allIps.length} connected IPs`}
                                   >
-                                    {ip} +{allIps.length - 1}
+                                    <span className="truncate">{ip}</span>
+                                    <span className="shrink-0 rounded-sm bg-primary/12 px-1 text-micro font-semibold text-primary tabular-nums">
+                                      +{allIps.length - 1}
+                                    </span>
                                   </button>
                                 </PopoverTrigger>
                                 <PopoverContent
@@ -1500,13 +1518,22 @@ function AccountsPage() {
                                   className="w-64 p-3"
                                   onClick={(e) => e.stopPropagation()}
                                 >
-                                  <div className="mb-2 text-xs font-semibold text-foreground">
-                                    {allIps.length} connected IPs
+                                  <div className="mb-2 flex items-center justify-between gap-2">
+                                    <span className="text-caption font-semibold text-foreground">
+                                      Connected IPs
+                                    </span>
+                                    <span className="rounded-full bg-primary/12 px-1.5 py-0.5 text-micro font-semibold text-primary tabular-nums">
+                                      {allIps.length}
+                                    </span>
                                   </div>
                                   <ul className="max-h-72 space-y-1 overflow-y-auto pr-1">
                                     {allIps.map((addr) => (
-                                      <li key={addr} className="mono text-xs text-muted-foreground">
-                                        {addr}
+                                      <li
+                                        key={addr}
+                                        className="mono flex items-center gap-2 rounded-md border border-border/60 bg-background/50 px-2 py-1 text-caption text-muted-foreground"
+                                      >
+                                        <span className="h-1 w-1 shrink-0 rounded-full bg-success" />
+                                        <span className="truncate">{addr}</span>
                                       </li>
                                     ))}
                                   </ul>
@@ -1576,6 +1603,7 @@ function AccountsPage() {
                                   label
                                 )
                               }
+                              glow={online && !isQuotaLock && !isExpired && a.status === "active"}
                               className="whitespace-nowrap"
                             />
                             {a.trial && a.status !== "trial" && (
@@ -1995,10 +2023,10 @@ function TransportPicker({
       ? "cursor-not-allowed border-border/40 bg-background opacity-40"
       : active
         ? locked
-          ? "border-warning/70 bg-warning/[0.06] text-warning ring-1 ring-inset ring-warning/30"
+          ? "border-warning/70 bg-warning/[0.06] text-warning"
           : tone === "sky"
-            ? "border-primary/70 bg-primary/[0.06] text-primary ring-1 ring-inset ring-primary/30"
-            : "border-success/70 bg-success/[0.06] text-success ring-1 ring-inset ring-success/30"
+            ? "border-primary/70 bg-primary/[0.06] text-primary"
+            : "border-success/70 bg-success/[0.06] text-success"
         : "border-border/60 bg-background/60 hover:border-border hover:bg-muted/40");
 
   const SecRow = ({
@@ -2874,7 +2902,7 @@ function CreateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-xl flex-col gap-0 overflow-hidden rounded-xl bg-background p-0 backdrop-blur-none">
+      <DialogContent className="flex max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-xl flex-col gap-0 overflow-hidden rounded-xl bg-background p-0">
         <DialogHeader className="shrink-0 border-b border-border px-4 py-4 text-left sm:px-5">
           <div className="flex items-center gap-3 pr-5">
             <DialogTitle className="font-display text-base">
@@ -3495,14 +3523,19 @@ function TrialDialog({
   const create = useMutation({
     mutationFn: async () => {
       if (nodeIds.length === 0) throw new Error("Select at least one node for this trial");
+      // ZiVPN authenticates by password only, so the generated password must
+      // travel with the trial (the panel auto-generates only when absent) and
+      // the Xray-plane limits stay zeroed like the regular create flow.
       return api.accounts.create({
         protocol,
         username: storedUsername(kind, username),
-        password: protocol === "ssh" ? password : undefined,
-        ipLimit,
+        password: protocol === "ssh" || protocol === "zivpn" ? password : undefined,
+        ipLimit: kind === "zivpn" ? 0 : ipLimit,
         speedUpKbps: 0,
         speedDnKbps: 0,
         quotaGb: 0,
+        dailyQuotaGb: 0,
+        dailyQuotaEnabled: kind === "zivpn" ? false : undefined,
         trial: true,
         assignedNodeIds: nodeIds,
         expiresAt: new Date(Date.now() + Math.max(1, hours) * 3600_000).toISOString(),
@@ -3541,7 +3574,7 @@ function TrialDialog({
       })();
       qc.invalidateQueries({ queryKey: ["accounts"] });
       const login = acc?.loginUsername || acc?.username || storedUsername(kind, username);
-      const secret = acc?.password || acc?.uuid || (protocol === "ssh" ? password : "");
+      const secret = acc?.password || acc?.uuid || (protocol === "ssh" || protocol === "zivpn" ? password : "");
       const creds = secret ? `${login} / ${secret}` : login;
       if (acc?.warning) toast.warning(`Trial saved as pending: ${acc.warning}`, { description: `Credentials: ${creds}` });
       else toast.success(`Trial created (${hours}h) — ${creds}`, { important: true });

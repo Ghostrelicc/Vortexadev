@@ -260,7 +260,7 @@ function PerCouponTable({
   rows: { code: string; uses: number; users: Set<string>; saved: number; paid: number; last: string }[];
 }) {
   return (
-    <Card className="overflow-hidden border-border/60 bg-card/60 backdrop-blur">
+    <Card className="overflow-hidden">
       <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
         <div>
           <div className="font-display text-sm font-semibold">Coupons used on top-up</div>
@@ -273,7 +273,7 @@ function PerCouponTable({
           <EmptyState inset icon={Ticket} title="No coupons used" description="No coupon redemptions landed in the selected window." />
         ) : (
           <Table>
-            <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+            <TableHeader className="sticky top-0 bg-card">
               <TableRow>
                 <TableHead>Code</TableHead>
                 <TableHead className="text-right">Uses</TableHead>
@@ -313,7 +313,7 @@ function CouponUsageTable({
   subtitle: string;
 }) {
   return (
-    <Card className="overflow-hidden border-border/60 bg-card/60 backdrop-blur">
+    <Card className="overflow-hidden">
       <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
         <div>
           <div className="font-display text-sm font-semibold">{label}</div>
@@ -326,7 +326,7 @@ function CouponUsageTable({
           <EmptyState inset icon={Inbox} title="Nothing in this window" description="Widen the date range to see earlier activity." />
         ) : (
           <Table>
-            <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+            <TableHeader className="sticky top-0 bg-card">
               <TableRow>
                 <TableHead>When</TableHead>
                 <TableHead>User</TableHead>

@@ -254,7 +254,7 @@ function PointsPlansTable({
   onOpenInvoice: (i: Invoice) => void;
 }) {
   return (
-    <Card className="overflow-hidden border-border/60 bg-card/60 backdrop-blur">
+    <Card className="overflow-hidden">
       <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
         <div>
           <div className="font-display text-sm font-semibold">Plans purchased using points</div>
@@ -267,7 +267,7 @@ function PointsPlansTable({
           <EmptyState inset icon={Coins} title="No point-funded purchases" description="Nothing was paid for with points in the selected window." />
         ) : (
           <Table>
-            <TableHeader className="sticky top-0 bg-card/95 backdrop-blur">
+            <TableHeader className="sticky top-0 bg-card">
               <TableRow>
                 <TableHead>User</TableHead>
                 <TableHead>Plan</TableHead>

@@ -27,13 +27,13 @@ export function PageHeader({
   className?: string;
 }) {
   return (
-    <header className={cn("page-masthead space-y-4", className)}>
-      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-        <div className="min-w-0 max-w-full space-y-2">
+    <header className={cn("page-masthead space-y-3", className)}>
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2.5">
+        <div className="min-w-0 max-w-full space-y-1.5">
           {eyebrow && (
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 stat-label text-micro tracking-[0.14em]">{eyebrow}</div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 stat-label tracking-[0.12em]">{eyebrow}</div>
           )}
-          <h1 className="break-words font-display text-[1.65rem] leading-tight tracking-[-0.035em] text-foreground sm:text-[1.9rem] font-semibold">
+          <h1 className="break-words font-display text-[1.35rem] leading-tight tracking-[-0.03em] text-foreground sm:text-[1.5rem] font-semibold">
             {title}
           </h1>
         </div>

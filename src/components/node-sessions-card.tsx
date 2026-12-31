@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { ProtocolBadge, protocolKey } from "@/components/ui/protocol-badge";
 import { Users, Globe, ChevronDown, Monitor } from "lucide-react";
 import type { NodeSessionRow } from "@/lib/node-sessions-store";
 import { cn } from "@/lib/utils";
@@ -15,30 +16,33 @@ function ago(since: number): string {
   return `${Math.floor(secs / 86_400)}d`;
 }
 
-function svcColor(service: string): string {
-  if (service === "ssh") return "text-success-foreground border-success/30 bg-success/10";
-  if (service === "zivpn") return "text-warning-foreground border-warning/30 bg-warning/10";
-  return "text-primary border-primary/30 bg-primary/10";
+const TRANSPORT_LABEL: Record<string, string> = {
+  tcp: "TCP",
+  ws: "WS",
+  xhttp: "xHTTP",
+  httpupgrade: "HTTPUpgrade",
+  grpc: "gRPC",
+  reality: "REALITY",
+};
+
+/** The transport the client is actually on ("ws", "xhttp", …) — the protocol
+ *  itself is rendered by the shared ProtocolBadge so the tag matches the rest
+ *  of the panel (Xray fallback sessions get the muted generic tag). */
+function transportLabel(s: NodeSessionRow): string {
+  const raw = (s.transport || "").toLowerCase();
+  return TRANSPORT_LABEL[raw] ?? (raw && raw !== "xray" ? raw.toUpperCase() : "");
 }
 
-const PROTO_LABEL: Record<string, string> = {
-  vless: "VLESS", vmess: "VMess", trojan: "Trojan", ssh: "SSH", zivpn: "ZiVPN",
-};
-const TRANSPORT_LABEL: Record<string, string> = {
-  tcp: "TCP", ws: "WS", xhttp: "xHTTP", httpupgrade: "HTTPUpgrade", grpc: "gRPC",
-};
-
-/** "VLESS WS" — the protocol and the transport the client is actually on. */
-function connLabel(s: NodeSessionRow): string {
-  const proto = (s.protocol || s.service || "").toLowerCase();
-  const transport = (s.transport || "").toLowerCase();
-  const p = PROTO_LABEL[proto] ?? (proto ? proto.toUpperCase() : "");
-  const t = TRANSPORT_LABEL[transport] ?? (transport ? transport.toUpperCase() : "");
-  return [p, t].filter(Boolean).join(" ") || "—";
+function fallbackLabel(s: NodeSessionRow): string {
+  const proto = (s.protocol || "").toLowerCase();
+  const svc = (s.service || "").toLowerCase();
+  return proto && proto !== "xray" ? proto : svc || "xray";
 }
 
 export function NodeSessionsCard({
-  sessions, nodeLabel, loading = false,
+  sessions,
+  nodeLabel,
+  loading = false,
 }: {
   sessions: NodeSessionRow[];
   source: "node" | "panel";
@@ -50,35 +54,49 @@ export function NodeSessionsCard({
 
   return (
     <Card className="overflow-hidden">
-      <div 
-        className="flex cursor-pointer items-center justify-between px-5 py-4 transition-colors hover:bg-muted/30"
+      <div
+        className="flex cursor-pointer items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/30"
         onClick={() => setOpen((v) => !v)}
       >
-        <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="grid h-8 w-8 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">
             <Users className="h-4 w-4" />
           </div>
-          <div>
-            <h3 className="font-display text-sm font-semibold tracking-tight text-foreground">Active sessions on {nodeLabel}</h3>
-            <div className="mt-0.5 text-micro text-muted-foreground/80">
-              {loading ? "Loading…" : `${sessions.length} session${sessions.length === 1 ? "" : "s"} · ${ips.size} IP${ips.size === 1 ? "" : "s"}`}
+          <div className="min-w-0">
+            <h3 className="truncate font-display text-body font-semibold tracking-tight text-foreground">
+              Active sessions on {nodeLabel}
+            </h3>
+            <div className="mt-0.5 text-caption text-muted-foreground">
+              {loading
+                ? "Loading…"
+                : `${sessions.length} session${sessions.length === 1 ? "" : "s"} · ${ips.size} IP${ips.size === 1 ? "" : "s"}`}
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-3">
-          <Badge variant="outline" className="mono gap-1.5 rounded-md border-success/30 bg-success/5 text-success-foreground px-2 py-0.5">
-            <div className="h-1.5 w-1.5 rounded-full bg-success" />
-            Live
+        <div className="flex shrink-0 items-center gap-2">
+          <Badge
+            variant="success"
+            size="sm"
+            dot
+            dotGlow={!loading}
+            pulse={loading}
+            className={cn(loading && "opacity-60")}
+          >
+            {loading ? "Loading" : "Live"}
           </Badge>
-          <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform duration-200", open && "rotate-180")} />
+          <span className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground">
+            <ChevronDown
+              className={cn("h-4 w-4 transition-transform duration-200", open && "rotate-180")}
+            />
+          </span>
         </div>
       </div>
 
       <div className={cn("grid transition-all duration-300", open ? "grid-rows-[1fr]" : "grid-rows-[0fr]")}>
         <div className="overflow-hidden">
-          <div className="border-t border-border/50">
+          <div className="border-t border-border/70">
             {loading && sessions.length === 0 ? (
-              <div className="p-5 space-y-3">
+              <div className="space-y-3 p-4">
                 {[0, 1, 2].map((i) => (
                   <div key={i} className="flex animate-pulse gap-4">
                     <div className="h-8 w-8 rounded bg-muted/40" />
@@ -88,51 +106,77 @@ export function NodeSessionsCard({
                 ))}
               </div>
             ) : sessions.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-12 px-5 text-center bg-muted/10">
-                <Monitor className="h-10 w-10 text-muted-foreground/30 mb-3" />
+              <div className="flex flex-col items-center justify-center px-5 py-12 text-center">
+                <Monitor className="mb-3 h-8 w-8 text-muted-foreground/40" />
                 <p className="text-caption font-medium text-muted-foreground">No active sessions</p>
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+                <table className="w-full border-collapse text-left">
                   <thead>
-                    <tr className="bg-muted/20">
-                      <th className="px-5 py-2.5 text-micro font-medium text-muted-foreground border-b border-border/40">Account</th>
-                      <th className="px-5 py-2.5 text-micro font-medium text-muted-foreground border-b border-border/40">Client IP</th>
-                      <th className="px-5 py-2.5 text-micro font-medium text-muted-foreground border-b border-border/40">Protocol</th>
-                      <th className="px-5 py-2.5 text-micro font-medium text-muted-foreground border-b border-border/40 text-right">Seen</th>
+                    <tr className="border-b border-border/70 bg-card-elevated">
+                      <th className="px-4 py-2.5 text-micro font-semibold uppercase tracking-wide text-muted-foreground">Account</th>
+                      <th className="px-4 py-2.5 text-micro font-semibold uppercase tracking-wide text-muted-foreground">Client IP</th>
+                      <th className="px-4 py-2.5 text-micro font-semibold uppercase tracking-wide text-muted-foreground">Protocol</th>
+                      <th className="px-4 py-2.5 text-right text-micro font-semibold uppercase tracking-wide text-muted-foreground">Seen</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border/30">
-                    {sessions.map((s, i) => (
-                      <tr key={`${s.user}-${s.ip}-${s.protocol}-${i}`} className="hover:bg-muted/20 transition-colors group">
-                        <td className="px-5 py-3 whitespace-nowrap">
-                          {s.accountId ? (
-                            <Link to="/accounts/$id" params={{ id: s.accountId }} className="mono text-xs font-bold text-primary hover:underline">
-                              {s.user || "—"}
-                            </Link>
-                          ) : (
-                            <span className="mono text-xs font-bold">{s.user || "—"}</span>
-                          )}
-                        </td>
-                        <td className="px-5 py-3 whitespace-nowrap">
-                          <div className="flex items-center gap-2">
-                            <Globe className="h-3.5 w-3.5 text-muted-foreground/60" />
-                            <span className="mono text-xs tabular-nums text-foreground/80">{s.ip || "—"}</span>
-                          </div>
-                        </td>
-                        <td className="px-5 py-3 whitespace-nowrap">
-                          <div className="flex items-center gap-2">
-                            <Badge variant="outline" className={cn("mono rounded text-micro font-bold py-0 px-1.5", svcColor(s.service))}>
-                              {connLabel(s)}
-                            </Badge>
-                          </div>
-                        </td>
-                        <td className="px-5 py-3 text-right whitespace-nowrap">
-                          <span className="mono text-xs tabular-nums text-muted-foreground font-medium">{ago(s.since)}</span>
-                        </td>
-                      </tr>
-                    ))}
+                  <tbody className="divide-y divide-border/50">
+                    {sessions.map((s, i) => {
+                      const label = fallbackLabel(s);
+                      // Only treat it as a specific protocol when we know one;
+                      // service-level fallbacks ("xray") still get a name.
+                      const known = protocolKey(label) !== "unknown";
+                      const tr = transportLabel(s);
+                      return (
+                        <tr
+                          key={`${s.user}-${s.ip}-${s.protocol}-${i}`}
+                          className="transition-colors duration-200 hover:bg-muted/25"
+                        >
+                          <td className="whitespace-nowrap px-4 py-2.5">
+                            {s.accountId ? (
+                              <Link
+                                to="/accounts/$id"
+                                params={{ id: s.accountId }}
+                                className="text-body-sm font-medium text-foreground transition-colors hover:text-primary hover:underline"
+                              >
+                                {s.user || "—"}
+                              </Link>
+                            ) : (
+                              <span className="text-body-sm font-medium text-foreground">{s.user || "—"}</span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5">
+                            <div className="flex items-center gap-1.5">
+                              <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
+                              <span className="mono text-caption tabular-nums text-foreground/85">{s.ip || "—"}</span>
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5">
+                            <div className="flex items-center gap-1.5">
+                              {known ? (
+                                <ProtocolBadge protocol={label} size="sm" dot={false} />
+                              ) : (
+                                <ProtocolBadge
+                                  protocol={label}
+                                  label={label.toUpperCase()}
+                                  size="sm"
+                                  dot={false}
+                                />
+                              )}
+                              {tr && (
+                                <span className="mono rounded border border-border/70 bg-background/50 px-1.5 py-0.5 text-micro uppercase tracking-wide text-muted-foreground">
+                                  {tr}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                            <span className="mono text-caption tabular-nums text-muted-foreground">{ago(s.since)}</span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

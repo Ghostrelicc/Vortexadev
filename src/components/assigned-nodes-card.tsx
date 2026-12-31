@@ -6,6 +6,7 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { CardHeaderHint, CardHeaderRow } from "@/components/patterns/card-header";
 import { EmptyState } from "@/components/patterns/empty-state";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 
 import { useNodes, cityLabel, liveStatus, type NodeProtocol } from "@/lib/nodes-store";
 import { getScope, onScopesChanged } from "@/lib/account-node-scope-store";
@@ -101,9 +102,14 @@ export function AssignedNodesCard({
                 {rows.length - pushedCount} unconfirmed
               </Badge>
             ) : null}
-            <CardHeaderHint>
-              {protoList.length ? protoList.join(" · ").toUpperCase() : (protocol ?? "all").toUpperCase()}
-            </CardHeaderHint>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(protoList.length
+                ? protoList
+                : [String(protocol ?? "all")]
+              ).map((p) => (
+                <ProtocolBadge key={p} protocol={p} size="xs" />
+              ))}
+            </div>
           </>
         }
       />

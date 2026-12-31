@@ -66,10 +66,12 @@ export function BulkCreateDialog({
     setPlanId(id);
     const p = plans?.find((x) => x.id === id);
     if (!p) return;
-    setIpLimit(p.ipLimit ?? 2);
-    setQuotaGb(p.quotaGb ?? 0);
-    setSpeedUp(p.speedUpKbps ?? 0);
-    setSpeedDn(p.speedDnKbps ?? 0);
+    // ZiVPN carries no Xray-plane limits (IP / data / speed): only the
+    // assignment and expiry apply, so a plan cannot reintroduce them.
+    setIpLimit(kind === "zivpn" ? 0 : (p.ipLimit ?? 2));
+    setQuotaGb(kind === "zivpn" ? 0 : (p.quotaGb ?? 0));
+    setSpeedUp(kind === "zivpn" ? 0 : (p.speedUpKbps ?? 0));
+    setSpeedDn(kind === "zivpn" ? 0 : (p.speedDnKbps ?? 0));
     setDurationDays(p.durationDays || 30);
   };
 

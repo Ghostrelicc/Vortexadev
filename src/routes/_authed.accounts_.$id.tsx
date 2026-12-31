@@ -848,7 +848,7 @@ function AccountDetail() {
           const title = (data.note ||
             (typeof data.warning === "string" ? data.warning : "") ||
             data.status) as string;
-          return <StatusChip status={status} label={data.status} size="sm" title={title} />;
+          return <StatusChip status={status} label={data.status.charAt(0).toUpperCase() + data.status.slice(1)} size="sm" title={title} />;
         })()}
         {(() => {
           const isXray = ["vless", "vmess", "trojan"].includes(data.protocol);
@@ -928,7 +928,7 @@ function AccountDetail() {
 
       {/* Section nav — a hairline tab-rail. The active tab is marked by a cyan
           underline, not a filled pill: structure from the rule, not a box. */}
-      <div className="sticky top-14 z-10 -mt-1 flex gap-0.5 overflow-x-auto border-b border-border bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+      <div className="sticky top-14 z-10 -mt-1 flex gap-0.5 overflow-x-auto border-b border-border bg-background">
         {(
           [
             { id: "overview", label: "Overview", icon: Gauge },
@@ -1693,7 +1693,7 @@ function AccountDetail() {
                             onClick={() => setF({ ...f, protocol: p })}
                             className={`rounded-md border px-2 py-2 text-xs font-semibold transition ${
                               active
-                                ? "border-primary bg-primary/10 text-primary ring-1 ring-inset ring-primary/30"
+                                ? "border-primary bg-primary/10 text-primary"
                                 : "border-border bg-background/60 hover:bg-muted"
                             }`}
                           >
@@ -1728,7 +1728,7 @@ function AccountDetail() {
                             }}
                             className={`rounded-md border px-2 py-2 text-xs font-medium transition ${
                               on
-                                ? "border-primary bg-primary/10 text-primary ring-1 ring-inset ring-primary/30"
+                                ? "border-primary bg-primary/10 text-primary"
                                 : "border-border bg-background/60 hover:bg-muted"
                             }`}
                           >
@@ -2200,14 +2200,14 @@ function Metric({
       </div>
       <div className="min-w-0">
         <div
-          className={`mono truncate text-[1.6rem] font-semibold leading-none tracking-tight tabular-nums ${valueCls}`}
+          className={`mono truncate text-[1.3rem] font-semibold leading-none tracking-tight tabular-nums ${valueCls}`}
           title={value}
         >
           {value}
         </div>
         {value2 && (
           <div
-            className={`mono mt-1 truncate text-[1.6rem] font-semibold leading-none tracking-tight tabular-nums ${valueCls}`}
+            className={`mono mt-1 truncate text-[1.3rem] font-semibold leading-none tracking-tight tabular-nums ${valueCls}`}
             title={value2}
           >
             {value2}
@@ -2676,7 +2676,7 @@ function ActiveIpsCard({
   ipNodes?: Record<string, string[]>;
   ipConns?: Record<string, number>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 60_000);
@@ -2736,13 +2736,13 @@ function ActiveIpsCard({
         className="flex w-full items-center gap-3 p-4 text-left transition hover:bg-muted/30"
       >
         <span
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${online ? "border-success/20 bg-success/10 text-success" : "border-border bg-muted/40 text-muted-foreground"}`}
+          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md ${online ? "bg-success/12 text-success" : "bg-muted/50 text-muted-foreground"}`}
         >
           <MonitorSmartphone className="h-4 w-4" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="font-display text-sm font-semibold tracking-tight">Connected IPs</h3>
+            <h3 className="font-display text-body font-semibold tracking-tight">Connected IPs</h3>
             {online && (
               <StatusChip
                 status="online"
@@ -2751,7 +2751,7 @@ function ActiveIpsCard({
               />
             )}
           </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">
+          <div className="mt-0.5 text-caption text-muted-foreground">
             {online
               ? "Live IPs currently talking to this account · refreshes every minute"
               : "No active devices — the user is not connected right now."}
@@ -2765,7 +2765,7 @@ function ActiveIpsCard({
           ))}
       </button>
       {open && online && (
-        <div className="border-t bg-muted/10 p-3">
+        <div className="border-t border-border/70 bg-background/40 p-3">
           <div className="grid gap-2 sm:grid-cols-2">
             {displayIps.map((r) => {
               const proxied = /^via\s/i.test(r.ip);
@@ -2776,17 +2776,17 @@ function ActiveIpsCard({
               return (
                 <div
                   key={r.ip}
-                  className="flex items-start justify-between gap-3 rounded-lg border border-border bg-background/70 px-3 py-2"
+                  className="flex items-start justify-between gap-3 rounded-lg border border-border/70 bg-card/60 px-3 py-2 transition-colors duration-200 hover:border-border"
                 >
                   <div className="flex items-start gap-2 min-w-0 flex-1">
                     <span className="relative mt-1.5 inline-flex h-2 w-2 shrink-0">
                       <span
-                        className={`relative inline-flex h-2 w-2 rounded-full ${fresh ? "bg-success" : "bg-warning"}`}
+                        className={`relative inline-flex h-2 w-2 rounded-full ${fresh ? "bg-success online-dot-glow" : "bg-warning"}`}
                       />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="mono text-xs sm:text-sm text-foreground truncate">
+                        <span className="mono text-caption text-foreground truncate">
                           {r.ip}
                         </span>
                         {connsOf(r.ip) > 1 && (

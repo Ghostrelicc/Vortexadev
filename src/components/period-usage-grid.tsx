@@ -147,7 +147,7 @@ export function PeriodUsageGrid({
 
 
   return (
-    <Card className="relative overflow-hidden border-border/60 bg-card/70 p-5 backdrop-blur">
+    <Card className="relative overflow-hidden p-5">
       <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-primary/40" />
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
@@ -223,7 +223,7 @@ export function PeriodCard({
       </div>
 
       {/* total */}
-      <div className={`relative mt-3 font-display text-[1.7rem] font-semibold tabular-nums leading-none ${empty ? "text-muted-foreground/50" : a.text}`}>
+      <div className={`relative mt-2 font-display text-[1.3rem] font-semibold tabular-nums leading-none ${empty ? "text-muted-foreground/50" : a.text}`}>
         <SmoothBytes value={total} />
       </div>
 

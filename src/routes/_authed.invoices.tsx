@@ -100,7 +100,7 @@ function InvoicesPage() {
       </div>
 
       <SectionRule label={range.label} hint={`${rows.length} invoices · ${formatMoney(total)}`} />
-      <Card className="overflow-hidden border-border/60 bg-card/70 backdrop-blur">
+      <Card className="overflow-hidden">
         {rows.length === 0 ? <EmptyState inset icon={FileText} title="No invoices in this period" /> : <ResponsiveTable
           empty={<EmptyState inset icon={FileText} title="No invoices in this period" />}
           mobileCards={rows.map((inv) => (

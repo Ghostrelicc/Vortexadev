@@ -55,13 +55,18 @@ function fmtDur(ms: number): string {
 
 /** Context tile: icon + headline + caption. */
 function Tile({
-  icon: Icon, title, caption, tone, right,
+  icon: Icon, title, caption, tone, right, tileTone = "tone-primary",
 }: {
-  icon: typeof Cpu; title: React.ReactNode; caption?: string; tone?: string; right?: React.ReactNode;
+  icon: typeof Cpu; title: React.ReactNode; caption?: string; tone?: string; right?: React.ReactNode; tileTone?: string;
 }) {
   return (
-    <div className="flex min-w-0 items-start gap-2 rounded-xl border border-border/50 bg-muted/15 px-3 py-2.5">
-      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+    <div className={`stat-tile flex min-w-0 items-start gap-2.5 px-3 py-2.5 ${tileTone}`}>
+      <span
+        aria-hidden
+        className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-[color-mix(in_oklab,var(--tile-tone)_22%,transparent)] bg-[color-mix(in_oklab,var(--tile-tone)_12%,transparent)]"
+      >
+        <Icon className="h-3.5 w-3.5 text-[color:var(--tile-tone)]" />
+      </span>
       <div className="min-w-0 flex-1">
         <div className={`truncate font-display text-caption leading-tight ${tone ?? "text-foreground"}`}>{title}</div>
         {caption && <div className="mono mt-0.5 truncate text-micro text-muted-foreground">{caption}</div>}
@@ -79,13 +84,14 @@ function Meter({
   const v = Math.min(100, Math.max(0, value ?? 0));
   const tone = v >= 90 ? "bg-destructive" : v >= 75 ? "bg-warning" : "bg-primary";
   const text = v >= 90 ? "text-destructive" : v >= 75 ? "text-warning" : "text-foreground";
+  const tileTone = known ? (v >= 90 ? "tone-destructive" : v >= 75 ? "tone-warning" : "tone-primary") : "tone-muted";
   return (
-    <div className="min-w-0 px-3 py-2.5">
+    <div className={`stat-tile min-w-0 px-3.5 py-3 ${tileTone}`}>
       <div className="flex items-center gap-1.5 text-muted-foreground">
-        <Icon className="h-3.5 w-3.5 shrink-0 text-primary" />
+        <Icon className="h-3.5 w-3.5 shrink-0 text-[color:var(--tile-tone)]" />
         <span className="mono truncate text-micro font-medium">{label}</span>
       </div>
-      <div className={`mt-1.5 font-display text-xl leading-none tabular-nums ${known ? text : "text-muted-foreground"}`}>
+      <div className={`mt-1.5 font-display text-[1.1rem] leading-none tabular-nums ${known ? text : "text-muted-foreground"}`}>
         {known ? <><SmoothNumber value={v} format={(n) => String(Math.round(n))} />%</> : "—"}
       </div>
       <div className="mt-2 h-[5px] w-full overflow-hidden rounded-full bg-background/70">
@@ -158,12 +164,14 @@ export function NodeMonitorCard({ row, beat, bench, xrayVersion, assignedUsers, 
           icon={Timer}
           title={rtt != null ? `${rtt} ms` : bench?.rtt ? "n/a" : "—"}
           caption="Latency"
+          tileTone={rtt == null ? "tone-muted" : rtt < 80 ? "tone-success" : rtt < 180 ? "tone-info" : "tone-warning"}
           tone={rtt == null ? "text-muted-foreground" : rtt < 80 ? "text-success" : rtt < 180 ? "text-foreground" : "text-warning"}
         />
         <Tile
           icon={Heart}
           title={quality ? `${quality.score} · ${quality.grade}` : "—"}
           caption="Health score"
+          tileTone={quality ? (quality.score >= 80 ? "tone-success" : quality.score >= 55 ? "tone-info" : "tone-warning") : "tone-muted"}
           tone={quality ? (quality.score >= 80 ? "text-success" : quality.score >= 55 ? "text-foreground" : "text-warning") : "text-muted-foreground"}
         />
       </div>
@@ -171,7 +179,7 @@ export function NodeMonitorCard({ row, beat, bench, xrayVersion, assignedUsers, 
       {/* ---- resource meters ------------------------------------------------ */}
       {/* Uptime is not repeated here — the agent tile above already shows
           "Started … ago". */}
-      <div className="mx-4 mb-3 grid grid-cols-2 divide-border/50 rounded-xl border border-border/50 bg-muted/10 sm:grid-cols-3 sm:divide-x">
+      <div className="mx-4 mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
         <Meter label="CPU" value={cpu} icon={Cpu} sub={beat?.cores ? `${beat.cores} core${beat.cores > 1 ? "s" : ""}` : undefined} />
         <Meter label="RAM" value={ram} icon={Activity} sub={ramTotal > 0 ? `${formatBytes(ramUsed)} / ${formatBytes(ramTotal)}` : undefined} />
         <Meter label="Disk" value={disk} icon={HardDrive} sub={diskTotal > 0 ? `${formatBytes(diskUsed)} / ${formatBytes(diskTotal)}` : undefined} />
@@ -179,13 +187,13 @@ export function NodeMonitorCard({ row, beat, bench, xrayVersion, assignedUsers, 
 
       {/* ---- users + benchmark ---------------------------------------------- */}
       <div className="mx-4 mb-3 grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-border/50 bg-muted/15 px-3 py-3">
+        <div className="tone-info stat-tile flex items-center justify-between gap-3 px-3.5 py-3">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-muted-foreground">
-              <Users className="h-3.5 w-3.5 shrink-0 text-primary" />
+              <Users className="h-3.5 w-3.5 shrink-0 text-[color:var(--tile-tone)]" />
               <span className="mono truncate text-micro font-medium">Users</span>
             </div>
-            <div className="mt-1 font-display text-xl leading-none tabular-nums text-foreground">
+            <div className="mt-1 font-display text-[1.1rem] leading-none tabular-nums text-foreground">
               {assignedUsers != null ? `${active} / ${assignedUsers}` : active}
             </div>
             <div className="mono mt-1 truncate text-micro text-muted-foreground">Connected / assigned</div>
@@ -200,8 +208,8 @@ export function NodeMonitorCard({ row, beat, bench, xrayVersion, assignedUsers, 
           </div>
         </div>
 
-        <div className="flex items-center gap-3 rounded-xl border border-border/50 bg-muted/15 px-3 py-3">
-          <Gauge className="h-4 w-4 shrink-0 text-primary" />
+        <div className={`${capacity ? "tone-success" : "tone-muted"} stat-tile flex items-center gap-3 px-3.5 py-3`}>
+          <Gauge className="h-4 w-4 shrink-0 text-[color:var(--tile-tone)]" />
           <div className="min-w-0 flex-1">
             <div className="text-micro font-medium text-muted-foreground">Benchmark</div>
             <div className={`truncate font-display text-base leading-tight ${capacity ? "text-foreground" : "text-muted-foreground"}`}>

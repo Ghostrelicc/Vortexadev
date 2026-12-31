@@ -20,8 +20,8 @@ export function RouteProgress() {
         show ? "opacity-100" : "opacity-0",
       )}
     >
-      <div className="relative h-full w-full bg-background/20 backdrop-blur-sm">
-        <div className="absolute inset-y-0 -left-1/3 w-1/3 bg-primary rounded-full animate-[route-progress_1.2s_cubic-bezier(.4,0,.2,1)_infinite] shadow-[0_0_15px_var(--color-primary)]" />
+      <div className="relative h-full w-full">
+        <div className="absolute inset-y-0 -left-1/3 w-1/3 rounded-full bg-primary animate-[route-progress_1.2s_cubic-bezier(.4,0,.2,1)_infinite]" />
       </div>
       <style>{`
         @keyframes route-progress {

@@ -294,17 +294,47 @@ const TONE_MAP: Record<string, { text: string; border: string; bg: string }> = {
   sky:     { text: "text-primary", border: "border-primary/30", bg: "bg-primary/5" },
   cyan:    { text: "text-primary", border: "border-primary/30", bg: "bg-primary/5" },
 };
+/** Wallet tile tone → stat-tile tone class (dashboard design language). */
+function heroTone(tone: keyof typeof TONE_MAP): "primary" | "success" | "warning" | "destructive" | "info" {
+  switch (tone) {
+    case "emerald":
+    case "indigo":
+      return "success";
+    case "amber":
+      return "warning";
+    case "fuchsia":
+    case "pink":
+      return "info";
+    default:
+      return "primary";
+  }
+}
+
 function HeroGroup({ Icon, title, tone, tiles }: {
   Icon: any; title: string; tone: keyof typeof TONE_MAP;
   tiles: { Icon: any; label: string; value: string }[];
 }) {
   const t = TONE_MAP[tone];
+  const tileTone = heroTone(tone);
   return (
     <div className="space-y-4">
       <SectionRule label={title} />
       <div className="grid gap-3 sm:grid-cols-3">
         {tiles.map((tile, i) => (
-          <StatCard key={i} icon={tile.Icon} label={tile.label} value={tile.value} className={t.text} />
+          <div key={i} className={`tone-${tileTone} stat-tile flex min-w-0 flex-col gap-2 p-4`}>
+            <div className="flex items-center gap-2">
+              <span
+                aria-hidden
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[color-mix(in_oklab,var(--tile-tone)_22%,transparent)] bg-[color-mix(in_oklab,var(--tile-tone)_12%,transparent)]"
+              >
+                <tile.Icon className="h-4 w-4 text-[color:var(--tile-tone)]" />
+              </span>
+              <span className="truncate text-xs font-medium text-muted-foreground">{tile.label}</span>
+            </div>
+            <div className="truncate font-mono text-[1.4rem] font-semibold leading-none tabular-nums text-foreground">
+              {tile.value}
+            </div>
+          </div>
         ))}
       </div>
     </div>
@@ -313,14 +343,25 @@ function HeroGroup({ Icon, title, tone, tiles }: {
 
 function HeroTile({ Icon, label, value, tone }: { Icon: any; label: string; value: string; tone: string }) {
   return (
-    <StatCard icon={Icon} label={label} value={value} />
+    <div className="tone-primary stat-tile flex min-w-0 flex-col gap-2 p-4">
+      <div className="flex items-center gap-2">
+        <span
+          aria-hidden
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-[color-mix(in_oklab,var(--tile-tone)_11%,transparent)]"
+        >
+          <Icon className="h-3.5 w-3.5 text-[color:var(--tile-tone)]" />
+        </span>
+        <span className="truncate text-caption font-medium text-muted-foreground">{label}</span>
+      </div>
+      <div className="truncate font-mono text-[1.4rem] font-semibold leading-none tabular-nums text-foreground">{value}</div>
+    </div>
   );
 }
 
 function ComingSoon({ section }: { section: typeof SECTIONS[number] }) {
   const Icon = section.Icon;
   return (
-    <Card className="grid place-items-center gap-3 border-dashed border-border/50 bg-card/40 p-16 text-center backdrop-blur">
+    <Card className="grid place-items-center gap-3 border-dashed border-border/50 bg-card/40 p-16 text-center">
       <div className={`grid h-14 w-14 place-items-center rounded-2xl border border-border/60 ${section.tone}`}>
         <Icon className="h-7 w-7" />
       </div>
@@ -365,18 +406,25 @@ function SectionRail({ section, setSection }: {
                 const Icon = s.Icon;
                 const active = section === k;
                 return (
-                  <Button key={k} variant="ghost" aria-pressed={active} onClick={() => setSection(k)}
-                    className={`flex h-auto items-center gap-2 rounded-md px-3 py-2 text-left transition ${
+                  <button key={k} type="button" aria-pressed={active} onClick={() => setSection(k)}
+                    className={`group flex h-auto items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-all duration-150 ${
                       active
-                        ? "bg-primary/15 text-primary ring-1 ring-primary/30"
-                        : "text-muted-foreground hover:text-foreground"
+                        ? "border-primary/40 bg-primary/[0.08] text-primary"
+                        : "border-border/70 bg-card/40 text-muted-foreground hover:border-border hover:bg-muted/40 hover:text-foreground"
                     }`}>
-                    <Icon className={`h-3.5 w-3.5 ${active ? "" : s.tone}`} />
-                    <div className="min-w-0">
-                      <div className="text-caption font-semibold leading-tight">{s.label}</div>
-                    </div>
+                    <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg border transition-colors ${
+                      active
+                        ? "border-primary/30 bg-primary/15 text-primary"
+                        : `border-border/70 bg-muted/40 ${s.tone}`
+                    }`}>
+                      <Icon className="h-3.5 w-3.5" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-caption font-semibold leading-tight">{s.label}</span>
+                      <span className="block truncate text-micro font-normal text-muted-foreground/80">{s.sub}</span>
+                    </span>
                     {!s.live && <Badge variant="outline" className="ml-1 text-micro">Soon</Badge>}
-                  </Button>
+                  </button>
                 );
               })}
             </div>

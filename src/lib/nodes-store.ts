@@ -927,7 +927,7 @@ function isBlankValue(v: unknown): boolean {
  * canonical rows and applies only the keys it was given, and refuses to blank
  * an admin-owned field.
  */
-export function patchNode(id: string, patch: Partial<NodeRow>): NodeRow[] {
+export function patchNode(id: string, patch: Partial<NodeRow>, opts?: { adminEdit?: boolean }): NodeRow[] {
   const rows = listNodes();
   const idx = rows.findIndex((r) => r.id === id);
   if (idx < 0) return rows;
@@ -935,12 +935,15 @@ export function patchNode(id: string, patch: Partial<NodeRow>): NodeRow[] {
   const clean: Partial<NodeRow> = {};
   for (const [k, v] of Object.entries(patch) as Array<[keyof NodeRow, unknown]>) {
     if (k === "id" || k === "uuid") continue;
-    if ((ADMIN_OWNED_FIELDS as readonly string[]).includes(k as string)
+    // Admin edits may deliberately clear a field (detach provider, remove plan).
+    if (!opts?.adminEdit
+        && (ADMIN_OWNED_FIELDS as readonly string[]).includes(k as string)
         && isBlankValue(v) && !isBlankValue(cur[k])) continue;
     (clean as Record<string, unknown>)[k as string] = v;
   }
   if (!Object.keys(clean).length) return rows;
-  const next = { ...cur, ...clean };
+  let next = { ...cur, ...clean };
+  if (opts?.adminEdit) next = { ...next, adminEditedAt: Date.now() };
   if (JSON.stringify(next) === JSON.stringify(cur)) return rows;
   rows[idx] = next;
   write(rows);
@@ -1250,8 +1253,9 @@ export function nodeAcceptsProtocol(
   explicit = false,
 ): boolean {
   if (!row) return false;
-  // ZIVPN is never inherited from the node's generic protocol list.
-  if (svc === "zivpn") return explicit || (row.protocols?.includes("zivpn") ?? false);
+  // ZIVPN is never inherited from the node's generic protocol list: it lives
+  // only on nodes the account is explicitly assigned to (node-sync.server.ts).
+  if (svc === "zivpn") return explicit;
   if (explicit) return true;
   const list = row.protocols?.length ? row.protocols : (["ssh", "xray", "zivpn"] as NodeProtocol[]);
   return list.includes(svc);

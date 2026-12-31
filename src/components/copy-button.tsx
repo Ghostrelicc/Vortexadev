@@ -85,7 +85,7 @@ export function CopyButton({
       {showIcon && <Icon className={cn("h-3.5 w-3.5 transition-transform", !iconOnly && "mr-1.5", copied && "scale-110")} />}
       {!iconOnly && <span>{copied ? copiedLabel : label}</span>}
       {iconOnly && copied && (
-        <span className="pointer-events-none absolute -top-7 left-1/2 z-30 -translate-x-1/2 rounded-md border border-success/40 bg-success/15 px-1.5 py-0.5 text-xs font-medium text-success shadow-sm">
+        <span className="pointer-events-none absolute -top-7 left-1/2 z-30 -translate-x-1/2 rounded-md border border-success/40 bg-success/15 px-1.5 py-0.5 text-xs font-medium text-success">
           {copiedLabel}
         </span>
       )}

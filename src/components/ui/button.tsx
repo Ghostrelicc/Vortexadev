@@ -9,7 +9,7 @@ const buttonVariants = cva(
   [
     "relative inline-flex items-center justify-center gap-2 whitespace-nowrap select-none",
     "rounded-md text-body-sm font-semibold cursor-pointer motion-safe:active:translate-y-px",
-    "transition-[color,background-color,border-color,box-shadow,filter] duration-150 ease-out",
+    "transition-[color,background-color,border-color,filter] duration-150 ease-out",
     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
     "disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed",
     "[&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
@@ -18,23 +18,23 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          "bg-primary text-primary-foreground shadow-sm hover:brightness-105",
-        destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90 shadow-sm",
+          "bg-primary text-primary-foreground hover:bg-primary/90",
+        destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90",
         outline:
-          "border border-input/80 bg-card-elevated/65 text-foreground shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] hover:border-border hover:bg-accent/80 hover:text-accent-foreground",
+          "border border-input/80 bg-card-elevated/65 text-foreground hover:border-border hover:bg-accent/80 hover:text-accent-foreground",
         secondary: "border border-border/60 bg-secondary/80 text-secondary-foreground hover:bg-secondary",
         ghost: "hover:bg-accent/70 hover:text-accent-foreground",
         link: "text-primary underline-offset-4 hover:underline",
-        success: "bg-success text-success-foreground hover:bg-success/90 shadow-sm",
-        warning: "bg-warning text-warning-foreground hover:bg-warning/90 shadow-sm",
+        success: "bg-success text-success-foreground hover:bg-success/90",
+        warning: "bg-warning text-warning-foreground hover:bg-warning/90",
       },
       size: {
-        default: "h-9 px-4 py-2",
-        sm: "h-8 rounded-md px-3 text-xs",
-        lg: "h-11 rounded-md px-8 text-base",
-        xl: "h-12 rounded-lg px-10 text-base",
-        icon: "h-9 w-9",
-        "icon-sm": "h-8 w-8 rounded-md",
+        default: "h-8 px-3.5 py-1.5 text-body-sm",
+        sm: "h-7 rounded-md px-2.5 text-caption",
+        lg: "h-9 rounded-md px-7 text-body",
+        xl: "h-10 rounded-lg px-9 text-body",
+        icon: "h-8 w-8",
+        "icon-sm": "h-7 w-7 rounded-md",
       },
     },
     defaultVariants: {

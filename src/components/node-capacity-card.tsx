@@ -129,7 +129,7 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
                     <div className="flex items-center gap-2 text-caption font-medium text-muted-foreground">
                         <Zap className="h-3 w-3" /> Usable Throughput
                     </div>
-                    <div className="font-display text-xl font-bold tabular-nums text-foreground">
+                    <div className="font-display text-[1.1rem] font-bold tabular-nums text-foreground">
                         {fmtMbps(bench.capacity.usableMbps)}
                     </div>
                     <div className="text-micro text-muted-foreground/60 font-medium">
@@ -140,7 +140,7 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
                     <div className="flex items-center gap-2 text-caption font-medium text-muted-foreground">
                         <TrendingUp className="h-3 w-3" /> Monthly Ceiling
                     </div>
-                    <div className="font-display text-xl font-bold tabular-nums text-foreground">
+                    <div className="font-display text-[1.1rem] font-bold tabular-nums text-foreground">
                         {bench.capacity.monthlyTiB} TiB <span className="text-sm text-muted-foreground/60">/ mo</span>
                     </div>
                     <div className="text-micro text-muted-foreground/60 font-medium">
@@ -151,7 +151,7 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
                     <div className="flex items-center gap-2 text-caption font-medium text-muted-foreground">
                         <Users className="h-3 w-3" /> Estimated Users
                     </div>
-                    <div className="font-display text-xl font-bold tabular-nums text-foreground">
+                    <div className="font-display text-[1.1rem] font-bold tabular-nums text-foreground">
                         ≈ {bench.capacity.concurrentUsers}
                     </div>
                     <div className="text-micro text-muted-foreground/60 font-medium">
@@ -214,7 +214,7 @@ export function NodeCapacityCard({ row }: { row: NodeRow }) {
                     className={cn(
                         "px-3 py-1 text-micro font-medium rounded-md border transition-colors",
                         preset === p 
-                            ? "bg-primary border-primary text-primary-foreground shadow-sm" 
+                            ? "bg-primary border-primary text-primary-foreground"
                             : "bg-muted/20 border-border/50 text-muted-foreground hover:border-border hover:bg-muted/30"
                     )}
                 >
@@ -266,7 +266,7 @@ function Metric({ icon: Icon, label, value, sub, accent }: {
       <div className="flex items-center gap-2 text-micro font-medium text-muted-foreground/70">
         <Icon className="h-3 w-3" /> {label}
       </div>
-      <div className={cn("mt-2 font-display text-2xl font-bold tabular-nums", accent ?? "text-foreground")}>
+      <div className={cn("mt-2 font-display text-[1.4rem] font-bold tabular-nums", accent ?? "text-foreground")}>
         {value}
       </div>
       {sub && <div className="mt-1 text-micro font-medium text-muted-foreground/50 truncate">{sub}</div>}

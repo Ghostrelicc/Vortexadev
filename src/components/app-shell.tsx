@@ -757,7 +757,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         aria-hidden={!desktopNav && !open}
         inert={!desktopNav && !open}
         className={cn(
-          "fixed inset-y-0 z-40 flex flex-col bg-sidebar transition-[width,transform]",
+          "app-sidebar fixed inset-y-0 z-40 flex flex-col bg-sidebar transition-[width,transform]",
           dir === "rtl" ? "right-0 border-l" : "left-0 border-r",
           collapsed ? "lg:w-[64px] w-[244px]" : "w-[244px]",
           " border-sidebar-border/70 text-sidebar-foreground transition-transform duration-250 ease-in-out lg:translate-x-0",
@@ -766,8 +766,8 @@ export function AppShell({ children }: { children: ReactNode }) {
       >
         {/* Brand */}
         <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-sidebar-border px-4">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-sidebar-border bg-[#07070d]">
-            <img src={brand.logoUrl} alt="" className="h-full w-full object-contain p-1" />
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-black">
+            <img src={brand.logoUrl} alt="" className="h-full w-full object-contain p-0.5" />
           </div>
           <div className={cn("min-w-0 leading-tight", collapsed && "lg:hidden")}>
             <div className="truncate font-display text-subtitle font-semibold tracking-tight text-foreground">{brand.name}</div>
@@ -786,10 +786,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
 
         {/* Navigation — flat sections, no accordion */}
-        <nav aria-label={t("Main navigation")} className="sidebar-nav flex-1 space-y-3 overflow-y-auto px-3 pb-7 pt-4">
+        <nav aria-label={t("Main navigation")} className="sidebar-nav flex-1 space-y-4 overflow-y-auto px-3 pb-5 pt-5">
           {visibleGroups.map((g) => (
             <div key={g.label} className="space-y-1">
-              <div className={cn("px-2.5 pb-1.5 text-caption font-medium text-muted-foreground/80", collapsed && "lg:hidden")}>{t(g.label === "Overview" ? "Workspace" : g.label)}</div>
+              <div className={cn("px-2.5 pb-1 text-micro font-semibold uppercase tracking-widest text-muted-foreground/75", collapsed && "lg:hidden")}>
+                {t(g.label === "Overview" ? "Workspace" : g.label)}
+              </div>
               <div className="flex flex-col gap-0.5">
                 {g.items.map((item) => {
                   const isActive = active(item.to);
@@ -802,12 +804,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                       aria-label={collapsed ? item.label : undefined}
                       title={collapsed ? item.label : undefined}
                       className={cn(
-                        "group relative flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-body-sm leading-5 transition-all duration-150",
+                        "group relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-body-sm leading-5 transition-all duration-150",
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
                         collapsed && "lg:justify-center lg:px-0",
                         isActive
-                          ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
-                          : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
+                          ? "sidebar-active font-semibold text-primary"
+                          : "text-sidebar-foreground/90 hover:bg-sidebar-accent/80 hover:text-foreground",
                       )}
                     >
                       {isActive && (
@@ -836,9 +838,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
 
         {/* User */}
-        <div className="shrink-0 border-t border-sidebar-border/70 px-3 py-3">
-          <div className={cn("flex items-center gap-2.5 rounded-lg border border-sidebar-border bg-sidebar-accent/30 p-2", collapsed && "lg:flex-col lg:border-transparent lg:bg-transparent lg:p-0")}>
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary/10 text-xs font-semibold text-primary">
+        <div className="shrink-0 px-3 py-3">
+          <div className={cn("flex items-center gap-2.5 rounded-xl border border-sidebar-border/60 bg-sidebar-accent/20 p-2", collapsed && "lg:flex-col lg:border-transparent lg:bg-transparent lg:p-0")}>
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-primary/25 bg-primary/15 text-xs font-semibold text-primary">
               {(me?.username ?? "A").slice(0, 1).toUpperCase()}
             </div>
             <div className={cn("min-w-0 flex-1", collapsed && "lg:hidden")}>
@@ -861,7 +863,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {open && (
         <div
           aria-hidden="true"
-          className="fixed inset-0 z-30 bg-background/60 backdrop-blur-xs lg:hidden animate-in fade-in-0 duration-200"
+          className="fixed inset-0 z-30 bg-background/70 lg:hidden animate-in fade-in-0 duration-200"
           onClick={() => setOpen(false)}
         />
       )}
@@ -1012,7 +1014,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <nav
           aria-label={t("Primary")}
           data-mobile-nav
-          className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-border bg-sidebar/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
+          className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-border bg-sidebar pb-[env(safe-area-inset-bottom)] lg:hidden"
         >
           {[
             { to: "/", label: t("Overview"), icon: LayoutDashboard },
@@ -1027,8 +1029,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                 to={item.to}
                 aria-current={isActive ? "page" : undefined}
                 className={cn(
-                  "flex flex-col items-center gap-1 py-2.5 text-micro font-medium",
-                  isActive ? "text-primary" : "text-muted-foreground hover:text-foreground",
+                  "flex flex-col items-center gap-1 rounded-[5px] py-2.5 text-micro font-medium",
+                  isActive ? "sidebar-active text-primary" : "text-muted-foreground hover:text-foreground",
                 )}
               >
                 <item.icon className="h-4 w-4" />

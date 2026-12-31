@@ -48,7 +48,7 @@ export function NodeNicSpeedCard({ nics, nodeLabel }: { nics: NicStat[]; nodeLab
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Wifi className="h-3.5 w-3.5" /> Combined now
           </div>
-          <div className="mt-1 font-display text-xl tabular-nums text-destructive">{fmtBps(totalBps)}</div>
+          <div className="mt-1 font-display text-[1.1rem] tabular-nums text-destructive">{fmtBps(totalBps)}</div>
           <div className="mono mt-0.5 text-caption text-muted-foreground">
             {linkMbps ? `link ${fmtLink(linkMbps)}` : "link speed not reported"}
           </div>
@@ -57,13 +57,13 @@ export function NodeNicSpeedCard({ nics, nodeLabel }: { nics: NicStat[]; nodeLab
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Download className="h-3.5 w-3.5" /> Download rate
           </div>
-          <div className="mt-1 font-display text-xl tabular-nums text-primary">{fmtBps(rxBps)}</div>
+          <div className="mt-1 font-display text-[1.1rem] tabular-nums text-primary">{fmtBps(rxBps)}</div>
         </div>
         <div className="rounded-lg border border-border/60 bg-muted/10 p-3">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Upload className="h-3.5 w-3.5" /> Upload rate
           </div>
-          <div className="mt-1 font-display text-xl tabular-nums text-destructive">{fmtBps(txBps)}</div>
+          <div className="mt-1 font-display text-[1.1rem] tabular-nums text-destructive">{fmtBps(txBps)}</div>
         </div>
       </div>
 

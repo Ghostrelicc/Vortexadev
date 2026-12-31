@@ -261,7 +261,7 @@ function LivePage() {
                           {a.node.tag ? ` · ${a.node.tag}` : ""}
                         </div>
                         <div className="mt-2 flex items-baseline gap-2">
-                          <StatValue className="text-2xl">
+                          <StatValue className="text-[1.5rem]">
                             <SmoothText>{String(a.users.size)}</SmoothText>
                           </StatValue>
                           <span className="stat-label">online</span>

@@ -2,6 +2,18 @@
 
 Stable releases are available on [GitHub](https://github.com/Ghostrelicc/Vortexadev/releases).
 
+## v1.6.2 - Midnight Indigo console polish and ZiVPN fixes
+
+### Panel
+- Midnight Indigo visual system across the console: matte flat surfaces without gradient, sheen or blur chrome, shared border-contrast tokens, a consistent type scale, light/dark parity, reduced-motion and RTL support.
+- Server cards rebuilt: country flag in a fixed 4:3 frame, a single seven-cell metric strip (CPU, RAM, Disk, Users, Traffic, Live NIC, Uptime), status-tinted offline and maintenance states, inline warning strips, and per-interface live NIC rates.
+- Providers can attach existing nodes and edit provider/plan assignment from the node dialog.
+- Activity-log and wallet-log tables align their columns consistently.
+- ZiVPN fixes: trial accounts send their generated UDP password and keep Xray-plane limits zeroed; bulk creation from a plan no longer reintroduces limits on ZiVPN accounts; node delivery and counting treat ZiVPN as explicit-assignment only, matching the server pusher; connection-profile gap explanations recognize ZiVPN nodes.
+
+### Updating
+Back up and update the panel with `reignovax update --stable`. No node update is required (nodes stay on 3.15.0).
+
 ## v1.6.1 - Transport parity, plan-driven account creation, notification inbox
 
 ### Panel

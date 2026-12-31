@@ -4,6 +4,7 @@ import { Layers, Pencil } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { SectionCard } from "@/components/patterns/section-card";
 import { Badge } from "@/components/ui/badge";
+import { ProtocolBadge } from "@/components/ui/protocol-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -69,7 +70,9 @@ export function BuiltinConfigsCard({ row, global = false }: { row: NodeRow; glob
       <div className="space-y-4">
         {protos.map((p) => (
           <div key={p} className="space-y-1.5">
-            <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{p.toUpperCase()}</div>
+            <div className="flex items-center gap-2">
+              <ProtocolBadge protocol={p} size="sm" />
+            </div>
             <div className="grid gap-2 xl:grid-cols-2">
               {slots.filter((s) => s.proto === p).map((s) => {
                 const address = getSlotDomain(scope, s.proto as Proto, slotNet(s), slotSec(s));

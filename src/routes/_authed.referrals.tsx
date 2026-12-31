@@ -271,7 +271,7 @@ function ReferralsPage() {
 
 
       {/* Search + tabs */}
-      <Card className="border-border/60 bg-card/70 backdrop-blur">
+      <Card>
         <CardHeader className="pb-2">
           <div className="flex flex-wrap items-center gap-3">
             <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)}>
@@ -496,7 +496,7 @@ function ReferredDialog({ open, onOpenChange, referrer, name, list }: {
         ) : (
           <div className="max-h-[65vh] space-y-3 overflow-y-auto pr-1">
             {list.map((u) => (
-              <div key={u.telegramId} className="rounded-lg border border-border/60 bg-card/60 p-3">
+              <div key={u.telegramId} className="rounded-lg border border-border/60 bg-muted/25 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <UserCell tgId={u.telegramId} name={u.telegramName} />
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -664,7 +664,7 @@ function BotRewardsEditor({ program }: { program: React.ReactNode }) {
     (e: React.ChangeEvent<HTMLInputElement>) => fn(Number(e.target.value) || 0);
 
   return (
-    <Card className="border-border/60 bg-card/70 backdrop-blur">
+    <Card>
       <CardHeader>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -770,7 +770,7 @@ function BotRewardsEditor({ program }: { program: React.ReactNode }) {
               No milestones. Add one to gift a plan (or extra points/top-up) at e.g. 10 referrals.
             </div>
           ) : rr.milestones.map((m, i) => (
-            <div key={i} className="rounded-md border border-border/60 p-3 space-y-3 bg-card/60">
+            <div key={i} className="rounded-md border border-border/60 bg-muted/25 p-3 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="text-xs font-medium text-muted-foreground">Milestone #{i + 1}</div>
                 <Button variant="ghost" size="sm" onClick={() => rmMilestone(i)}>

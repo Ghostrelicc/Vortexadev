@@ -386,7 +386,7 @@ function RootDomainCard({
   };
 
   return (
-    <Card className="p-4 bg-card/60 backdrop-blur border-border/60">
+    <Card className="p-4">
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-2xl"><CountryFlag code={node.country} /></span>
         <div className="min-w-0 flex-1">
@@ -1200,7 +1200,7 @@ function HostCard({
   };
 
   return (
-    <Card className="p-4 bg-card/60 backdrop-blur border-border/60 space-y-4">
+    <Card className="p-4 space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xl"><CountryFlag code={node.country} /></span>
         <div className="min-w-0 flex-1">

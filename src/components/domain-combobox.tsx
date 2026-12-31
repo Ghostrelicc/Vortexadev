@@ -61,7 +61,7 @@ export function DomainCombobox({
       {open && filtered.length > 0 && (
         <div
           role="listbox"
-          className="absolute left-0 right-0 z-50 mt-1 max-h-64 overflow-auto rounded-md border border-border bg-popover p-1 shadow-lg"
+          className="absolute left-0 right-0 z-50 mt-1 max-h-64 overflow-auto rounded-md border border-border bg-popover p-1 shadow-[var(--elevation-2)]"
           onMouseDown={() => {
             if (blurTimer.current) clearTimeout(blurTimer.current);
           }}

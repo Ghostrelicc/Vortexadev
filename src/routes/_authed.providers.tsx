@@ -16,7 +16,7 @@ import { CardHeaderRow } from "@/components/patterns/card-header";
 import { EmptyState } from "@/components/patterns/empty-state";
 import { PageBody, PageHeader, GRID_3 } from "@/components/patterns/page";
 
-import { listNodes, upsertNode, patchNode, cityLabel, type NodeRow } from "@/lib/nodes-store";
+import { listNodes, patchNode, cityLabel, type NodeRow } from "@/lib/nodes-store";
 import {
   listProviders, saveProvider, deleteProvider, providerId as newProviderId, planId as newPlanId,
   fallbackLogo, fallbackLogoAlt, planSpecSummary, monthlyCostForNode, currentMonthTotal, allTimeSpent, historyByMonth,
@@ -80,9 +80,11 @@ function ProvidersPage() {
 
   const confirmDetach = (clearStats: boolean) => {
     if (!detachTarget) return;
-    const patch: NodeRow = { ...detachTarget, providerId: undefined, providerPlanId: undefined };
-    if (clearStats) patch.billingStartAt = undefined;
-    upsertNode(patch);
+    patchNode(detachTarget.id, {
+      providerId: undefined,
+      providerPlanId: undefined,
+      ...(clearStats ? { billingStartAt: undefined } : {}),
+    }, { adminEdit: true });
     setDetachTarget(null);
     refresh();
     toast.success(clearStats ? `Detached ${detachTarget.id} · stats cleared` : `Detached ${detachTarget.id} · history kept`, { important: true });
@@ -202,6 +204,15 @@ function ProvidersPage() {
                     })}
                   </div>
                 )}
+                {p.plans.length === 0 && (
+                  <AttachNodePicker
+                    rows={rows}
+                    providerId={p.id}
+                    planId=""
+                    onAttached={refresh}
+                    placeholder="Attach existing node…"
+                  />
+                )}
               </div>
             );
           })}
@@ -285,10 +296,11 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
   const [notes, setNotes] = useState("");
   const [plans, setPlans] = useState<InfraPlan[]>([]);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
-  const existingNodes = listNodes();
+  const [existingNodes, setExistingNodes] = useState<NodeRow[]>([]);
 
   useEffect(() => {
     if (!open) return;
+    setExistingNodes(listNodes());
     setName(editing?.name ?? "");
     setUrl(editing?.url ?? "");
     setLogoUrl(editing?.logoUrl ?? "");
@@ -337,7 +349,7 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
     }
     saveProvider(row);
     for (const { node, planId } of moves) {
-      patchNode(node.id, { providerId: row.id, providerPlanId: planId, billingStartAt: node.billingStartAt ?? Date.now() });
+      patchNode(node.id, { providerId: row.id, providerPlanId: planId, billingStartAt: node.billingStartAt ?? Date.now() }, { adminEdit: true });
     }
     onSaved();
     onOpenChange(false);
@@ -454,22 +466,23 @@ function ProviderDialog({ open, onOpenChange, editing, onSaved }: {
   );
 }
 
-function AttachNodePicker({ rows, providerId, planId, onAttached }: {
+function AttachNodePicker({ rows, providerId, planId, onAttached, placeholder }: {
   rows: NodeRow[];
   providerId: string;
   planId: string;
   onAttached: () => void;
+  placeholder?: string;
 }) {
   const [pick, setPick] = useState<string>("");
-  // Any node not currently on THIS plan is attachable — attaching moves it here.
-  const candidates = rows.filter((n) => !(n.providerId === providerId && n.providerPlanId === planId));
+  // Any node not currently on THIS provider+plan is attachable — attaching moves it here.
+  const candidates = rows.filter((n) => !(n.providerId === providerId && (n.providerPlanId || "") === (planId || "")));
   if (candidates.length === 0) return null;
   return (
     <div className="mt-2 flex items-center gap-1.5">
       <Link2 className="h-3 w-3 text-muted-foreground" />
       <Select value={pick} onValueChange={setPick}>
         <SelectTrigger className="h-7 flex-1 text-xs">
-          <SelectValue placeholder="Attach existing node…" />
+          <SelectValue placeholder={placeholder ?? "Attach existing node…"} />
         </SelectTrigger>
         <SelectContent>
           {candidates.map((n) => (
@@ -490,12 +503,12 @@ function AttachNodePicker({ rows, providerId, planId, onAttached }: {
           if (!node) return;
           patchNode(node.id, {
             providerId,
-            providerPlanId: planId,
+            providerPlanId: planId || undefined,
             billingStartAt: node.billingStartAt ?? Date.now(),
-          });
+          }, { adminEdit: true });
           setPick("");
           onAttached();
-          toast.success(`Attached ${node.id} · price updated`, { important: true });
+          toast.success(`Attached ${node.id}${planId ? " · price updated" : ""}`, { important: true });
 
         }}
       >
