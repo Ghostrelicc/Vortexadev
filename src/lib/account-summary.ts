@@ -59,11 +59,6 @@ export function buildAccountSummary(
       ", ",
     ) || "—";
   const isZivpn = a.protocol === "zivpn";
-  const zProfile = isZivpn ? profiles[0] : undefined;
-  // The ZiVPN app dials the 6000-19999 UDP range and speaks the bundled
-  // daemon's built-in Salamander key; config.json's obfs field is ignored.
-  const zRange = zProfile?.portRange || "6000-19999";
-  const zObfs = zProfile?.obfs || "hu``hqb`c";
   const isSsh = a.protocol === "ssh";
   const ipLimitLabel = `${a.online ?? 0}/${a.ipLimit ? a.ipLimit : "∞"} IPs`;
 
@@ -77,8 +72,10 @@ export function buildAccountSummary(
 
   const serverLines = isSsh && sshNodeBlocks.length ? sshNodeBlocks : [pad("Host", host)];
 
+  // The ZiVPN app only asks for the server host and the account password;
+  // its hop range and built-in obfs are handled by the app itself.
   const accessLines = isZivpn
-    ? [pad("Protocol", "ZiVPN UDP"), pad("Port range", zRange), pad("Obfs", zObfs)]
+    ? [pad("Protocol", "ZiVPN UDP")]
     : [
         pad("Protocol", PROTOCOL_LABELS[a.protocol]),
         pad("TLS ports", isSsh ? SSH_TLS_PORTS.join(", ") : tlsPorts),
@@ -91,7 +88,7 @@ export function buildAccountSummary(
     "▸ Account Info",
     `┌${line}`,
     pad("Username", login),
-    a.password ? pad(isZivpn ? "UDP password" : "Password", a.password) : "",
+    a.password ? pad("Password", a.password) : "",
     // UUIDs are Xray-only credentials — SSH / ZiVPN accounts don't use them.
     isXrayProto(a.protocol) && a.accountUuid ? pad("Account UUID", a.accountUuid) : "",
     isXrayProto(a.protocol) && a.uuid ? pad("Xray UUID", a.uuid) : "",

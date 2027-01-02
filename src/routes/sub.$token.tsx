@@ -45,8 +45,6 @@ type Profile = {
   cdn?: string;
   mode?: string;
   path?: string;
-  portRange?: string;
-  obfs?: string;
 };
 
 type Location = { nodeId: string; node: string; country: string; countryName: string; flag: string; city: string };
@@ -89,7 +87,7 @@ type Subscription = Stats & {
 };
 
 const protocolNames: Record<string, string> = {
-  vless: "VLESS", vmess: "VMess", trojan: "Trojan", ssh: "SSH", zivpn: "ZIVPN",
+  vless: "VLESS", vmess: "VMess", trojan: "Trojan", ssh: "SSH", zivpn: "ZiVPN",
   wireguard: "WireGuard", amneziawg: "AmneziaWG", mtproto: "Telegram proxy",
 };
 const networkNames: Record<string, string> = {
@@ -239,7 +237,7 @@ function Overview({ data, stats, name, servers, contactUrl }: { data: Subscripti
   const active = stats.status === "active" || stats.status === "trial";
   const status = active ? (stats.online ? "Connected" : stats.status === "trial" ? "Trial active" : "Active") : stats.status || "Unavailable";
   const metered = data.protocol !== "zivpn";
-  const capped = stats.quotaBytes > 0;
+  const capped = metered && stats.quotaBytes > 0;
   const remaining = Math.max(0, stats.quotaBytes - stats.usedBytes);
   const share = capped ? Math.min(100, Math.max(0, (stats.usedBytes / stats.quotaBytes) * 100)) : 0;
   const expiresMs = Date.parse(data.expiresAt);
@@ -248,43 +246,53 @@ function Overview({ data, stats, name, servers, contactUrl }: { data: Subscripti
   const expiringSoon = !expired && Number.isFinite(expiresMs) && expiresMs - now <= 3 * 86_400_000;
   const quotaReached = capped && stats.usedBytes >= stats.quotaBytes;
   const ipFull = stats.ipLimit > 0 && (stats.onlineIps || 0) >= stats.ipLimit;
+  const title = data.subscriptionName || data.username;
+  const dialLabel = metered
+    ? (capped ? share + "% of plan used" : "Unlimited data")
+    : servers + (servers === 1 ? " assigned server" : " assigned servers");
 
   return <section className="signal-hero" aria-labelledby="subscription-title">
-    <div className="signal-hero-content">
-      <div className="signal-hero-meta"><span className="signal-status" data-active={active}><span />{status}</span><span>{data.planName || name}</span></div>
-      <h1 id="subscription-title">{BRAND_NAME}<br />subscription<span>.</span></h1>
-      <p><span>{data.subscriptionName || data.username}</span><span className="signal-divider" aria-hidden="true" /><span>{name} subscription</span></p>
-      {(expired || expiringSoon || quotaReached || ipFull) && <div className="signal-hero-alerts" role="status">
-        {expired && <span data-tone="danger"><AlertTriangle aria-hidden="true" />Expired {countdown?.text.replace("Expired ", "").replace(" ago", "")} ago</span>}
-        {expiringSoon && <span data-tone="warn"><Clock aria-hidden="true" />Expires in {countdown?.text.replace(" left", "")}</span>}
-        {quotaReached && <span data-tone="danger"><AlertTriangle aria-hidden="true" />Data allowance used up</span>}
-        {ipFull && <span data-tone="warn"><Wifi aria-hidden="true" />Device limit reached</span>}
-      </div>}
-      {(expired || expiringSoon || quotaReached) && contactUrl && <a className="signal-button signal-hero-cta" data-primary="true" href={contactUrl} target="_blank" rel="noreferrer">
-        <RefreshCw aria-hidden="true" />{expired || quotaReached ? "Renew / top up plan" : "Renew early"}<ArrowUpRight aria-hidden="true" />
-      </a>}
-    </div>
-    <div className="signal-orbit" aria-label={metered ? (capped ? share + "% of plan used" : "Unlimited data") : servers + " assigned servers"}>
-      <i className="signal-orbit-dot" aria-hidden="true" />
-      <div className="signal-orbit-dial">
-        {metered && capped
-          ? <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="54" /><circle cx="60" cy="60" r="54" pathLength="100" strokeDasharray={share + " 100"} /></svg>
-          : null}
-        <div><strong>{metered ? (capped ? Math.round(share) + "%" : "∞") : servers}</strong><span>{metered ? (capped ? "Data used" : "Unlimited data") : "Servers"}</span></div>
+    <div className="signal-hero-main">
+      <div className="signal-hero-copy">
+        <div className="signal-hero-meta">
+          <span className="signal-status" data-active={active}><span />{status}</span>
+          {data.planName ? <span>{data.planName}</span> : null}
+        </div>
+        <h1 id="subscription-title">{title}<span>.</span></h1>
+        <p><span>{name} subscription</span>{data.subscriptionName ? <><span className="signal-divider" aria-hidden="true" /><span>{data.username}</span></> : null}</p>
+        {(expired || expiringSoon || quotaReached || ipFull) && <div className="signal-hero-alerts" role="status">
+          {expired && <span data-tone="danger"><AlertTriangle aria-hidden="true" />Expired {countdown?.text.replace("Expired ", "").replace(" ago", "")} ago</span>}
+          {expiringSoon && <span data-tone="warn"><Clock aria-hidden="true" />Expires in {countdown?.text.replace(" left", "")}</span>}
+          {quotaReached && <span data-tone="danger"><AlertTriangle aria-hidden="true" />Data allowance used up</span>}
+          {ipFull && <span data-tone="warn"><Wifi aria-hidden="true" />Device limit reached</span>}
+        </div>}
+        {(expired || expiringSoon || quotaReached) && contactUrl && <a className="signal-button signal-hero-cta" data-primary="true" href={contactUrl} target="_blank" rel="noreferrer">
+          <RefreshCw aria-hidden="true" />{expired || quotaReached ? "Renew / top up plan" : "Renew early"}<ArrowUpRight aria-hidden="true" />
+        </a>}
+      </div>
+      <div className="signal-hero-side" aria-label={dialLabel}>
+        <div className="signal-dial">
+          {metered && capped
+            ? <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="54" /><circle cx="60" cy="60" r="54" pathLength="100" strokeDasharray={share + " 100"} /></svg>
+            : null}
+          <div><strong>{metered ? (capped ? Math.round(share) + "%" : "∞") : servers}</strong><span>{metered ? (capped ? "Data used" : "Unlimited") : servers === 1 ? "Server" : "Servers"}</span></div>
+        </div>
       </div>
     </div>
     <dl className="signal-hero-stats">
-      <Field label={metered ? (capped ? "Data remaining" : "Total data used") : "Protocol"}>{metered ? formatSize(capped ? remaining : stats.usedBytes) : "ZIVPN · UDP"}</Field>
+      {metered
+        ? <Field label={capped ? "Data remaining" : "Total data used"}>{formatSize(capped ? remaining : stats.usedBytes)}</Field>
+        : <Field label="Protocol">ZiVPN UDP</Field>}
       <Field label="Expires"><CalendarDays aria-hidden="true" />{displayDate(data.expiresAt) || "No expiry"}{countdown && <small className="signal-countdown" data-expired={expired}>{countdown.text}</small>}</Field>
-      <Field label="Assigned servers"><Globe2 aria-hidden="true" />{servers}</Field>
-      <Field label={stats.online ? "Connected devices" : "Devices"}>
+      <Field label="Servers"><Globe2 aria-hidden="true" />{servers}</Field>
+      {metered && <Field label={stats.online ? "Connected devices" : "Devices"}>
         <Wifi aria-hidden="true" />
         {stats.onlineIps || 0}{stats.ipLimit > 0 ? " / " + stats.ipLimit : ""}
-      </Field>
-      <Field label="Live speed">
+      </Field>}
+      {metered && <Field label="Live speed">
         <Activity aria-hidden="true" />
         {active && stats.online ? formatSize((stats.downBps || 0) + (stats.upBps || 0), true) : "—"}
-      </Field>
+      </Field>}
     </dl>
     {metered && <div className="signal-hero-usage">
       <div className="signal-hero-usage-head"><span>{formatSize(stats.usedBytes)} used</span>{capped && <span>{formatSize(stats.quotaBytes)} allowance</span>}</div>
@@ -299,16 +307,19 @@ function StatusHints({ data, stats, contactUrl }: { data: Subscription; stats: S
   const now = useNow(60_000);
   const expiresMs = Date.parse(data.expiresAt);
   const expired = Number.isFinite(expiresMs) && expiresMs <= now;
-  const capped = stats.quotaBytes > 0;
+  const inactive = stats.status !== "active" && stats.status !== "trial";
+  const zivpn = data.protocol === "zivpn";
+  const capped = !zivpn && stats.quotaBytes > 0;
   const quotaReached = capped && stats.usedBytes >= stats.quotaBytes;
   const nearQuota = capped && !quotaReached && stats.usedBytes / stats.quotaBytes >= 0.85;
-  const ipFull = stats.ipLimit > 0 && (stats.onlineIps || 0) >= stats.ipLimit;
-  const inactive = stats.status !== "active" && stats.status !== "trial";
+  const ipFull = !zivpn && stats.ipLimit > 0 && (stats.onlineIps || 0) >= stats.ipLimit;
   const hints: { tone: "danger" | "warn" | "info"; title: string; body: string; cta?: boolean }[] = [];
   if (expired || inactive) hints.push({
     tone: "danger",
     title: expired ? "This subscription has expired" : `Subscription is ${stats.status || "inactive"}`,
-    body: "Renew your plan to restore access and refresh the servers below. Existing app imports will resume automatically.",
+    body: zivpn
+      ? "Renew your plan to restore access. The password below starts working again as soon as the subscription is active."
+      : "Renew your plan to restore access and refresh the servers below. Existing app imports will resume automatically.",
     cta: true,
   });
   if (quotaReached) hints.push({
@@ -325,7 +336,7 @@ function StatusHints({ data, stats, contactUrl }: { data: Subscription; stats: S
     tone: "warn", title: "Device limit reached",
     body: `You are connected on ${stats.onlineIps} of ${stats.ipLimit} allowed devices. Disconnect another device or close extra app tabs, then reconnect here.`,
   });
-  if (!stats.online && !expired && !inactive) hints.push({
+  if (!zivpn && !stats.online && !expired && !inactive) hints.push({
     tone: "info", title: "Not connected right now",
     body: "Import the subscription in your VPN app and pick any server below. If the app shows an old server list, refresh the subscription inside the app.",
   });
@@ -540,47 +551,79 @@ function downloadConfig(filename: string, text: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function ZivpnSetup({ data, name, groups, clipboard }: {
+  data: Subscription; name: string; groups: ReturnType<typeof groupServers>; clipboard: ClipboardActions;
+}) {
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const hosts = groups.map((server) => ({
+    id: server.id, name: server.name, flag: server.flag,
+    host: server.routes.find((route) => route.network === "zivpn")?.host || server.host,
+  }));
+  const single = hosts.length === 1 ? hosts[0] : undefined;
+  const password = data.password || "";
+  return <section id="connect" className="signal-card signal-zivpn" aria-labelledby="connect-title">
+    <div className="signal-row signal-panel-heading"><div className="signal-section-icon"><ShieldCheck /></div>
+      <div><h2 id="connect-title">{name} setup</h2><p>Enter the server address and password in the ZiVPN app.</p></div></div>
+    {!hosts.length ? <Empty>No servers are assigned to this subscription yet.</Empty> : <>
+      <div className="signal-credentials" data-count={single ? 2 : 1}>
+        {single && <div>
+          <span>Server address</span>
+          <strong className="signal-mono-value">{single.host}</strong>
+          <div className="signal-actions">
+            <CopyButton clipboard={clipboard} name="zivpn-host" value={single.host} label="Copy host" />
+            {password && <CopyButton clipboard={clipboard} name="zivpn-app" value={`zivpn://${single.host}@${password}`} label="Copy app link" />}
+          </div>
+        </div>}
+        <div>
+          <span>Password</span>
+          <strong>{password ? (passwordVisible ? password : "••••••••") : "Unavailable"}</strong>
+          <div className="signal-actions">{password && <>
+            <button className="signal-button" type="button" aria-pressed={passwordVisible} onClick={() => setPasswordVisible((visible) => !visible)}>{passwordVisible ? "Hide" : "Reveal"}</button>
+            <CopyButton clipboard={clipboard} name="zivpn-password" value={password} label="Copy password" />
+          </>}</div>
+        </div>
+      </div>
+      {!single && <div className="signal-list signal-zivpn-servers">{hosts.map((server) => <div className="signal-endpoint" key={server.id}>
+        <div className="signal-row">
+          <div><h3>{server.flag} {server.name}</h3><p className="signal-mono">{server.host}</p></div>
+          <div className="signal-actions">
+            <CopyButton clipboard={clipboard} name={server.id + "-host"} value={server.host} label="Copy host" />
+            {password && <CopyButton clipboard={clipboard} name={server.id + "-app"} value={`zivpn://${server.host}@${password}`} label="Copy app link" />}
+          </div>
+        </div>
+      </div>)}</div>}
+      <p className="signal-help">Open the ZiVPN app, add the server address, and use this password. Or copy an app link into the app’s import field.</p>
+    </>}
+  </section>;
+}
+
 function DirectConnections({ data, name, groups, clipboard }: {
   data: Subscription; name: string; groups: ReturnType<typeof groupServers>; clipboard: ClipboardActions;
 }) {
   const [passwordVisible, setPasswordVisible] = useState(false);
-  const isZivpn = data.protocol === "zivpn";
-  const manual = data.protocol === "ssh" || isZivpn;
+  const manual = data.protocol === "ssh";
   const tunnel = data.protocol === "wireguard" || data.protocol === "amneziawg";
   const awg = data.protocol === "amneziawg";
   const login = data.sshUsername || data.username;
   const entries = data.wireguard ?? [];
   const proxies = data.mtproto ?? [];
-  const zivpnRoute = data.profiles.find((profile) => profile.network === "zivpn");
-  const zivpnObfs = zivpnRoute?.obfs || "hu``hqb`c";
-  const zivpnRange = zivpnRoute?.portRange || "6000-19999";
   return <section id="connect" className="signal-card signal-direct" aria-labelledby="connect-title">
     <div className="signal-row signal-panel-heading"><div className="signal-section-icon"><Link2 /></div>
-      <div><h2 id="connect-title">{name} setup</h2><p>{manual ? "Enter these details in your tunnel app." : tunnel ? "Import a configuration in your VPN app." : "Add a proxy directly in Telegram."}</p></div></div>
+      <div><h2 id="connect-title">{name} setup</h2><p>{manual ? "Enter these details in your SSH or tunnel app." : tunnel ? "Import a configuration in your VPN app." : "Add a proxy directly in Telegram."}</p></div></div>
     {manual ? <>
       <div className="signal-credentials">
-        <div><span>{isZivpn ? "Username (reference)" : "Username"}</span><strong>{login}</strong><CopyButton clipboard={clipboard} name="login" value={login} label="Copy username" /></div>
-        <div><span>{isZivpn ? "UDP password" : "Password"}</span><strong>{data.password ? (passwordVisible ? data.password : "••••••••") : "Unavailable"}</strong>
+        <div><span>Username</span><strong>{login}</strong><CopyButton clipboard={clipboard} name="login" value={login} label="Copy username" /></div>
+        <div><span>Password</span><strong>{data.password ? (passwordVisible ? data.password : "••••••••") : "Unavailable"}</strong>
           <div className="signal-actions">{data.password && <>
             <button className="signal-button" type="button" aria-pressed={passwordVisible} onClick={() => setPasswordVisible((visible) => !visible)}>{passwordVisible ? "Hide" : "Reveal"}</button>
             <CopyButton clipboard={clipboard} name="password" value={data.password} label="Copy password" />
           </>}</div></div>
       </div>
-      {isZivpn && <div className="signal-credentials">
-        <div><span>Obfs</span><strong>{zivpnObfs}</strong><CopyButton clipboard={clipboard} name="obfs" value={zivpnObfs} label="Copy obfs" /></div>
-        <div><span>Port range</span><strong>{zivpnRange}</strong><CopyButton clipboard={clipboard} name="port-range" value={zivpnRange} label="Copy port range" /></div>
-      </div>}
-      {isZivpn && <p className="signal-help">In the ZiVPN app, enter the server host, UDP password, the default Obfs value above and the port range. You can also copy an app link for a server and paste it into the app’s import field.</p>}
       {groups.length ? <div className="signal-list">{groups.map((server) => <div className="signal-endpoint" key={server.id}>
-        <div className="signal-row"><div><h3>{server.flag} {server.name}</h3><p>{server.host}</p></div>
-          <div className="signal-actions">
-            <CopyButton clipboard={clipboard} name={server.id + "-host"} value={server.host} label="Copy host" />
-            {isZivpn && data.password && <CopyButton clipboard={clipboard} name={server.id + "-app"} value={`zivpn://${server.host}@${data.password}`} label="Copy app link" />}
-          </div></div>
+        <div className="signal-row"><div><h3>{server.flag} {server.name}</h3><p className="signal-mono">{server.host}</p></div>
+          <div className="signal-actions"><CopyButton clipboard={clipboard} name={server.id + "-host"} value={server.host} label="Copy host" /></div></div>
         <div className="signal-tags">{[...new Set(server.routes.filter((route) => route.port > 0).map((route) => {
-          if (isZivpn) return "UDP · " + (route.portRange || zivpnRange);
-          const transport = route.network === "ws" ? "WebSocket" + (route.security === "tls" ? " + TLS" : "") + " " + (route.path || "/")
-            : "TCP";
+          const transport = route.network === "ws" ? "WebSocket" + (route.security === "tls" ? " + TLS" : "") + " " + (route.path || "/") : "TCP";
           return transport + " · " + route.port;
         }))].map((value) => <span key={value}>{value}</span>)}</div>
       </div>)}</div> : <Empty>No servers are assigned to this subscription yet.</Empty>}
@@ -601,7 +644,7 @@ function DirectConnections({ data, name, groups, clipboard }: {
         Get the app <ArrowUpRight />
       </a>
     </> : proxies.length ? <div className="signal-list">{proxies.map((entry, index) => <div className="signal-endpoint" key={entry.nodeId + index}>
-      <div className="signal-row"><div><h3>{entry.flag} {entry.node || entry.countryName || entry.host}</h3><p>{entry.host}:{entry.port}</p></div>
+      <div className="signal-row"><div><h3>{entry.flag} {entry.node || entry.countryName || entry.host}</h3><p className="signal-mono">{entry.host}:{entry.port}</p></div>
         <span className="signal-count">{entry.running ? "Online" : "Starting"}</span></div>
       {entry.links.map((link) => <div key={link.mode} className="signal-actions">
         <a className="signal-button" data-primary="true" href={link.tg}>Connect in Telegram{entry.links.length > 1 ? " · " + link.label : ""}<ArrowUpRight /></a>
@@ -651,9 +694,10 @@ function SubscriptionPage() {
   </PageFrame>;
 
   const live = s ?? d;
+  const zivpn = d.protocol === "zivpn";
   const proxy = d.protocol === "mtproto";
   const tunnel = d.protocol === "wireguard" || d.protocol === "amneziawg";
-  const manual = d.protocol === "ssh" || d.protocol === "zivpn";
+  const manual = d.protocol === "ssh" || zivpn;
   const xray = !proxy && !tunnel && !manual;
   const count = tunnel ? d.wireguard?.length ?? 0 : proxy ? d.mtproto?.length ?? 0 : groups.length;
   const name = protocolNames[d.protocol] || d.protocol;
@@ -664,16 +708,17 @@ function SubscriptionPage() {
   return <PageFrame data={d}>
     <Overview data={d} stats={live} name={name} servers={count} contactUrl={contactUrl} />
     <StatusHints data={d} stats={live} contactUrl={contactUrl} />
-    <div className="signal-workspace" data-full={d.protocol === "zivpn"}>
-      {xray ? <ImportCard url={url} hours={d.updateHours} clipboard={clipboard} />
-        : <DirectConnections data={d} name={name} groups={groups} clipboard={clipboard} />}
-      {d.protocol !== "zivpn" && <TrafficChart stats={live} />}
+    <div className="signal-workspace" data-full={zivpn}>
+      {zivpn ? <ZivpnSetup data={d} name={name} groups={groups} clipboard={clipboard} />
+        : xray ? <ImportCard url={url} hours={d.updateHours} clipboard={clipboard} />
+          : <DirectConnections data={d} name={name} groups={groups} clipboard={clipboard} />}
+      {!zivpn && <TrafficChart stats={live} />}
     </div>
     {xray && <ServerBrowser groups={groups} showRaw={d.showRaw} clipboard={clipboard} />}
     <div className="signal-footer">
       <dl className="signal-facts">
         {d.createdAt && displayDate(d.createdAt) && <Field label="Member since">{displayDate(d.createdAt)}</Field>}
-        {d.protocol !== "zivpn" && <>
+        {!zivpn && <>
           <Field label="Devices">{live.onlineIps || 0}{live.ipLimit > 0 ? " / " + live.ipLimit : ""} connected</Field>
           <Field label="Speed limit">{live.speedDownBps || live.speedUpBps ? formatSize(live.speedDownBps ?? 0, true) + " down / " + formatSize(live.speedUpBps ?? 0, true) + " up" : "Unlimited"}</Field>
         </>}

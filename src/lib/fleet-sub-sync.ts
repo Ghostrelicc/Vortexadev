@@ -106,7 +106,13 @@ export function fleetSubNodes(): FleetSubNode[] {
 }
 
 
-type FleetAccount = string | { id: string; protocol?: string; accountUuid?: string; uuid?: string };
+type FleetAccount = string | {
+  id: string;
+  protocol?: string;
+  accountUuid?: string;
+  uuid?: string;
+  planNodeIds?: string[];
+};
 
 export function fleetScopes(
   accounts: readonly FleetAccount[],
@@ -118,21 +124,31 @@ export function fleetScopes(
     [node.id, node.uuid].filter(Boolean).map((ref) => [ref.toLowerCase(), node] as const),
   ));
   for (const entry of accounts) {
-    const id = typeof entry === "string" ? entry : String(entry.id);
+    const id = typeof entry === "string" ? entry : String(entry.id ?? "").trim();
+    if (!id) continue;
     const scope = findScopeEntry(knownScopes, entry)?.scope;
-    if (!scope || scopeAccountKeys(entry).some((ref) => pending.has(ref))) continue;
+    const planNodes = typeof entry === "string" ? undefined : entry.planNodeIds;
+    // No stored assignment AND no plan default: leave the backend's entry
+    // alone instead of emitting [] (which used to wipe a valid assignment).
+    if (!scope && !planNodes?.length) continue;
+    if (scopeAccountKeys(entry).some((ref) => pending.has(ref))) continue;
     const proto = typeof entry === "string" ? undefined : entry.protocol;
     const group = proto === undefined ? undefined
       : proto === "ssh" ? "ssh" : proto === "zivpn" ? "zivpn" : "xray";
-    const selected = scope.restricted && Array.isArray(scope.nodes) ? scope.nodes : [];
-    const globals = scope.protocols;
+    // Same precedence as getScope(): a stored non-empty assignment wins, an
+    // empty stored entry falls back to the plan's node list.
+    const stored = Array.isArray(scope?.nodes) && scope.nodes.length && scope.restricted !== false
+      ? scope.nodes
+      : [];
+    const selected = stored.length ? stored : (planNodes ?? []);
+    const globals = scope?.protocols;
     if (group && globals?.length && !globals.includes(group)) {
       scopes[id] = [];
       continue;
     }
     scopes[id] = Array.from(new Set(selected.flatMap((ref) => {
       const node = nodesByRef.get(ref.toLowerCase());
-      const override = scope.protoByNode?.[ref] ?? (node ? scope.protoByNode?.[node.id] ?? scope.protoByNode?.[node.uuid] : undefined);
+      const override = scope?.protoByNode?.[ref] ?? (node ? scope?.protoByNode?.[node.id] ?? scope?.protoByNode?.[node.uuid] : undefined);
       return group && !globals?.length && override && !override.includes(group) ? [] : [node?.id ?? ref];
     })));
   }

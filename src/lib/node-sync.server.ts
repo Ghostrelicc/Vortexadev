@@ -1202,8 +1202,18 @@ export async function pushUsersForAccount(
     const aliases = [key, account?.id, account?.accountUuid, account?.uuid]
       .map((value) => String(value ?? "").trim())
       .filter(Boolean);
-    for (const alias of new Set(aliases)) scopes[alias] = scopeOverride;
-    kvPut(SCOPES_KEY, scopes);
+    // A browser tab that has not hydrated its scope map (or only knows one
+    // alias) can post an empty list. Never let that stale snapshot overwrite a
+    // real non-empty assignment stored under any alias of this account.
+    const loweredAliases = new Set(aliases.map((a) => a.toLowerCase()));
+    const existingNonEmpty = Object.entries(scopes).some(([scopeKey, scope]) =>
+      loweredAliases.has(scopeKey.trim().toLowerCase()) &&
+      !!scope?.restricted && Array.isArray(scope.nodes) && scope.nodes.length > 0,
+    );
+    if (scopeOverride.nodes.length > 0 || !existingNonEmpty) {
+      for (const alias of new Set(aliases)) scopes[alias] = scopeOverride;
+      kvPut(SCOPES_KEY, scopes);
+    }
   }
   const scope = account
     ? scopeForAccount(readScopes(), account)

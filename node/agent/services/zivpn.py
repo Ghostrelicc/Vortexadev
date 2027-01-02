@@ -7,17 +7,55 @@ import tempfile
 import time
 from threading import RLock
 
+# Layout mirrors the official zahidbd2/udp-zivpn installer (zi.sh/zi2.sh) so a
+# node looks and behaves the same whether ZiVPN was set up by our installer or
+# theirs: same files, same cert subject, same systemd unit, same kernel buffers
+# and the same NAT/ufw rules. The only difference is that the password list is
+# owned by the panel (one password per account).
 CONFIG = pathlib.Path("/etc/zivpn/config.json")
+CERT = pathlib.Path("/etc/zivpn/zivpn.crt")
+KEY = pathlib.Path("/etc/zivpn/zivpn.key")
+UNIT = pathlib.Path("/etc/systemd/system/zivpn.service")
 _CONFIG_LOCK = RLock()
 _FW_CHECKED_AT: dict[int, float] = {}
+_WARNED_AT: dict[str, float] = {}
+_SYSCTL_CHECKED = False
 _HOP_CHAIN = "REIGNOVAX_ZIVPN"
 _HOP_RANGE = "6000:19999"
+_DEFAULT_PORT = 5667
+# Official config.json values.
+_CERT_SUBJ = "/C=US/ST=California/L=Los Angeles/O=Example Corp/OU=IT Department/CN=zivpn"
+_CERT_DAYS = "365"
+_RMEM_MAX = 16777216
+_WMEM_MAX = 16777216
+# The bundled udp-zivpn binary ignores config.json's ``obfs`` field and always
+# speaks its fixed built-in Salamander key.
+_APP_OBFS = "hu``hqb`c"
 # The bundled udp-zivpn binary decodes config.json into a strict Go struct:
 # ``resolver`` is a serverConfigResolver object there, so a string value makes
 # json5.Unmarshal fail and the daemon exits on startup. ``resolvers`` and
 # ``outbound`` are legacy fields the binary does not apply. DNS/egress policy is
 # enforced at the kernel level by services.system_policy instead.
 _LEGACY_CONFIG_KEYS = ("resolver", "resolvers", "outbound")
+_UNIT_BODY = """[Unit]
+Description=zivpn VPN Server
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/etc/zivpn
+ExecStart=/usr/local/bin/zivpn server -c /etc/zivpn/config.json
+Restart=always
+RestartSec=3
+Environment=ZIVPN_LOG_LEVEL=info
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+"""
 
 
 def _sanitize_config(cfg: dict) -> dict:
@@ -40,7 +78,7 @@ def public_info() -> dict:
         cfg = json.loads(CONFIG.read_text())
         port = _listen_port(cfg) if isinstance(cfg, dict) else 0
         if port:
-            return {"port": port, "obfs": str(cfg.get("obfs") or "zivpn")[:128],
+            return {"port": port, "obfs": _APP_OBFS,
                     "ready": not svcoff.is_off("zivpn") and udp_listening(port)}
     except (OSError, ValueError, AttributeError):
         pass
@@ -71,6 +109,15 @@ def _passwords(users: list[dict], current: dict) -> list[str]:
         sentinel = old[0] if isinstance(old, list) and old and isinstance(old[0], str) else ""
         values = [sentinel if sentinel.startswith("__grvpn_disabled_") else "__grvpn_disabled_" + secrets.token_hex(24)]
     return values if len(values) > 1 else values * 2
+
+
+def _warn_once(key: str, message: str, every: float = 3600.0) -> None:
+    now = time.monotonic()
+    last = _WARNED_AT.get(key)
+    if last is not None and now - last < every:
+        return
+    _WARNED_AT[key] = now
+    print("[warn] " + message, flush=True)
 
 
 def _service_unit() -> str:
@@ -139,6 +186,117 @@ def stop() -> None:
         subprocess.run(["systemctl", "stop", unit], check=False, timeout=20)
 
 
+def _run(cmd: list[str], timeout: float = 10.0) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def _ensure_unit() -> bool:
+    """Install the official zivpn.service unit (User=root, caps, env, restart).
+
+    The pre-official grvpn-zivpn.service unit is retired so only the vendor
+    service can run. Returns True when systemd needs a restart of the daemon.
+    """
+    changed = False
+    try:
+        current = UNIT.read_text() if UNIT.exists() else ""
+    except OSError:
+        current = ""
+    if current != _UNIT_BODY:
+        UNIT.parent.mkdir(parents=True, exist_ok=True)
+        UNIT.write_text(_UNIT_BODY)
+        changed = True
+    legacy = UNIT.parent / "grvpn-zivpn.service"
+    try:
+        legacy_present = legacy.exists()
+    except OSError:
+        legacy_present = False
+    if legacy_present:
+        _run(["systemctl", "disable", "--now", "grvpn-zivpn.service"], timeout=15)
+        try:
+            legacy.unlink()
+        except OSError:
+            pass
+        changed = True
+    if changed:
+        _run(["systemctl", "daemon-reload"], timeout=20)
+    return changed
+
+
+def _ensure_sysctl() -> None:
+    """Raise the kernel UDP buffers to the official 16 MiB minimum.
+
+    Never lowers larger node tuning (the node installer sets 128 MiB), so this
+    only repairs legacy nodes that still have the distribution defaults.
+    """
+    global _SYSCTL_CHECKED
+    if _SYSCTL_CHECKED:
+        return
+    _SYSCTL_CHECKED = True
+    if not shutil.which("sysctl"):
+        return
+    for key, want in (("net.core.rmem_max", _RMEM_MAX), ("net.core.wmem_max", _WMEM_MAX)):
+        proc = pathlib.Path("/proc/sys/net/core/%s" % key.rsplit(".", 1)[-1])
+        try:
+            current = int(proc.read_text().strip())
+        except (OSError, ValueError):
+            current = 0
+        if current >= want:
+            continue
+        # `sysctl -w` matches the official installer and takes effect even when
+        # /etc/sysctl.d is not reloaded by systemd-sysctl.
+        _run(["sysctl", "-w", "%s=%d" % (key, want)], timeout=5)
+
+
+def _ensure_cert() -> bool:
+    """Generate the official RSA-4096 self-signed cert when missing.
+
+    Existing cert files are never replaced (pinned or admin-provided material
+    must survive upgrades).
+    """
+    if CERT.exists() and KEY.exists() and CERT.stat().st_size > 0 and KEY.stat().st_size > 0:
+        return False
+    if not shutil.which("openssl"):
+        _warn_once("cert-openssl", "ZiVPN certificate missing and openssl is not installed")
+        return False
+    try:
+        CERT.parent.mkdir(parents=True, exist_ok=True)
+        res = _run(["openssl", "req", "-new", "-newkey", "rsa:4096", "-days", _CERT_DAYS,
+                    "-nodes", "-x509", "-subj", _CERT_SUBJ,
+                    "-keyout", str(KEY), "-out", str(CERT)], timeout=120)
+        if res.returncode != 0:
+            _warn_once("cert-gen", "ZiVPN certificate generation failed: %s" % (res.stderr or res.stdout or "").strip())
+            return False
+        try:
+            KEY.chmod(0o600)
+        except OSError:
+            pass
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        _warn_once("cert-gen", "ZiVPN certificate generation failed: %s" % exc)
+        return False
+
+
+def _default_iface() -> str:
+    """Default-route interface, same lookup as the official installer."""
+    if not shutil.which("ip"):
+        return ""
+    try:
+        res = _run(["ip", "-4", "route", "show", "default"], timeout=5)
+        for line in (res.stdout or "").splitlines():
+            parts = line.split()
+            if "dev" in parts:
+                idx = parts.index("dev")
+                if idx + 1 < len(parts):
+                    return parts[idx + 1]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def _iface_up(iface: str) -> bool:
+    return bool(iface) and pathlib.Path("/sys/class/net/%s" % iface).exists()
+
+
 def _ensure_udp(port: int, open_port) -> None:
     now = time.monotonic()
     last = _FW_CHECKED_AT.get(port)
@@ -153,44 +311,73 @@ def _ensure_udp(port: int, open_port) -> None:
         _FW_CHECKED_AT[port] = now
 
 
+def _dnat_rule(iface: str, port: int, hop: str = _HOP_RANGE) -> tuple[str, ...]:
+    """Official rule: PREROUTING on the default iface, DNAT range -> listener."""
+    return ("PREROUTING", "-i", iface, "-p", "udp", "--dport", hop,
+            "-j", "DNAT", "--to-destination", ":%d" % port)
+
+
+def _legacy_hop_rules() -> None:
+    """Remove the pre-official REIGNOVAX_ZIVPN REDIRECT chain (any address)."""
+    for binary in ("iptables", "ip6tables"):
+        if not shutil.which(binary):
+            continue
+
+        def run(*args: str) -> bool:
+            result = subprocess.run([binary, "-w", "2", "-t", "nat", *args], capture_output=True, timeout=5)
+            return result.returncode == 0
+
+        jump = ("PREROUTING", "-p", "udp", "--dport", _HOP_RANGE, "-m", "addrtype", "--dst-type", "LOCAL",
+                "-m", "conntrack", "--ctstate", "NEW", "-j", _HOP_CHAIN)
+        plain_jump = ("PREROUTING", "-p", "udp", "--dport", _HOP_RANGE, "-j", _HOP_CHAIN)
+        for rule in (jump, plain_jump):
+            while run("-C", *rule):
+                if not run("-D", *rule):
+                    break
+        if run("-S", _HOP_CHAIN):
+            run("-F", _HOP_CHAIN)
+            run("-X", _HOP_CHAIN)
+
+
 def _repair_hop_rule(binary: str, port: int | None) -> None:
-    if not shutil.which(binary):
+    """Keep exactly one official PREROUTING DNAT (6000:19999 -> :port).
+
+    Same rule the official installer adds with -A, but idempotent: duplicates
+    and stale interface/port rules (including ours from earlier releases) are
+    dropped first. IPv4-only, matching the vendor installer; the legacy
+    REIGNOVAX_ZIVPN chain is retired on both binaries.
+    """
+    _legacy_hop_rules()
+    if binary != "iptables" or not shutil.which(binary):
         return
 
     def run(*args: str) -> bool:
         result = subprocess.run([binary, "-w", "2", "-t", "nat", *args], capture_output=True, timeout=5)
         return result.returncode == 0
 
-    jump = ("PREROUTING", "-p", "udp", "--dport", _HOP_RANGE, "-m", "addrtype", "--dst-type", "LOCAL",
-            "-m", "conntrack", "--ctstate", "NEW", "-j", _HOP_CHAIN)
-    plain_jump = ("PREROUTING", "-p", "udp", "--dport", _HOP_RANGE, "-j", _HOP_CHAIN)
-    if port is None:
-        for rule in (jump, plain_jump):
-            if run("-C", *rule):
-                run("-D", *rule)
-        run("-F", _HOP_CHAIN)
+    try:
+        listed = subprocess.run([binary, "-w", "2", "-t", "nat", "-S", "PREROUTING"],
+                                capture_output=True, text=True, timeout=5)
+        lines = listed.stdout.splitlines() if listed.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError):
+        lines = []
+    for line in lines:
+        if not line.startswith("-A PREROUTING "):
+            continue
+        if ("--dport %s" % _HOP_RANGE) not in line or "DNAT" not in line:
+            continue
+        run("-D", *line.split()[1:])
+    iface = _default_iface()
+    if port is None or not iface or not _iface_up(iface):
         return
-    exempt = (_HOP_CHAIN, "-m", "socket", "--nowildcard", "-j", "RETURN")
-    redirect = (_HOP_CHAIN, "-j", "REDIRECT", "--to-ports", str(port))
-    if not (run("-C", *exempt) and run("-C", *redirect)):
-        run("-N", _HOP_CHAIN)
-        run("-F", _HOP_CHAIN)
-        # --nowildcard keeps locally-originated traffic on its real port. Some
-        # kernels/containers lack the socket match; the redirect must still be
-        # installed in that case, otherwise the whole port range stays dead.
-        run("-A", *exempt)
-        if not run("-A", *redirect):
-            return
-    if not (run("-C", *jump) or run("-C", *plain_jump)):
-        if not run("-A", *jump):
-            run("-A", *plain_jump)
+    if not run("-C", *_dnat_rule(iface, port)):
+        run("-A", *_dnat_rule(iface, port))
 
 
 def ensure_udp_health(active_users: bool) -> None:
     from . import svcoff, wg
     if svcoff.is_off("zivpn") or not CONFIG.exists():
-        for binary in ("iptables", "ip6tables"):
-            _repair_hop_rule(binary, None)
+        _repair_hop_rule("iptables", None)
         _FW_CHECKED_AT.clear()
         return
     if not is_installed():
@@ -206,6 +393,16 @@ def ensure_udp_health(active_users: bool) -> None:
         port = _listen_port(cfg)
         if not port:
             return
+        # Converge existing nodes onto the official layout without touching
+        # live clients unless something actually changed.
+        unit_changed = _ensure_unit()
+        _ensure_sysctl()
+        _ensure_cert()
+        if unit_changed:
+            try:
+                restart()
+            except Exception:
+                pass
         # Range redirect + firewall must exist whenever the service is
         # configured, even with zero active accounts or while the daemon is
         # restarting, because clients dial 6000-19999 from the first try.
@@ -275,9 +472,17 @@ def _apply_config(users: list[dict], policy: dict, open_port) -> None:
         raise ValueError("Invalid ZiVPN UDP listen port")
     auth = cfg.get("auth") if isinstance(cfg.get("auth"), dict) else {}
     cfg["auth"] = {**auth, "mode": "passwords", "config": _passwords(users, auth)}
+    # Keep the official config keys present (the daemon needs cert/key/obfs).
+    cfg.setdefault("cert", str(CERT))
+    cfg.setdefault("key", str(KEY))
+    cfg.setdefault("obfs", "zivpn")
+    # Existing nodes are repaired in place: official unit, buffers and cert.
+    unit_changed = _ensure_unit()
+    _ensure_sysctl()
+    _ensure_cert()
 
     _ensure_udp(port, open_port)
-    changed = cfg != original or raw != original
+    changed = cfg != original or raw != original or unit_changed
     if changed:
         _write_config(cfg)
     if changed or (users and not udp_listening(port)):

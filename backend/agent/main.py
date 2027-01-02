@@ -1419,6 +1419,7 @@ class AccountPatch(BaseModel):
     cfNtlsPort: Optional[int] = None
     flow: Optional[str] = None      # VLESS flow: "" | xtls-rprx-vision | …
     protocol: Optional[str] = None  # xray only: switch vless↔vmess↔trojan
+    assignedNodeIds: Optional[list[str]] = None  # node assignment (plan_node_ids mirror)
 
 
 
@@ -3811,12 +3812,25 @@ def _fleet_scope_for_account(a: dict, scopes: Optional[dict] = None) -> Optional
         scopes = _read_fleet_scopes()
     if not isinstance(scopes, dict):
         return defaults or None
-    keys = (a.get("id"), a.get("accountUuid")) if defaults else (a.get("id"), a.get("accountUuid"), a.get("username"))
-    for key in keys:
-        entry = scopes.get(key) if key else None
-        if isinstance(entry, list) and (entry or not defaults):
-            return {str(x) for x in entry}
-    return defaults or None
+    # Look up every identity alias case-insensitively. A non-empty assignment
+    # always wins; a plan default beats a stale empty entry; an explicit empty
+    # entry (no plan default) still means "assigned to zero nodes", never "all".
+    lowered = {str(k).strip().lower(): v for k, v in scopes.items()}
+    empty_entry: Optional[set[str]] = None
+    for key in (a.get("id"), a.get("accountUuid"), a.get("uuid"), a.get("username")):
+        if not key:
+            continue
+        entry = lowered.get(str(key).strip().lower())
+        if not isinstance(entry, list):
+            continue
+        nodes = {str(x).strip() for x in entry if str(x).strip()}
+        if nodes:
+            return nodes
+        if empty_entry is None:
+            empty_entry = set()
+    if defaults:
+        return defaults
+    return empty_entry
 
 
 def _fleet_local_allowed(a: dict) -> bool:
@@ -4059,11 +4073,9 @@ def connection_profiles(a: dict) -> list[dict[str, Any]]:
     return merged
 
 
-# The bundled udp-zivpn server ignores config.json's `obfs` field and always
-# negotiates this built-in Salamander key. The ZiVPN app dials this UDP port
-# range by default and has fields only for Host, Password, Obfs and Port range.
-_ZIVPN_APP_OBFS = "hu``hqb`c"
-_ZIVPN_APP_PORT_RANGE = "6000-19999"
+# The bundled udp-zivpn server always negotiates its built-in Salamander key
+# and the app dials its UDP hop range on its own. The app asks the user only
+# for the server host and the account password.
 
 
 def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
@@ -4140,15 +4152,11 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
             # The app's import/copy link format is literally zivpn://HOST@PASS:
             # it splits at the last '@' and does not URL-decode either half.
             app_link = f"zivpn://{dial}@{z_pass}"
-            text = ("Host: " + dial + "\n"
-                    "Password: " + z_pass + "\n"
-                    "Obfs: " + _ZIVPN_APP_OBFS + "\n"
-                    "Port range: " + _ZIVPN_APP_PORT_RANGE + " (UDP)")
+            text = "Host: " + dial + "\nPassword: " + z_pass
             row: dict[str, Any] = {
-                "label": "ZIVPN - UDP " + _ZIVPN_APP_PORT_RANGE,
+                "label": "ZIVPN - UDP",
                 "network": "zivpn", "security": "tls",
                 "host": dial, "address": dial, "sni": z_sni, "port": z_port, "path": "",
-                "portRange": _ZIVPN_APP_PORT_RANGE, "obfs": _ZIVPN_APP_OBFS,
                 "username": z_user, "password": z_pass,
                 "link": app_link,
                 "text": text,
@@ -10502,7 +10510,7 @@ def system_restart(svc: str, user: str = Depends(require_auth)):
         # (see /system/logs below for the read-only journal companion)
         "xray": "xray",
         "nginx": "nginx",
-        "zivpn": "grvpn-zivpn.service",
+        "zivpn": "zivpn.service",
         "autoscript-agent": "autoscript-agent",
         "autoscript-web": "autoscript-web",
         "autoscript-bot": "autoscript-bot",
@@ -10532,7 +10540,7 @@ def system_restart(svc: str, user: str = Depends(require_auth)):
 _LOCAL_LOG_UNITS = {
     "xray": "xray",
     "nginx": "nginx",
-    "zivpn": "grvpn-zivpn.service",
+    "zivpn": "zivpn.service",
     "ssh": "ssh",
     "autoscript-node": "autoscript-agent",
     "autoscript-agent": "autoscript-agent",
@@ -11396,6 +11404,8 @@ def accounts_update(aid: str, patch: AccountPatch, user: str = Depends(require_a
                 fields.append("wg_settings = ?"); args.append(json.dumps(_wgconf.clean_client_options(patch.wgSettings)))
             except ValueError as exc:
                 raise HTTPException(400, str(exc))
+        if patch.assignedNodeIds is not None:
+            fields.append("plan_node_ids = ?"); args.append(_plan_node_ids_csv(patch.assignedNodeIds))
 
         # ── Xray protocol switch (vless ↔ vmess ↔ trojan) ────────────────
         old_row_a = row_to_account(r)
@@ -26187,8 +26197,23 @@ async def fleet_sub_nodes(request: Request, _: str = Depends(require_auth)):
         except Exception:
             existing = {}
         if isinstance(existing, dict):
-            existing.update(scopes_clean)
-            scopes_clean = existing
+            if body.get("scopesMerge") is True:
+                for key, nodes in scopes_clean.items():
+                    lk = str(key).strip().lower()
+                    prior = existing.get(key)
+                    if prior is None:
+                        prior = next(
+                            (v for k, v in existing.items() if str(k).strip().lower() == lk),
+                            None,
+                        )
+                    # Never let a stale/empty browser snapshot de-assign a node.
+                    if not nodes and prior:
+                        continue
+                    existing[key] = nodes
+                scopes_clean = existing
+            else:
+                existing.update(scopes_clean)
+                scopes_clean = existing
         kv_set(FLEET_SCOPES_KEY, json.dumps(scopes_clean, separators=(",", ":")))
     configs_in = body.get("configs")
     if isinstance(configs_in, list):
@@ -27561,7 +27586,7 @@ def _reissue_vpn_cert(actor: str = "system") -> dict:
     # in a failed state after this call. nginx always gets reloaded.
     reload_cmd = (
         "systemctl reload-or-restart nginx 2>/dev/null || true; "
-        "systemctl try-restart grvpn-zivpn.service zivpn.service 2>/dev/null || true; "
+        "systemctl try-restart zivpn.service 2>/dev/null || true; "
         "if command -v xray >/dev/null 2>&1 && [ -s /etc/autoscript/certs/fullchain.pem ] "
         "&& xray -test -config /usr/local/etc/xray/config.json >/dev/null 2>&1; then "
         "systemctl restart xray; fi"
@@ -28131,7 +28156,7 @@ _TUN_STATE_DIR = Path("/etc/grvpn")
 _TUN_FILES = {
     "zivpn":   _TUN_STATE_DIR / "tunnels.zivpn.json",
 }
-_TUN_SERVICES = {"zivpn": "grvpn-zivpn.service"}
+_TUN_SERVICES = {"zivpn": "zivpn.service"}
 
 
 
@@ -28214,7 +28239,7 @@ def _zivpn_account_passwords() -> list[str]:
         local_ids = _zivpn_local_refs()
         with db() as c:
             rows = c.execute(
-                "SELECT id, account_uuid, username, password, expires_at, plan_node_ids FROM accounts "
+                "SELECT id, account_uuid, uuid, username, password, expires_at, plan_node_ids FROM accounts "
                 "WHERE protocol='zivpn' AND status IN ('active','trial') "
                 "AND password IS NOT NULL AND password <> ''"
             ).fetchall()
@@ -28224,7 +28249,8 @@ def _zivpn_account_passwords() -> list[str]:
                 continue
             plan_nodes = [node for node in (r["plan_node_ids"] or "").split(",") if node]
             allowed = _fleet_scope_for_account({
-                "id": r["id"], "accountUuid": r["account_uuid"], "username": r["username"], "planNodeIds": plan_nodes,
+                "id": r["id"], "accountUuid": r["account_uuid"], "uuid": r["uuid"],
+                "username": r["username"], "planNodeIds": plan_nodes,
             }, scopes)
             if not allowed or not (local_ids & allowed):
                 continue
@@ -28311,7 +28337,7 @@ def _run_tun_script(script_name: str, *args: str) -> tuple[int, str, str]:
     script = SCRIPTS / script_name
     if not script.exists():
         raise HTTPException(500, f"Missing script: {script_name}")
-    r = subprocess.run(["bash", str(script), *args], capture_output=True, text=True, timeout=180)
+    r = subprocess.run(["bash", str(script), *args], capture_output=True, text=True, timeout=600)
     return r.returncode, r.stdout, r.stderr
 
 
@@ -28370,7 +28396,7 @@ def tunnels_zivpn_config(inp: ZivpnConfigIn, user: str = Depends(require_auth)):
     cfg["obfs"] = obfs
     conf_path.write_text(json.dumps(cfg, indent=2))
     # 2) Restart the daemon so obfs takes effect immediately.
-    rr = subprocess.run(["systemctl", "restart", "grvpn-zivpn.service"],
+    rr = subprocess.run(["systemctl", "restart", "zivpn.service"],
                         capture_output=True, text=True, timeout=15)
     # 3) Persist state file (source of truth for share links + UI).
     state.update({"enabled": True, "port": port, "obfs": obfs,

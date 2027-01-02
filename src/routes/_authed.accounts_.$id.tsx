@@ -383,16 +383,22 @@ function AccountDetail() {
       configEdits.current = false;
       scopeEdits.current = false;
       setConfigIds(keepIds);
-      void import("@/lib/fleet-sub-sync").then(({ syncFleetToAgent }) =>
+      // Await the subscription mirror so a following push cannot observe the
+      // previous assignment on the master agent.
+      await import("@/lib/fleet-sub-sync").then(({ syncFleetToAgent }) =>
         syncFleetToAgent([{
           id: String(data?.id ?? id), accountUuid: data?.accountUuid, uuid: data?.uuid, protocol: String(proto),
         }], { merge: true }),
-      );
+      ).catch(() => {});
       // NOTE: assigning this account to a node deliberately does NOT flip the
       // node to "provisioned". Doing so used to auto-assign every existing
       // unscoped user to the newly added node.
 
-      return api.accounts.update(id, { ...f, cdnOnly: isXrayProto(proto) && cdnOnlyNow });
+      return api.accounts.update(id, {
+        ...f,
+        assignedNodeIds: scopeNodes,
+        cdnOnly: isXrayProto(proto) && cdnOnlyNow,
+      });
     },
 
     onSuccess: () => {
@@ -400,7 +406,11 @@ function AccountDetail() {
       qc.invalidateQueries({ queryKey: ["account-detail", routeKey] });
       qc.invalidateQueries({ queryKey: ["accounts"] });
       void import("@/lib/nodes-store").then(({ syncAccountToNodes }) =>
-        syncAccountToNodes(id, { instant: true }),
+        syncAccountToNodes(id, {
+          instant: true,
+          accountUuid: data?.accountUuid,
+          uuid: data?.uuid,
+        }),
       );
       setJustSaved(true);
       setTimeout(() => setJustSaved(false), 1800);
@@ -421,7 +431,9 @@ function AccountDetail() {
       navigate({ to: "/accounts" });
       toast.success("Account deleted · node cleanup running", { important: true });
       if (result.retainedPurchase) {
-        void import("@/lib/nodes-store").then(({ syncAccountToNodes }) => syncAccountToNodes(id, { instant: true }));
+        void import("@/lib/nodes-store").then(({ syncAccountToNodes }) =>
+          syncAccountToNodes(id, { instant: true, accountUuid: data?.accountUuid, uuid: data?.uuid }),
+        );
         return;
       }
       void purgeAccountEverywhere(id, data?.username, {
@@ -1014,26 +1026,11 @@ function AccountDetail() {
                   hint={new Date(data.expiresAt).toLocaleDateString()}
                 />
               </div>
-              <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-                <MetricCard
-                  size="compact"
-                  icon={Network}
-                  label="Port range"
-                  value="6000-19999"
-                  hint="UDP range the app dials"
-                />
-                <MetricCard
-                  size="compact"
-                  icon={Lock}
-                  label="Obfs"
-                  value="hu``hqb`c"
-                  hint="built-in Salamander key"
-                />
-              </div>
               <AssignedNodesCard
                 accountId={String(data.id)}
                 accountUuid={data.accountUuid}
                 uuid={data.uuid}
+                planNodeIds={detail?.assignedNodeIds?.length ? detail.assignedNodeIds : data.planNodeIds}
                 username={data.username}
                 loginUsername={detail?.loginUsername}
                 protocol={data.protocol}
@@ -1257,6 +1254,7 @@ function AccountDetail() {
             accountId={String(data.id)}
             accountUuid={data.accountUuid}
             uuid={data.uuid}
+            planNodeIds={detail?.assignedNodeIds?.length ? detail.assignedNodeIds : data.planNodeIds}
             username={data.username}
             loginUsername={detail?.loginUsername}
             protocol={data.protocol}
@@ -1684,11 +1682,10 @@ function AccountDetail() {
                   />
                   {data.protocol === "zivpn" && (
                     <p className="text-xs text-muted-foreground">
-                      Per-user UDP password — saved here it is inserted into the ZIVPN daemon on
-                      every node you selected for this account. The ZiVPN app uses the bundled
-                      server’s built-in obfs (hu``hqb`c) and UDP port range 6000-19999; the
-                      fleet OBFS value in Settings is stored on nodes but does not change the wire
-                      key. Revoking or expiring this account removes only this password.
+                      Per-user password — saved here it is inserted into the ZIVPN daemon on every
+                      node you selected for this account. The ZiVPN app asks only for a server
+                      host and this password. Revoking or expiring this account removes only this
+                      password.
                     </p>
                   )}
                 </div>

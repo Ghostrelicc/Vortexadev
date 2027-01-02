@@ -95,7 +95,13 @@ export function BulkCreateDialog({
           for (const c of fresh) {
             for (const id of c.ids) {
               scopesPersisted.push(
-                saveScope({ accountId: id, nodes: nodeIds.slice(), restricted: true, protoByNode }),
+                saveScope({
+                  accountId: id,
+                  nodes: nodeIds.slice(),
+                  restricted: true,
+                  protocols: [kind],
+                  protoByNode,
+                }),
               );
             }
           }
@@ -111,7 +117,11 @@ export function BulkCreateDialog({
               return;
             }
             const { syncAccountToNodes } = await import("@/lib/nodes-store");
-            for (const c of fresh) for (const id of c.ids) syncAccountToNodes(id, { instant: true });
+            for (const c of fresh) {
+              for (const id of c.ids) {
+                syncAccountToNodes(id, { instant: true, uuid: c.uuid });
+              }
+            }
           })();
         }
         qc.invalidateQueries({ queryKey: ["accounts"] });

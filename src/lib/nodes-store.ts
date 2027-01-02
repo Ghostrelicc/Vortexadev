@@ -1681,6 +1681,8 @@ export function syncAccountToNodes(
     instant?: boolean;
     /** Canonical account UUID. Preferred over the legacy `vless-xxxx` id. */
     accountUuid?: string;
+    /** Credential UUID alias used by older stored scopes. */
+    uuid?: string;
     nodeIds?: string[];
     onDone?: (r: { node: NodeRow; result: PushUsersResult }[]) => void;
   },
@@ -1688,7 +1690,13 @@ export function syncAccountToNodes(
   // The nodes this push was meant for, so a request that never completes can
   // still be reported per node instead of as an empty (silent) result list.
   let intendedNodeIds: string[] = [];
-  void import("./account-node-scope-store").then(async ({ getScope, allScopes, whenScopesPersisted }) => {
+  void import("./account-node-scope-store").then(async ({
+    getScope, allScopes, whenScopesPersisted, scopesHydrated, refreshScopesFromServer,
+  }) => {
+    // A fresh browser tab has an empty localStorage scope map until hydration
+    // finishes. Reading it early produced an empty scope override, which the
+    // panel adopted and used to wipe the account's real node assignment.
+    if (!scopesHydrated()) await refreshScopesFromServer().catch(() => {});
     // Hard ordering guarantee: the panel computes each node's user set from the
     // persisted scope, so no push may start while an assignment write is still
     // in flight. This is a real completion signal, not a delay.
@@ -1697,7 +1705,12 @@ export function syncAccountToNodes(
     // `vless-<hex>` id is a display key that no longer exists on panels that
     // migrated to account UUIDs, which is what produced 404s on push.
     const key = String(opts?.accountUuid || accountId || "").trim();
-    const scope = getScope({ id: accountId, accountUuid: opts?.accountUuid, planNodeIds: opts?.nodeIds });
+    const scope = getScope({
+      id: accountId,
+      accountUuid: opts?.accountUuid,
+      uuid: opts?.uuid,
+      planNodeIds: opts?.nodeIds,
+    });
     intendedNodeIds = Array.isArray(scope?.nodes) ? scope.nodes.slice() : [];
     const res = await fetch(`/api/accounts/${encodeURIComponent(key)}/push-users`, {
       method: "POST",

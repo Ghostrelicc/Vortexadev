@@ -153,13 +153,31 @@ if [[ -x "$ROOT/render-config.sh" ]]; then
   "$ROOT/render-config.sh" || log "render-config failed (previous config kept)"
 fi
 
+# ── 5b ─ ZiVPN: converge existing nodes onto the official zahidbd2 layout ────
+# Older releases installed a different unit, certificate and NAT chain. Run
+# the vendored official installer (zi.sh / zi2.sh) once when the node is not on
+# the official layout, keeping the configured port and panel passwords. A node
+# that never had ZiVPN, or one turned off in the panel, is left untouched.
+SVC_OFF_DIR="${GRVPN_SVC_OFF_DIR:-/var/lib/autoscript-node/svc-off}"
+ZIVPN_HELPER="$ROOT/scripts/zivpn-official.sh"
+if [[ -f "$ZIVPN_HELPER" && ! -e "$SVC_OFF_DIR/zivpn" ]]; then
+  ZIVPN_STATE="$(bash "$ZIVPN_HELPER" status 2>/dev/null || true)"
+  if [[ "$ZIVPN_STATE" == needs-converge ]]; then
+    log "converging ZiVPN to the official installer layout"
+    if bash "$ZIVPN_HELPER" converge >>"$LOG_DIR/node-update-zivpn.log" 2>&1; then
+      log "zivpn converged to the official layout"
+    else
+      log "warning: zivpn convergence reported errors (see $LOG_DIR/node-update-zivpn.log)"
+    fi
+  fi
+fi
+
 # ── 6 · restart the whole data plane onto the new config ────────────────────
 RESTART_FAILED=()
 # Restart every INSTALLED unit, even one an earlier cleanup left disabled or
 # stopped — skipping those is what left the panel's own node offline after an
 # update. A unit that will not come up is reported with its journal.
 # Protocols the admin turned off from the panel (service-manage.sh) stay off.
-SVC_OFF_DIR="${GRVPN_SVC_OFF_DIR:-/var/lib/autoscript-node/svc-off}"
 restart_unit() {
   local u="${1%.service}.service"
   systemctl cat "$u" >/dev/null 2>&1 || return 0

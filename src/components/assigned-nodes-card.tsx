@@ -30,6 +30,7 @@ export function AssignedNodesCard({
   accountId,
   accountUuid,
   uuid,
+  planNodeIds,
   username,
   loginUsername,
   protocol,
@@ -40,6 +41,9 @@ export function AssignedNodesCard({
    *  server does. */
   accountUuid?: string;
   uuid?: string;
+  /** Server-reported assignment fallback for accounts whose scope only lives
+   *  in plan_node_ids (bot/purchased/legacy accounts). */
+  planNodeIds?: string[];
   username: string;
   loginUsername?: string;
   protocol?: string;
@@ -53,9 +57,11 @@ export function AssignedNodesCard({
   // "pushed" is what the node confirmed. The account page must not claim a node
   // is serving this account when delivery never landed.
   const applied = useAppliedFleet();
+  const planKey = planNodeIds?.join(",") ?? "";
   const scopeRef = useMemo(
-    () => ({ id: accountId, accountUuid, uuid }),
-    [accountId, accountUuid, uuid],
+    () => ({ id: accountId, accountUuid, uuid, planNodeIds: planKey ? planNodeIds : undefined }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [accountId, accountUuid, uuid, planKey],
   );
 
   const scope = useMemo(() => getScope(scopeRef), [scopeRef, scopeVersion]);

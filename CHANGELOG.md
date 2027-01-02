@@ -2,6 +2,24 @@
 
 Stable releases are available on [GitHub](https://github.com/Ghostrelicc/Vortexadev/releases).
 
+## v1.6.4 - Official ZiVPN installer, assignment fix, subscription redesign
+
+### Fixed
+- ZiVPN node assignments no longer disappear: scope lookups match every account identity alias (`id`, `accountUuid`, `uuid`, `username`) case-insensitively, a non-empty assignment always beats a stale empty entry, and fleet scope merges no longer let an empty browser snapshot de-assign nodes. Single-account saves now persist `assignedNodeIds` and mirror node scope with merge semantics, so account delivery stays aligned with the selected nodes.
+- Account edits and bulk creation keep node selections stable.
+
+### Changed
+- ZiVPN is provisioned by running the official `zahidbd2/udp-zivpn` installer scripts verbatim (`zi.sh` for amd64, `zi2.sh` for arm64, `uninstall.sh` for removal) on fresh installs, protocol installs/reinstalls, panel local-node installs and existing nodes during node updates. A minimal PATH shim keeps `apt-get upgrade` from upgrading the OS, the installer receives a random disabled sentinel password, and the configured listen port plus panel-managed account passwords are restored after reinstall. Legacy `grvpn-zivpn.service` units and the `REIGNOVAX_ZIVPN` NAT chain are retired automatically.
+- The account page, account summaries, connection list and subscription page now match the ZiVPN app's actual server-address + password model; Obfs and port-range cards, badges and instructions were removed. Each server offers **Copy host**, **Copy app link** (`zivpn://HOST@PASSWORD`) and password reveal/copy.
+- Subscription page redesigned with a compact hero, tighter spacing and a 1040px content column, plus a dedicated ZiVPN setup card that shows only the server address and password (inline for one server, a compact list for several).
+- Panel ZiVPN setup/teardown scripts locate the shared official-installer helper and allow 600s for installer downloads/package updates.
+
+### Node update - 3.17.0
+- New installs and existing nodes converge to the official ZiVPN layout: official binary, `zivpn.service` unit, RSA-4096 certificate, kernel buffers and idempotent `6000:19999 -> listener` UDP DNAT rule, with the old unit and redirect chain removed.
+
+### Updating
+Back up, update the panel with `reignovax update --stable`, then run `reignovax update-nodes`.
+
 ## v1.6.3 - ZiVPN app connectivity fix
 
 ### Added

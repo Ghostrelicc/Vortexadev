@@ -109,56 +109,6 @@ fw_allow() { # fw_allow <port> <tcp|udp>
   fi
 }
 
-fw_allow_zivpn() { # ZiVPN app dials the whole 6000-19999 UDP hop range
-  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow 6000:19999/udp comment "grvpn $SVC" >/dev/null 2>&1 || true
-  elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
-    firewall-cmd --permanent --add-port=6000-19999/udp >/dev/null 2>&1 || true
-    firewall-cmd --reload >/dev/null 2>&1 || true
-  elif command -v iptables >/dev/null 2>&1; then
-    iptables -C INPUT -p udp --dport 6000:19999 -j ACCEPT 2>/dev/null \
-      || iptables -I INPUT -p udp --dport 6000:19999 -j ACCEPT 2>/dev/null || true
-    if command -v iptables-save >/dev/null 2>&1 && [ -d /etc/iptables ]; then
-      iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
-    fi
-  fi
-}
-
-zivpn_listen_port() {
-  local port
-  port="$(sed -n 's/.*"listen"[[:space:]]*:[[:space:]]*"[^"]*:\([0-9][0-9]*\)".*/\1/p' /etc/zivpn/config.json 2>/dev/null | head -n1 || true)"
-  case "$port" in ''|*[!0-9]*) port=5667 ;; esac
-  echo "$port"
-}
-
-zivpn_hop_rules() { # zivpn_hop_rules <port>|off — PREROUTING 6000:19999 -> listen port
-  local port="$1" bin
-  for bin in iptables ip6tables; do
-    command -v "$bin" >/dev/null 2>&1 || continue
-    if [ "$port" = off ]; then
-      "$bin" -w 2 -t nat -C PREROUTING -p udp --dport 6000:19999 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j REIGNOVAX_ZIVPN 2>/dev/null \
-        && "$bin" -w 2 -t nat -D PREROUTING -p udp --dport 6000:19999 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j REIGNOVAX_ZIVPN 2>/dev/null || true
-      "$bin" -w 2 -t nat -C PREROUTING -p udp --dport 6000:19999 -j REIGNOVAX_ZIVPN 2>/dev/null \
-        && "$bin" -w 2 -t nat -D PREROUTING -p udp --dport 6000:19999 -j REIGNOVAX_ZIVPN 2>/dev/null || true
-      "$bin" -w 2 -t nat -F REIGNOVAX_ZIVPN 2>/dev/null || true
-      continue
-    fi
-    "$bin" -w 2 -t nat -N REIGNOVAX_ZIVPN 2>/dev/null || true
-    if ! "$bin" -w 2 -t nat -C REIGNOVAX_ZIVPN -m socket --nowildcard -j RETURN 2>/dev/null \
-       || ! "$bin" -w 2 -t nat -C REIGNOVAX_ZIVPN -j REDIRECT --to-ports "$port" 2>/dev/null; then
-      "$bin" -w 2 -t nat -F REIGNOVAX_ZIVPN 2>/dev/null || true
-      "$bin" -w 2 -t nat -A REIGNOVAX_ZIVPN -m socket --nowildcard -j RETURN 2>/dev/null || true
-      "$bin" -w 2 -t nat -A REIGNOVAX_ZIVPN -j REDIRECT --to-ports "$port" 2>/dev/null || true
-    fi
-    if ! "$bin" -w 2 -t nat -C PREROUTING -p udp --dport 6000:19999 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j REIGNOVAX_ZIVPN 2>/dev/null \
-       && ! "$bin" -w 2 -t nat -C PREROUTING -p udp --dport 6000:19999 -j REIGNOVAX_ZIVPN 2>/dev/null; then
-      "$bin" -w 2 -t nat -A PREROUTING -p udp --dport 6000:19999 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j REIGNOVAX_ZIVPN 2>/dev/null \
-        || "$bin" -w 2 -t nat -A PREROUTING -p udp --dport 6000:19999 -j REIGNOVAX_ZIVPN 2>/dev/null || true
-    fi
-  done
-  return 0
-}
-
 unit_up() { systemctl enable "$1" >/dev/null 2>&1 || true
             systemctl reset-failed "$1" >/dev/null 2>&1 || true
             systemctl restart "$1" >>"$JOB_LOG" 2>&1
@@ -262,81 +212,31 @@ xray_uninstall() {
   log "xray removed (accounts and config are kept for a later install)"
 }
 
-# ── ZIVPN ───────────────────────────────────────────────────────────────────
-zivpn_fetch() {
-  local ARCH ZARCH url
-  ARCH="$(uname -m)"
-  case "$ARCH" in x86_64|amd64) ZARCH=amd64 ;; aarch64|arm64) ZARCH=arm64 ;; *) return 1 ;; esac
-  for url in \
-    "https://github.com/zahidbd2/udp-zivpn/releases/latest/download/udp-zivpn-linux-${ZARCH}" \
-    "https://github.com/zahidbd2/zi-vpn/releases/latest/download/zivpn-linux-${ZARCH}" \
-    "https://github.com/zahidbd2/zivpn/releases/latest/download/zivpn-linux-${ZARCH}" \
-    "https://raw.githubusercontent.com/zahidbd2/udp-zivpn/main/zivpn-linux-${ZARCH}"
-  do
-    if curl -fsSL --connect-timeout 10 --max-time 120 "$url" -o /usr/local/bin/zivpn.new 2>/dev/null \
-       && [ -s /usr/local/bin/zivpn.new ] && head -c 4 /usr/local/bin/zivpn.new | grep -q ELF; then
-      chmod +x /usr/local/bin/zivpn.new
-      mv -f /usr/local/bin/zivpn.new /usr/local/bin/zivpn
-      return 0
-    fi
-    rm -f /usr/local/bin/zivpn.new
-  done
-  return 1
+# ── ZIVPN ────────────────────────────────────────────────────────────────────
+# The vendor scripts are the single source of truth for the ZiVPN layout: the
+# helper downloads zi.sh / zi2.sh (or uninstall.sh) and runs them verbatim.
+zivpn_helper() {
+  local helper="$ROOT/scripts/zivpn-official.sh"
+  [ -f "$helper" ] || fail "zivpn helper missing — update the node first"
+  bash "$helper" "$1" >>"$JOB_LOG" 2>&1
 }
 zivpn_install() {
-  if [ "$ACTION" = reinstall ] || [ ! -x /usr/local/bin/zivpn ]; then
-    log "downloading ZIVPN"
-    systemctl stop zivpn >/dev/null 2>&1 || true
-    zivpn_fetch || fail "could not download the ZIVPN binary for $(uname -m)"
-  fi
   clear_off
-  install -d -m 0755 /etc/zivpn
-  if [ ! -f /etc/zivpn/config.json ]; then
-    zivpn_unused="__grvpn_disabled_$(openssl rand -hex 24)"
-    (umask 077; cat >/etc/zivpn/config.json <<ZCFG
-{ "listen": ":5667", "cert": "/etc/zivpn/zivpn.crt", "key": "/etc/zivpn/zivpn.key", "obfs": "zivpn", "auth": { "mode": "passwords", "config": ["$zivpn_unused", "$zivpn_unused"] } }
-ZCFG
-    )
+  zivpn_helper install || fail "the official ZiVPN installer failed (see the job log)"
+  systemctl reset-failed zivpn.service >/dev/null 2>&1 || true
+  systemctl enable zivpn.service >/dev/null 2>&1 || true
+  if ! systemctl is-active --quiet zivpn.service; then
+    unit_up zivpn.service || fail "zivpn.service did not start"
   fi
-  if [ -e /usr/local/etc/xray/fullchain.pem ] && [ -e /usr/local/etc/xray/privkey.pem ] && command -v jq >/dev/null 2>&1; then
-    local t; t="$(mktemp)"
-    jq --arg c "$(readlink -f /usr/local/etc/xray/fullchain.pem)" --arg k "$(readlink -f /usr/local/etc/xray/privkey.pem)" \
-      '.cert=$c | .key=$k' /etc/zivpn/config.json >"$t" 2>/dev/null && mv "$t" /etc/zivpn/config.json || rm -f "$t"
-  elif [ ! -f /etc/zivpn/zivpn.crt ]; then
-    openssl req -x509 -nodes -sha384 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 \
-      -keyout /etc/zivpn/zivpn.key -out /etc/zivpn/zivpn.crt -days 3650 \
-      -subj "/CN=zivpn-${NODE_ID:-node}" >>"$JOB_LOG" 2>&1 || true
-  fi
-  cat >/etc/systemd/system/zivpn.service <<'UNIT'
-[Unit]
-Description=ZIVPN UDP server
-After=network.target
-[Service]
-ExecStart=/usr/local/bin/zivpn server -c /etc/zivpn/config.json
-Restart=on-failure
-RestartSec=3
-LimitNOFILE=65535
-[Install]
-WantedBy=multi-user.target
-UNIT
-  systemctl daemon-reload
-  fw_allow 5667 udp
-  fw_allow_zivpn
-  zivpn_hop_rules "$(zivpn_listen_port)"
-  unit_up zivpn || fail "zivpn did not start"
   set_env INSTALL_ZIVPN 1
   agent_resync
 }
 zivpn_uninstall() {
   mark_off
-  zivpn_hop_rules off
-  unit_off zivpn
-  rm -f /etc/systemd/system/zivpn.service /usr/local/bin/zivpn
-  systemctl daemon-reload
+  zivpn_helper uninstall || true
   set_env INSTALL_ZIVPN 0
-  log "zivpn removed (its config is kept for a later install)"
+  log "zivpn removed with the official uninstall.sh"
 }
-
 # ── WireGuard / AmneziaWG ───────────────────────────────────────────────────
 wg_rand() { local r; r="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"; echo $(( $1 + r % ($2 - $1 + 1) )); }
 wg_vars() {

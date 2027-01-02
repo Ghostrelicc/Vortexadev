@@ -2600,7 +2600,13 @@ function CreateDialog({
         for (const a of accs ?? []) {
           if (!a?.id) continue;
           scopesPersisted.push(
-            saveScope({ accountId: a.id, nodes: scopeIds.slice(), restricted: true, protoByNode }, a),
+            saveScope({
+              accountId: a.id,
+              nodes: scopeIds.slice(),
+              restricted: true,
+              protocols: [planeOfKind(kind)],
+              protoByNode,
+            }, a),
           );
         }
         // NOTE: assigning a user to a node no longer flips the node to
@@ -2620,7 +2626,13 @@ function CreateDialog({
           for (const nid of scopeIds) protoByNode[nid] = [planeOfKind(kind)];
           persisted = await Promise.all(
             (accs ?? []).filter((a) => a?.id).map((a) =>
-              saveScope({ accountId: a.id, nodes: scopeIds.slice(), restricted: true, protoByNode }, a),
+              saveScope({
+                accountId: a.id,
+                nodes: scopeIds.slice(),
+                restricted: true,
+                protocols: [planeOfKind(kind)],
+                protoByNode,
+              }, a),
             ),
           );
         }
@@ -3551,6 +3563,7 @@ function TrialDialog({
           accountId: acc.id,
           nodes: scopeIds,
           restricted: true,
+          protocols: [kind],
           protoByNode,
         }, acc);
         if (!ok) {
@@ -3782,6 +3795,8 @@ function EditDialog({
             import("@/lib/account-push-report"),
           ]);
           syncAccountToNodes(id, {
+            accountUuid: acc?.accountUuid,
+            uuid: acc?.uuid,
             onDone: (results) => reportAccountPushOutcome(acc?.username ?? "", results),
           });
         })();
