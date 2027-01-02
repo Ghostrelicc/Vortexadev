@@ -1014,6 +1014,22 @@ function AccountDetail() {
                   hint={new Date(data.expiresAt).toLocaleDateString()}
                 />
               </div>
+              <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+                <MetricCard
+                  size="compact"
+                  icon={Network}
+                  label="Port range"
+                  value="6000-19999"
+                  hint="UDP range the app dials"
+                />
+                <MetricCard
+                  size="compact"
+                  icon={Lock}
+                  label="Obfs"
+                  value="hu``hqb`c"
+                  hint="built-in Salamander key"
+                />
+              </div>
               <AssignedNodesCard
                 accountId={String(data.id)}
                 accountUuid={data.accountUuid}
@@ -1669,8 +1685,10 @@ function AccountDetail() {
                   {data.protocol === "zivpn" && (
                     <p className="text-xs text-muted-foreground">
                       Per-user UDP password — saved here it is inserted into the ZIVPN daemon on
-                      every node you selected for this account. The OBFS password is fleet-wide and
-                      set in Settings. Revoking or expiring this account removes only this password.
+                      every node you selected for this account. The ZiVPN app uses the bundled
+                      server’s built-in obfs (hu``hqb`c) and UDP port range 6000-19999; the
+                      fleet OBFS value in Settings is stored on nodes but does not change the wire
+                      key. Revoking or expiring this account removes only this password.
                     </p>
                   )}
                 </div>

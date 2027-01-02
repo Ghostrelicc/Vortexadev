@@ -174,11 +174,61 @@ fw_allow() { # fw_allow <port> <protocol> <comment>
   local port="$1" proto="${2:-tcp}"
   case "$FW" in
     ufw)       ufw allow "$port"/"$proto" comment "${3:-grvpn}" >/dev/null 2>&1 || true ;;
-    firewalld) firewall-cmd --permanent --add-port="$port"/"$proto" >/dev/null 2>&1 || true ;;
+    firewalld)
+      firewall-cmd --permanent --add-port="$port"/"$proto" >/dev/null 2>&1 || true
+      firewall-cmd --reload >/dev/null 2>&1 || true ;;
     nft|iptables)
       iptables -C INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null || \
         iptables -I INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null || true ;;
   esac
+}
+fw_allow_zivpn() { # fw_allow_zivpn <comment> — app dials the whole UDP hop range
+  local comment="${1:-grvpn zivpn}"
+  case "$FW" in
+    ufw) ufw allow 6000:19999/udp comment "$comment" >/dev/null 2>&1 || true ;;
+    firewalld)
+      firewall-cmd --permanent --add-port=6000-19999/udp >/dev/null 2>&1 || true
+      firewall-cmd --reload >/dev/null 2>&1 || true ;;
+    nft|iptables)
+      iptables -C INPUT -p udp --dport 6000:19999 -j ACCEPT 2>/dev/null || \
+        iptables -I INPUT -p udp --dport 6000:19999 -j ACCEPT 2>/dev/null || true
+      if command -v iptables-save >/dev/null 2>&1 && [ -d /etc/iptables ]; then
+        iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
+      fi ;;
+  esac
+}
+zivpn_listen_port() {
+  local port
+  port="$(sed -n 's/.*"listen"[[:space:]]*:[[:space:]]*"[^"]*:\([0-9][0-9]*\)".*/\1/p' /etc/zivpn/config.json 2>/dev/null | head -n1 || true)"
+  case "$port" in ''|*[!0-9]*) port=5667 ;; esac
+  echo "$port"
+}
+zivpn_hop_rules() { # zivpn_hop_rules <port>|off — PREROUTING 6000:19999 -> listen port
+  local port="$1" bin
+  for bin in iptables ip6tables; do
+    command -v "$bin" >/dev/null 2>&1 || continue
+    if [ "$port" = off ]; then
+      "$bin" -w 2 -t nat -C PREROUTING -p udp --dport 6000:19999 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j REIGNOVAX_ZIVPN 2>/dev/null \
+        && "$bin" -w 2 -t nat -D PREROUTING -p udp --dport 6000:19999 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j REIGNOVAX_ZIVPN 2>/dev/null || true
+      "$bin" -w 2 -t nat -C PREROUTING -p udp --dport 6000:19999 -j REIGNOVAX_ZIVPN 2>/dev/null \
+        && "$bin" -w 2 -t nat -D PREROUTING -p udp --dport 6000:19999 -j REIGNOVAX_ZIVPN 2>/dev/null || true
+      "$bin" -w 2 -t nat -F REIGNOVAX_ZIVPN 2>/dev/null || true
+      continue
+    fi
+    "$bin" -w 2 -t nat -N REIGNOVAX_ZIVPN 2>/dev/null || true
+    if ! "$bin" -w 2 -t nat -C REIGNOVAX_ZIVPN -m socket --nowildcard -j RETURN 2>/dev/null \
+       || ! "$bin" -w 2 -t nat -C REIGNOVAX_ZIVPN -j REDIRECT --to-ports "$port" 2>/dev/null; then
+      "$bin" -w 2 -t nat -F REIGNOVAX_ZIVPN 2>/dev/null || true
+      "$bin" -w 2 -t nat -A REIGNOVAX_ZIVPN -m socket --nowildcard -j RETURN 2>/dev/null || true
+      "$bin" -w 2 -t nat -A REIGNOVAX_ZIVPN -j REDIRECT --to-ports "$port" 2>/dev/null || true
+    fi
+    if ! "$bin" -w 2 -t nat -C PREROUTING -p udp --dport 6000:19999 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j REIGNOVAX_ZIVPN 2>/dev/null \
+       && ! "$bin" -w 2 -t nat -C PREROUTING -p udp --dport 6000:19999 -j REIGNOVAX_ZIVPN 2>/dev/null; then
+      "$bin" -w 2 -t nat -A PREROUTING -p udp --dport 6000:19999 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j REIGNOVAX_ZIVPN 2>/dev/null \
+        || "$bin" -w 2 -t nat -A PREROUTING -p udp --dport 6000:19999 -j REIGNOVAX_ZIVPN 2>/dev/null || true
+    fi
+  done
+  return 0
 }
 fw_commit() {
   case "$FW" in
@@ -965,8 +1015,12 @@ LimitNOFILE=65535
 WantedBy=multi-user.target
 UNIT
     # ZIVPN is UDP-only. A default-deny firewall previously opened only TCP,
-    # leaving a healthy daemon unreachable from every client.
+    # leaving a healthy daemon unreachable from every client. The app dials the
+    # whole 6000-19999 UDP range, so open it and redirect that range to the
+    # listener immediately instead of waiting for the first agent account push.
     fw_allow 5667 udp "zivpn UDP"
+    fw_allow_zivpn "zivpn UDP"
+    zivpn_hop_rules "$(zivpn_listen_port)"
     systemctl daemon-reload
     systemctl enable zivpn >/dev/null 2>&1 || true
     info "zivpn        ${C_GREEN}installed${C_RESET}"

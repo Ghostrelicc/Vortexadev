@@ -2,6 +2,31 @@
 
 Stable releases are available on [GitHub](https://github.com/Ghostrelicc/Vortexadev/releases).
 
+## v1.6.3 - ZiVPN app connectivity fix
+
+### Added
+- ZiVPN app guidance on the account page and subscription page: Host, UDP password, built-in Obfs (`hu``hqb`c`) and UDP port range (`6000-19999`), plus a per-server **Copy app link** (`zivpn://HOST@PASSWORD`) for the app's import field.
+- ZiVPN listener reports now distinguish a missing or invalid node config (`Listener unavailable`) from a node that has not checked in yet.
+- Per-account ZiVPN delivery failures are surfaced separately in node push results instead of failing the whole node sync.
+
+### Fixed
+- ZiVPN accounts created in the panel now connect from the ZiVPN app: installer, service manager and agent health checks open UDP `6000-19999` and redirect that range to the configured ZiVPN listener (default UDP `5667`).
+- Creating or updating a ZiVPN account reconciles the daemon password list immediately, including on the panel's local node.
+- Subscription and account profiles now emit the raw `zivpn://HOST@PASSWORD` link the app imports, with the server's direct address and the correct obfs/port range instead of the panel host and a URL-encoded link.
+- Nodes whose ZiVPN config is missing or invalid no longer advertise a dead endpoint.
+- ZiVPN firewall rules survive restarts and are re-applied every minute; stale redirect rules are cleaned up when ZiVPN is turned off or removed.
+
+### Improved
+- Saving the fleet OBFS value stores it on nodes without restarting live ZiVPN connections (the bundled server always uses its built-in Salamander key).
+- Connection rows, account summaries and the ZiVPN settings card show the port range and obfs the app actually uses.
+- Node push confirmations now handle partial failures across SSH, ZiVPN, Xray, WireGuard and MTProto planes.
+
+### Node update - 3.16.0
+- Nodes open and redirect the ZiVPN app's `6000-19999` UDP range to the configured listener, report missing/invalid ZiVPN configs as not ready, and store OBFS changes without restarting clients.
+
+### Updating
+Back up, update the panel with `reignovax update --stable`, then run `reignovax update-nodes`.
+
 ## v1.6.2 - Midnight Indigo console polish and ZiVPN fixes
 
 ### Panel

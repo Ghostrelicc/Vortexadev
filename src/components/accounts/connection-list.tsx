@@ -289,13 +289,20 @@ function ConnectionRow({ profile, username, onQr }: { profile: ConnectionProfile
               )}
             >
               {s === "none" ? <LockOpen className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-              {s === "reality" ? "REALITY" : s === "tls" ? "TLS" : "nTLS"} :{profile.port}
+              {net === "zivpn"
+                ? `UDP ${profile.portRange || "6000-19999"}`
+                : `${s === "reality" ? "REALITY" : s === "tls" ? "TLS" : "nTLS"} :${profile.port}`}
             </Badge>
+            {net === "zivpn" && profile.obfs ? (
+              <Badge variant="outline" className="font-mono text-caption">
+                obfs {profile.obfs}
+              </Badge>
+            ) : null}
           </div>
           <p className="truncate font-mono text-xs text-muted-foreground">
-            {dial}:{profile.port}
+            {net === "zivpn" ? dial : `${dial}:${profile.port}`}
             {showHost ? <span> · host {profile.host}</span> : null}
-            {profile.sni && profile.sni !== profile.host ? <span> · sni {profile.sni}</span> : null}
+            {profile.sni && profile.sni !== profile.host && net !== "zivpn" ? <span> · sni {profile.sni}</span> : null}
             {profile.path ? <span> · {profile.path}</span> : null}
           </p>
         </div>

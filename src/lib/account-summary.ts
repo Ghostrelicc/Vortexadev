@@ -60,6 +60,10 @@ export function buildAccountSummary(
     ) || "—";
   const isZivpn = a.protocol === "zivpn";
   const zProfile = isZivpn ? profiles[0] : undefined;
+  // The ZiVPN app dials the 6000-19999 UDP range and speaks the bundled
+  // daemon's built-in Salamander key; config.json's obfs field is ignored.
+  const zRange = zProfile?.portRange || "6000-19999";
+  const zObfs = zProfile?.obfs || "hu``hqb`c";
   const isSsh = a.protocol === "ssh";
   const ipLimitLabel = `${a.online ?? 0}/${a.ipLimit ? a.ipLimit : "∞"} IPs`;
 
@@ -74,7 +78,7 @@ export function buildAccountSummary(
   const serverLines = isSsh && sshNodeBlocks.length ? sshNodeBlocks : [pad("Host", host)];
 
   const accessLines = isZivpn
-    ? [pad("Protocol", "ZiVPN UDP"), pad("UDP port", zProfile ? String(zProfile.port) : "5667")]
+    ? [pad("Protocol", "ZiVPN UDP"), pad("Port range", zRange), pad("Obfs", zObfs)]
     : [
         pad("Protocol", PROTOCOL_LABELS[a.protocol]),
         pad("TLS ports", isSsh ? SSH_TLS_PORTS.join(", ") : tlsPorts),

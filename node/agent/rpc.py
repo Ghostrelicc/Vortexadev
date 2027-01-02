@@ -388,6 +388,9 @@ def build_app(cfg: Config) -> FastAPI:
         failed_ssh = sorted(set(failed_ssh) | set(failed_routes))
 
         failed = {plane: names for plane, names in (("ssh", failed_ssh), ("zivpn", failed_zivpn)) if names}
+        # `ok` reflects per-account failures too, but `error` must stay empty
+        # when only individual accounts failed: a non-empty top-level error made
+        # the panel treat the whole push as failed instead of partial.
         acked = False
         try:
             from . import heartbeat as heartbeat_state
@@ -418,7 +421,8 @@ def build_app(cfg: Config) -> FastAPI:
             print("[warn] direct user-set state sync failed: %s" % e, flush=True)
         return {
             "ok": not errors and not failed,
-            "error": "; ".join(errors + details),
+            "error": "; ".join(errors),
+            "failedDetail": "; ".join(details),
             # Whole-plane failures only; per-account failures travel in `failed`
             # so the panel can confirm every other account of this revision.
             "errors": errors,

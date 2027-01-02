@@ -109,6 +109,56 @@ fw_allow() { # fw_allow <port> <tcp|udp>
   fi
 }
 
+fw_allow_zivpn() { # ZiVPN app dials the whole 6000-19999 UDP hop range
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw allow 6000:19999/udp comment "grvpn $SVC" >/dev/null 2>&1 || true
+  elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    firewall-cmd --permanent --add-port=6000-19999/udp >/dev/null 2>&1 || true
+    firewall-cmd --reload >/dev/null 2>&1 || true
+  elif command -v iptables >/dev/null 2>&1; then
+    iptables -C INPUT -p udp --dport 6000:19999 -j ACCEPT 2>/dev/null \
+      || iptables -I INPUT -p udp --dport 6000:19999 -j ACCEPT 2>/dev/null || true
+    if command -v iptables-save >/dev/null 2>&1 && [ -d /etc/iptables ]; then
+      iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
+    fi
+  fi
+}
+
+zivpn_listen_port() {
+  local port
+  port="$(sed -n 's/.*"listen"[[:space:]]*:[[:space:]]*"[^"]*:\([0-9][0-9]*\)".*/\1/p' /etc/zivpn/config.json 2>/dev/null | head -n1 || true)"
+  case "$port" in ''|*[!0-9]*) port=5667 ;; esac
+  echo "$port"
+}
+
+zivpn_hop_rules() { # zivpn_hop_rules <port>|off — PREROUTING 6000:19999 -> listen port
+  local port="$1" bin
+  for bin in iptables ip6tables; do
+    command -v "$bin" >/dev/null 2>&1 || continue
+    if [ "$port" = off ]; then
+      "$bin" -w 2 -t nat -C PREROUTING -p udp --dport 6000:19999 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j REIGNOVAX_ZIVPN 2>/dev/null \
+        && "$bin" -w 2 -t nat -D PREROUTING -p udp --dport 6000:19999 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j REIGNOVAX_ZIVPN 2>/dev/null || true
+      "$bin" -w 2 -t nat -C PREROUTING -p udp --dport 6000:19999 -j REIGNOVAX_ZIVPN 2>/dev/null \
+        && "$bin" -w 2 -t nat -D PREROUTING -p udp --dport 6000:19999 -j REIGNOVAX_ZIVPN 2>/dev/null || true
+      "$bin" -w 2 -t nat -F REIGNOVAX_ZIVPN 2>/dev/null || true
+      continue
+    fi
+    "$bin" -w 2 -t nat -N REIGNOVAX_ZIVPN 2>/dev/null || true
+    if ! "$bin" -w 2 -t nat -C REIGNOVAX_ZIVPN -m socket --nowildcard -j RETURN 2>/dev/null \
+       || ! "$bin" -w 2 -t nat -C REIGNOVAX_ZIVPN -j REDIRECT --to-ports "$port" 2>/dev/null; then
+      "$bin" -w 2 -t nat -F REIGNOVAX_ZIVPN 2>/dev/null || true
+      "$bin" -w 2 -t nat -A REIGNOVAX_ZIVPN -m socket --nowildcard -j RETURN 2>/dev/null || true
+      "$bin" -w 2 -t nat -A REIGNOVAX_ZIVPN -j REDIRECT --to-ports "$port" 2>/dev/null || true
+    fi
+    if ! "$bin" -w 2 -t nat -C PREROUTING -p udp --dport 6000:19999 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j REIGNOVAX_ZIVPN 2>/dev/null \
+       && ! "$bin" -w 2 -t nat -C PREROUTING -p udp --dport 6000:19999 -j REIGNOVAX_ZIVPN 2>/dev/null; then
+      "$bin" -w 2 -t nat -A PREROUTING -p udp --dport 6000:19999 -m addrtype --dst-type LOCAL -m conntrack --ctstate NEW -j REIGNOVAX_ZIVPN 2>/dev/null \
+        || "$bin" -w 2 -t nat -A PREROUTING -p udp --dport 6000:19999 -j REIGNOVAX_ZIVPN 2>/dev/null || true
+    fi
+  done
+  return 0
+}
+
 unit_up() { systemctl enable "$1" >/dev/null 2>&1 || true
             systemctl reset-failed "$1" >/dev/null 2>&1 || true
             systemctl restart "$1" >>"$JOB_LOG" 2>&1
@@ -271,12 +321,15 @@ WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload
   fw_allow 5667 udp
+  fw_allow_zivpn
+  zivpn_hop_rules "$(zivpn_listen_port)"
   unit_up zivpn || fail "zivpn did not start"
   set_env INSTALL_ZIVPN 1
   agent_resync
 }
 zivpn_uninstall() {
   mark_off
+  zivpn_hop_rules off
   unit_off zivpn
   rm -f /etc/systemd/system/zivpn.service /usr/local/bin/zivpn
   systemctl daemon-reload

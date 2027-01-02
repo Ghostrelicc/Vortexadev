@@ -20,7 +20,7 @@ export function ZivpnObfsCard() {
   });
   const facts = useQuery({
     queryKey: ["reality-nodes"],
-    queryFn: () => req<Record<string, { zivpn?: { port: number; ready?: boolean }; directAddress?: string }>>("/reality/nodes"),
+    queryFn: () => req<Record<string, { zivpn?: { port?: number; ready?: boolean }; directAddress?: string }>>("/reality/nodes"),
     refetchInterval: 30_000,
   });
   const value = draft ?? settings.data?.obfs ?? "";
@@ -29,7 +29,7 @@ export function ZivpnObfsCard() {
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["protocols", "zivpn"] });
       setDraft(undefined);
-      toast.success("Saved for the fleet. Nodes apply it at their next check-in.", { important: true });
+      toast.success("Saved for the fleet. Nodes store it at their next check-in.", { important: true });
     },
     onError: (error: Error) => toast.error(error.message),
   });
@@ -44,13 +44,15 @@ export function ZivpnObfsCard() {
           {show ? <EyeOff /> : <Eye />}
         </Button>
         <Button onClick={() => {
-          if (window.confirm("Apply this OBFS password across the fleet? Clients must use the new value to connect.")) save.mutate();
+          if (window.confirm("Save this OBFS value for the fleet? The ZiVPN app still connects with its built-in obfs (hu``hqb`c), which the bundled server always uses.")) save.mutate();
         }} disabled={save.isPending || !settings.isSuccess || draft === undefined || !/^[\x21-\x7e]{1,128}$/.test(value)}>
           {save.isPending ? "Saving…" : "Save for fleet"}
         </Button>
       </div>
       {settings.isError && <Button variant="outline" onClick={() => void settings.refetch()}>Retry ZiVPN settings</Button>}
-      <p className="text-xs text-muted-foreground">A fleet password takes effect when each managed ZiVPN node checks in. Refresh connection details after changing it.</p>
+      <p className="text-xs text-muted-foreground">
+        Stored on each managed ZiVPN node at its next check-in. The bundled ZiVPN server always uses its built-in obfs (hu``hqb`c) and listens on UDP 5667 while redirecting 6000-19999, so the ZiVPN app keeps using the default obfs and port range.
+      </p>
     </SectionCard>
     <SectionCard title="UDP listeners" meta={<Button variant="outline" size="sm" onClick={() => void facts.refetch()} disabled={facts.isFetching}>Refresh</Button>}>
       {facts.isError && <p className="text-sm text-destructive">Could not refresh listener reports.</p>}
@@ -61,7 +63,7 @@ export function ZivpnObfsCard() {
           return <li key={node.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
             <div>
               <p className="font-medium">{node.tag || node.id}</p>
-              <p className="text-xs text-muted-foreground">{report?.directAddress || node.vpnDomain || node.ip}{endpoint && ` · UDP ${endpoint.port}`}</p>
+              <p className="text-xs text-muted-foreground">{report?.directAddress || node.vpnDomain || node.ip}{endpoint?.port ? ` · UDP ${endpoint.port}` : ""}</p>
             </div>
             <Badge variant={endpoint?.ready === true ? "success" : endpoint?.ready === false ? "destructive" : "outline"}>
               {endpoint?.ready === true ? "Listener bound" : endpoint?.ready === false ? "Listener unavailable" : "Awaiting listener report"}

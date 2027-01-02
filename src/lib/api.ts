@@ -798,6 +798,7 @@ export interface ConnectionProfile {
   network: XrayNet | string; text: string; nodeId: string;
   country: string; username?: string; password?: string;
   mode?: string; cdn?: string; device?: string; address?: string; sni?: string;
+  portRange?: string; obfs?: string;
   xrayOutbound?: Record<string, unknown>;
   xrayClientConfig?: Record<string, unknown>;
   reverseListenPort?: number;

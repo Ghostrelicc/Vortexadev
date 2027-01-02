@@ -38,13 +38,16 @@ def public_info() -> dict:
     from . import svcoff
     try:
         cfg = json.loads(CONFIG.read_text())
-        port = _listen_port(cfg)
+        port = _listen_port(cfg) if isinstance(cfg, dict) else 0
         if port:
             return {"port": port, "obfs": str(cfg.get("obfs") or "zivpn")[:128],
                     "ready": not svcoff.is_off("zivpn") and udp_listening(port)}
     except (OSError, ValueError, AttributeError):
         pass
-    return {}
+    # Report an explicit not-ready fact instead of an empty object so the panel
+    # can tell "ZiVPN config is missing/invalid on this node" apart from "this
+    # node has not checked in yet", and avoids advertising a dead endpoint.
+    return {"ready": False}
 
 
 def _write_config(cfg: dict) -> None:
@@ -141,6 +144,9 @@ def _ensure_udp(port: int, open_port) -> None:
     last = _FW_CHECKED_AT.get(port)
     if last is None or now - last >= 60:
         open_port(port, 0, proto="udp", label="zivpn")
+        # The ZiVPN app dials 6000-19999 by default; keep that UDP range open
+        # too so a missing/racing redirect rule never silently drops packets.
+        open_port(_HOP_RANGE, 0, proto="udp", label="zivpn hop")
         for binary in ("iptables", "ip6tables"):
             _repair_hop_rule(binary, port)
         _FW_CHECKED_AT.clear()
@@ -157,20 +163,27 @@ def _repair_hop_rule(binary: str, port: int | None) -> None:
 
     jump = ("PREROUTING", "-p", "udp", "--dport", _HOP_RANGE, "-m", "addrtype", "--dst-type", "LOCAL",
             "-m", "conntrack", "--ctstate", "NEW", "-j", _HOP_CHAIN)
+    plain_jump = ("PREROUTING", "-p", "udp", "--dport", _HOP_RANGE, "-j", _HOP_CHAIN)
     if port is None:
-        if run("-C", *jump):
-            run("-D", *jump)
+        for rule in (jump, plain_jump):
+            if run("-C", *rule):
+                run("-D", *rule)
+        run("-F", _HOP_CHAIN)
         return
     exempt = (_HOP_CHAIN, "-m", "socket", "--nowildcard", "-j", "RETURN")
     redirect = (_HOP_CHAIN, "-j", "REDIRECT", "--to-ports", str(port))
     if not (run("-C", *exempt) and run("-C", *redirect)):
-        if run("-C", *jump):
-            run("-D", *jump)
         run("-N", _HOP_CHAIN)
-        if not run("-F", _HOP_CHAIN) or not run("-A", *exempt) or not run("-A", *redirect):
+        run("-F", _HOP_CHAIN)
+        # --nowildcard keeps locally-originated traffic on its real port. Some
+        # kernels/containers lack the socket match; the redirect must still be
+        # installed in that case, otherwise the whole port range stays dead.
+        run("-A", *exempt)
+        if not run("-A", *redirect):
             return
-    if not run("-C", *jump):
-        run("-A", *jump)
+    if not (run("-C", *jump) or run("-C", *plain_jump)):
+        if not run("-A", *jump):
+            run("-A", *plain_jump)
 
 
 def ensure_udp_health(active_users: bool) -> None:
@@ -193,6 +206,10 @@ def ensure_udp_health(active_users: bool) -> None:
         port = _listen_port(cfg)
         if not port:
             return
+        # Range redirect + firewall must exist whenever the service is
+        # configured, even with zero active accounts or while the daemon is
+        # restarting, because clients dial 6000-19999 from the first try.
+        _ensure_udp(port, wg._fw_open)
         if raw != cfg:
             # Repair configs written by older agents (invalid resolver/outbound
             # keys) and clear the crash-loop latch so the daemon can bind again.
@@ -203,13 +220,15 @@ def ensure_udp_health(active_users: bool) -> None:
                 return
             if active_users:
                 wait_until_up(port=port)
-        if active_users and udp_listening(port):
-            _ensure_udp(port, wg._fw_open)
 
 
 def set_obfs(value: str) -> bool:
-    """Panel-wide ZIVPN OBFS password. One value is shared by every node so a
-    client profile works on the whole fleet."""
+    """Store the panel-wide ZIVPN OBFS value.
+
+    The bundled udp-zivpn daemon ignores config.json's ``obfs`` field and
+    always speaks its fixed built-in Salamander key, so updating this value
+    must not bounce live client connections.
+    """
     value = (value or "").strip()
     if not value or not CONFIG.exists():
         return False
@@ -221,26 +240,9 @@ def set_obfs(value: str) -> bool:
         if not isinstance(raw, dict):
             return False
         cfg = _sanitize_config(raw)
-        changed = cfg.get("obfs") != value or raw != cfg
-        if not changed:
+        if cfg.get("obfs") == value and raw == cfg:
             return False
-        from . import svcoff
-        running = not svcoff.is_off("zivpn") and is_up()
         _write_config({**cfg, "obfs": value})
-        if not running:
-            return True
-        try:
-            restart()
-            if port := _listen_port(cfg):
-                if not wait_until_up(port=port):
-                    raise RuntimeError(f"ZiVPN did not bind UDP port {port} after updating OBFS")
-        except Exception:
-            _write_config(cfg)
-            try:
-                restart()
-            except Exception:
-                pass
-            raise
         return True
 
 

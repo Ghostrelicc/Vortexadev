@@ -776,20 +776,23 @@ def _port_busy(port: int) -> bool:
         return False
 
 
-def _fw_open(port: int, old: int, proto: str = "udp", label: str = "wireguard") -> None:
-    """Let the new port in and close the old one (ufw / firewalld /
-    iptables — whichever the installer used)."""
+def _fw_open(port: int | str, old: int | str, proto: str = "udp", label: str = "wireguard") -> None:
+    """Let the new port (or ``start:end`` range) in and close the old one
+    (ufw / firewalld / iptables — whichever the installer used)."""
     try:
+        ufw_port = str(port)
+        fw_port = str(port).replace(":", "-") if isinstance(port, str) and ":" in port else str(port)
         if shutil.which("ufw") and "Status: active" in (_run(["ufw", "status"]).stdout or ""):
-            _run(["ufw", "allow", "%d/%s" % (port, proto), "comment", "grvpn " + label], timeout=20)
+            _run(["ufw", "allow", "%s/%s" % (ufw_port, proto), "comment", "grvpn " + label], timeout=20)
             if old:
-                _run(["ufw", "delete", "allow", "%d/%s" % (old, proto)], timeout=20)
+                _run(["ufw", "delete", "allow", "%s/%s" % (str(old), proto)], timeout=20)
             return
         if shutil.which("firewall-cmd") and _run(["firewall-cmd", "--state"]).returncode == 0:
             for extra in ([], ["--permanent"]):
-                _run(["firewall-cmd", *extra, "--add-port=%d/%s" % (port, proto)], timeout=20)
+                _run(["firewall-cmd", *extra, "--add-port=%s/%s" % (fw_port, proto)], timeout=20)
                 if old:
-                    _run(["firewall-cmd", *extra, "--remove-port=%d/%s" % (old, proto)], timeout=20)
+                    old_fw = str(old).replace(":", "-") if isinstance(old, str) and ":" in old else str(old)
+                    _run(["firewall-cmd", *extra, "--remove-port=%s/%s" % (old_fw, proto)], timeout=20)
             return
         if shutil.which("iptables"):
             rule = ["INPUT", "-p", proto, "--dport", str(port), "-j", "ACCEPT"]
@@ -803,7 +806,7 @@ def _fw_open(port: int, old: int, proto: str = "udp", label: str = "wireguard") 
                 if saved.returncode == 0 and saved.stdout:
                     rules.write_text(saved.stdout)
     except Exception as e:  # noqa: BLE001
-        print("[warn] %s: firewall update for %s %d failed: %s" % (label, proto, port, e), flush=True)
+        print("[warn] %s: firewall update for %s %s failed: %s" % (label, proto, port, e), flush=True)
 
 
 def _persist_env(key: str, value: int) -> None:

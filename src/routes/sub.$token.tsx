@@ -45,6 +45,8 @@ type Profile = {
   cdn?: string;
   mode?: string;
   path?: string;
+  portRange?: string;
+  obfs?: string;
 };
 
 type Location = { nodeId: string; node: string; country: string; countryName: string; flag: string; city: string };
@@ -542,30 +544,43 @@ function DirectConnections({ data, name, groups, clipboard }: {
   data: Subscription; name: string; groups: ReturnType<typeof groupServers>; clipboard: ClipboardActions;
 }) {
   const [passwordVisible, setPasswordVisible] = useState(false);
-  const manual = data.protocol === "ssh" || data.protocol === "zivpn";
+  const isZivpn = data.protocol === "zivpn";
+  const manual = data.protocol === "ssh" || isZivpn;
   const tunnel = data.protocol === "wireguard" || data.protocol === "amneziawg";
   const awg = data.protocol === "amneziawg";
   const login = data.sshUsername || data.username;
   const entries = data.wireguard ?? [];
   const proxies = data.mtproto ?? [];
+  const zivpnRoute = data.profiles.find((profile) => profile.network === "zivpn");
+  const zivpnObfs = zivpnRoute?.obfs || "hu``hqb`c";
+  const zivpnRange = zivpnRoute?.portRange || "6000-19999";
   return <section id="connect" className="signal-card signal-direct" aria-labelledby="connect-title">
     <div className="signal-row signal-panel-heading"><div className="signal-section-icon"><Link2 /></div>
       <div><h2 id="connect-title">{name} setup</h2><p>{manual ? "Enter these details in your tunnel app." : tunnel ? "Import a configuration in your VPN app." : "Add a proxy directly in Telegram."}</p></div></div>
     {manual ? <>
       <div className="signal-credentials">
-        <div><span>Username</span><strong>{login}</strong><CopyButton clipboard={clipboard} name="login" value={login} label="Copy username" /></div>
-        <div><span>Password</span><strong>{data.password ? (passwordVisible ? data.password : "••••••••") : "Unavailable"}</strong>
+        <div><span>{isZivpn ? "Username (reference)" : "Username"}</span><strong>{login}</strong><CopyButton clipboard={clipboard} name="login" value={login} label="Copy username" /></div>
+        <div><span>{isZivpn ? "UDP password" : "Password"}</span><strong>{data.password ? (passwordVisible ? data.password : "••••••••") : "Unavailable"}</strong>
           <div className="signal-actions">{data.password && <>
             <button className="signal-button" type="button" aria-pressed={passwordVisible} onClick={() => setPasswordVisible((visible) => !visible)}>{passwordVisible ? "Hide" : "Reveal"}</button>
             <CopyButton clipboard={clipboard} name="password" value={data.password} label="Copy password" />
           </>}</div></div>
       </div>
+      {isZivpn && <div className="signal-credentials">
+        <div><span>Obfs</span><strong>{zivpnObfs}</strong><CopyButton clipboard={clipboard} name="obfs" value={zivpnObfs} label="Copy obfs" /></div>
+        <div><span>Port range</span><strong>{zivpnRange}</strong><CopyButton clipboard={clipboard} name="port-range" value={zivpnRange} label="Copy port range" /></div>
+      </div>}
+      {isZivpn && <p className="signal-help">In the ZiVPN app, enter the server host, UDP password, the default Obfs value above and the port range. You can also copy an app link for a server and paste it into the app’s import field.</p>}
       {groups.length ? <div className="signal-list">{groups.map((server) => <div className="signal-endpoint" key={server.id}>
         <div className="signal-row"><div><h3>{server.flag} {server.name}</h3><p>{server.host}</p></div>
-          <CopyButton clipboard={clipboard} name={server.id + "-host"} value={server.host} label="Copy host" /></div>
+          <div className="signal-actions">
+            <CopyButton clipboard={clipboard} name={server.id + "-host"} value={server.host} label="Copy host" />
+            {isZivpn && data.password && <CopyButton clipboard={clipboard} name={server.id + "-app"} value={`zivpn://${server.host}@${data.password}`} label="Copy app link" />}
+          </div></div>
         <div className="signal-tags">{[...new Set(server.routes.filter((route) => route.port > 0).map((route) => {
+          if (isZivpn) return "UDP · " + (route.portRange || zivpnRange);
           const transport = route.network === "ws" ? "WebSocket" + (route.security === "tls" ? " + TLS" : "") + " " + (route.path || "/")
-            : data.protocol === "zivpn" ? "UDP" : "TCP";
+            : "TCP";
           return transport + " · " + route.port;
         }))].map((value) => <span key={value}>{value}</span>)}</div>
       </div>)}</div> : <Empty>No servers are assigned to this subscription yet.</Empty>}

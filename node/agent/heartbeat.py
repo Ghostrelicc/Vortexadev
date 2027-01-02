@@ -806,6 +806,8 @@ def _apply_user_set_unlocked(users: dict, rev: str) -> None:
     _users_failed_retry_at[0] = time.time() + USERS_FAILED_RETRY_S
     if failed_ssh:
         print("[warn] SSH credentials or outbound not applied (will retry): %s" % ", ".join(failed_ssh), flush=True)
+    if failed_zivpn:
+        print("[warn] ZiVPN passwords not applied (will retry): %s" % ", ".join(failed_zivpn), flush=True)
     _users_rev[0] = rev
     try:
         USERS_REV_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -2047,7 +2049,10 @@ async def run(cfg: Config, interval: float = 3.0) -> None:
             wd_tick += 1
             if wd_tick % 20 == 0:
                 try:
-                    await asyncio.to_thread(zivpn_svc.ensure_udp_health, bool(_known_zivpn_ids))
+                    # The app dials 6000-19999 from the first try; keep the
+                    # range redirect/firewall ready even before any account is
+                    # assigned or while the daemon is restarting.
+                    await asyncio.to_thread(zivpn_svc.ensure_udp_health, True)
                 except Exception as e:
                     print(f"[warn] ZiVPN UDP health check failed: {e}", flush=True)
 

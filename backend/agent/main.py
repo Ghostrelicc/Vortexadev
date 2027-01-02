@@ -2419,10 +2419,16 @@ def _clean_reality(raw: Any) -> dict:
     zivpn = raw.get("zivpn")
     if isinstance(zivpn, dict):
         port = zivpn.get("port")
+        ready = zivpn.get("ready") if isinstance(zivpn.get("ready"), bool) else None
         if type(port) is int and 0 < port <= 65535:
             out["zivpn"] = {"port": port, "obfs": str(zivpn.get("obfs") or "zivpn")[:128]}
-            if isinstance(zivpn.get("ready"), bool):
-                out["zivpn"]["ready"] = zivpn["ready"]
+            if ready is not None:
+                out["zivpn"]["ready"] = ready
+        elif ready is False:
+            # Node reported ZiVPN is configured/installed incorrectly (config
+            # missing or unparsable). Keep the explicit not-ready fact so
+            # connection profiles can skip it instead of inventing defaults.
+            out["zivpn"] = {"ready": False}
     front_ports = raw.get("tcpTlsPorts")
     if isinstance(front_ports, list):
         out["tcpTlsPorts"] = [p for p in front_ports[:16] if type(p) is int and 0 < p <= 65535]
@@ -4053,6 +4059,13 @@ def connection_profiles(a: dict) -> list[dict[str, Any]]:
     return merged
 
 
+# The bundled udp-zivpn server ignores config.json's `obfs` field and always
+# negotiates this built-in Salamander key. The ZiVPN app dials this UDP port
+# range by default and has fields only for Host, Password, Obfs and Port range.
+_ZIVPN_APP_OBFS = "hu``hqb`c"
+_ZIVPN_APP_PORT_RANGE = "6000-19999"
+
+
 def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
     """Only ports 80 (plain) and 443 (TLS). Users add extra Cloudflare ports themselves."""
     # WireGuard, AmneziaWG and the Telegram proxy dial the server directly
@@ -4119,22 +4132,25 @@ def _connection_profiles_base(a: dict) -> list[dict[str, Any]]:
             reported = facts.get("zivpn") or {}
             if reported.get("ready") is False:
                 return None
-            dial = facts.get("directAddress") or nhost
+            dial = str(facts.get("directAddress") or nhost or "").strip()
+            if not dial:
+                return None
             z_port = int(reported.get("port") or (zi.get("port") if local else None) or 5667)
-            z_obfs = reported.get("obfs") or zi.get("obfs") or "zivpn"
             z_sni = (zi.get("sni") or zi.get("domain") or nhost) if local else nhost
-            text = ("Server: " + dial + "\r\n"
-                    "Port: " + str(z_port) + " (UDP)\r\n"
-                    "UDP password: " + z_pass + "\r\n"
-                    "SNI: " + z_sni + "\r\n"
-                    "Obfs: " + z_obfs + "\r\n"
-                    "Reference (username): " + z_user)
+            # The app's import/copy link format is literally zivpn://HOST@PASS:
+            # it splits at the last '@' and does not URL-decode either half.
+            app_link = f"zivpn://{dial}@{z_pass}"
+            text = ("Host: " + dial + "\n"
+                    "Password: " + z_pass + "\n"
+                    "Obfs: " + _ZIVPN_APP_OBFS + "\n"
+                    "Port range: " + _ZIVPN_APP_PORT_RANGE + " (UDP)")
             row: dict[str, Any] = {
-                "label": f"ZIVPN · UDP :{z_port}",
+                "label": "ZIVPN - UDP " + _ZIVPN_APP_PORT_RANGE,
                 "network": "zivpn", "security": "tls",
                 "host": dial, "address": dial, "sni": z_sni, "port": z_port, "path": "",
+                "portRange": _ZIVPN_APP_PORT_RANGE, "obfs": _ZIVPN_APP_OBFS,
                 "username": z_user, "password": z_pass,
-                "link": f"zivpn://:{quote(z_pass, safe='')}@{dial}:{z_port}?sni={quote(z_sni, safe='')}&obfs={quote(z_obfs, safe='')}",
+                "link": app_link,
                 "text": text,
             }
             if nlabel:
@@ -5182,6 +5198,14 @@ def apply_speed_limit(username: str, up_kbps: int, dn_kbps: int) -> None:
 
 
 def provision_account(a: dict) -> None:
+    if (a.get("protocol") or "").lower() == "zivpn":
+        # ZIVPN access is the daemon password list, rebuilt from the account
+        # table by _zivpn_reconcile(); there is no provision_zivpn.sh script.
+        try:
+            _zivpn_reconcile()
+        except Exception as exc:
+            raise HTTPException(500, f"ZiVPN update failed: {exc}")
+        return
     if (a.get("protocol") or "").lower() in _NODE_ONLY_PROTOCOLS:
         # Peers live on the node agents (including the one on this box);
         # nothing to script here and no Xray/SSH shaper applies.
@@ -12877,7 +12901,7 @@ def _sub_landing_html(a: dict, profiles: list[dict], show_raw: bool, update_hour
                       pad("Status", status),
                       f"└{line}"]
 
-    if proto == "ssh":
+    if proto in ("ssh", "zivpn"):
         for tp in profiles:
             if tp.get("network") == "zivpn":
                 summary_lines += ["", "▸ ZIVPN UDP", f"┌{line}"]
@@ -15350,6 +15374,8 @@ def _sub_page_data(token: str):
             "port": p.get("port") or 0,
             "network": p.get("network") or "",
             "security": p.get("security") or "",
+            "portRange": p.get("portRange") or "",
+            "obfs": p.get("obfs") or "",
             "mode": p.get("mode") or "",
             "path": p.get("path") or "",
             "cdn": p.get("cdn") or "",

@@ -1047,20 +1047,45 @@ async function pushUsersToNodeInner(
     const j = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       error?: string;
-      node?: { errors?: string[]; error?: string; acked?: boolean; failed?: { ssh?: string[] } };
+      node?: {
+        errors?: string[];
+        error?: string;
+        acked?: boolean;
+        failed?: {
+          ssh?: string[]; zivpn?: string[]; xray?: string[];
+          wireguard?: string[]; mtproto?: string[];
+        };
+      };
     };
-    // Node 2.33.2+ acknowledges a revision even when individual SSH accounts
-    // could not be created, and lists those accounts in `failed`. Confirm every
-    // other account; only the listed ones stay undelivered (the node retries).
-    const failedSsh = (j.node?.failed?.ssh ?? []).map((n) => String(n ?? "").trim()).filter(Boolean);
-    if (j.node?.acked === true && !(j.node.errors?.length) && failedSsh.length) {
-      sink.set = withoutFailedAccounts(set, failedSsh);
+    // Node 2.33.2+ acknowledges a revision even when individual SSH/ZiVPN
+    // accounts could not be created, and lists those accounts in `failed`.
+    // Confirm every other account; only the listed ones stay undelivered (the
+    // node retries). Whole-plane failures are reported separately in `errors`.
+    const failedPlanes = j.node?.failed ?? {};
+    const failedNames = (plane: keyof typeof failedPlanes) =>
+      (failedPlanes[plane] ?? []).map((n) => String(n ?? "").trim()).filter(Boolean);
+    const failedSsh = failedNames("ssh");
+    const failedZivpn = failedNames("zivpn");
+    const failedOther = failedNames("xray").length + failedNames("wireguard").length +
+      failedNames("mtproto").length;
+    const failedTotal = failedSsh.length + failedZivpn.length + failedOther;
+    if (j.node?.acked === true && !(j.node.errors?.length) && failedTotal > 0) {
+      sink.set = withoutFailedAccounts(set, failedSsh, {
+        xray: failedNames("xray"),
+        zivpn: failedZivpn,
+        wireguard: failedNames("wireguard"),
+        mtproto: failedNames("mtproto"),
+      });
+      const parts: string[] = [];
+      if (failedSsh.length) parts.push(`${failedSsh.length} SSH account(s): ${failedSsh.join(", ")}`);
+      if (failedZivpn.length) parts.push(`${failedZivpn.length} ZiVPN account(s): ${failedZivpn.join(", ")}`);
+      if (failedOther) parts.push(`${failedOther} other account(s)`);
       return {
         nodeId: node.id,
         ok: false,
         mirrored,
         applied: true,
-        detail: `synced except ${failedSsh.length} SSH account(s) the node could not create: ${failedSsh.join(", ")}`,
+        detail: `synced except ${parts.join("; ")} the node could not create`,
         counts,
       };
     }
